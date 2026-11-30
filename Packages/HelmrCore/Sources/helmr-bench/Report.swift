@@ -24,7 +24,8 @@ struct Results {
     var awakeSeconds = 0.0
     var wallSeconds = 0.0
     var cpuSeconds = 0.0
-    var footprintSamples: [(seconds: Double, bytes: UInt64)] = []
+    /// Nil bytes: `task_info` failed for that sample.
+    var footprintSamples: [(seconds: Double, bytes: UInt64?)] = []
     var kernelStart: Probe.KernelUsage?
     var kernelEnd: Probe.KernelUsage?
     /// Every round since launch, in order.
@@ -94,7 +95,7 @@ struct Results {
         }
     }
 
-    var maxFootprint: UInt64 { footprintSamples.map(\.bytes).max() ?? 0 }
+    var maxFootprint: UInt64? { footprintSamples.compactMap(\.bytes).max() }
 }
 
 struct Report {
@@ -107,28 +108,38 @@ struct Report {
     static let panelBudgetMilliseconds = 100.0
 
     private static func megabytes(_ bytes: UInt64) -> Double { Double(bytes) / 1_048_576 }
-    private static func mb(_ bytes: UInt64) -> String { String(format: "%.1f MB", megabytes(bytes)) }
+    private static func mb(_ bytes: UInt64?) -> String {
+        bytes.map { String(format: "%.1f MB", megabytes($0)) } ?? "not read"
+    }
     private static func median(_ values: [Double]) -> Double {
         let sorted = values.sorted()
         guard !sorted.isEmpty else { return .nan }
         let middle = sorted.count / 2
         return sorted.count % 2 == 1 ? sorted[middle] : (sorted[middle - 1] + sorted[middle]) / 2
     }
-    private static func verdict(_ passed: Bool) -> String { passed ? "within budget" : "**over budget**" }
+    /// Every verdict is for this headless bench only: see "What the fakes leave out".
+    private static func verdict(_ passed: Bool) -> String {
+        passed ? "within budget in this headless bench" : "**over budget**"
+    }
+    /// A window this long holds at least one round of a working timer: the fleet sleeps the
+    /// healthy interval plus at most 10% tolerance after the round that ends just before it opens.
+    static let windowThatMustHoldARound = Supervisor.healthyInterval * 1.1
 
     func markdown() -> String {
         let r = results
         let runners = r.options.runners
         let cpuPercent = r.awakeSeconds > 0 ? r.cpuSeconds / r.awakeSeconds * 100 : .nan
-        let start = r.footprintSamples.first?.bytes ?? 0
-        let end = r.footprintSamples.last?.bytes ?? 0
+        let start = r.footprintSamples.first?.bytes
+        let end = r.footprintSamples.last?.bytes
         let listMedian = Self.median(r.panelList.map(\.milliseconds))
         let windowRounds = r.windowRounds
         let gaps = r.gapsBeforeWindowRounds
         let callsPerRound = 2 * runners
         let roundsHealthy = windowRounds.allSatisfy { $0.ticks == runners && $0.calls == callsPerRound }
             && gaps.allSatisfy { $0 >= Self.healthyInterval }
-        let periodicOK = roundsHealthy && r.strayCalls == 0 && r.unexpected.isEmpty
+        // A window long enough to hold a round must hold one, so a broken timer cannot pass.
+        let roundMissing = windowRounds.isEmpty && r.awakeSeconds >= Self.windowThatMustHoldARound
+        let periodicOK = roundsHealthy && !roundMissing && r.strayCalls == 0 && r.unexpected.isEmpty
         let slept = r.wallSeconds - r.awakeSeconds
         let emptyBuilds = (r.panelList + r.panelPage).filter { $0.size.width < 1 || $0.size.height < 1 }.count
 
@@ -162,21 +173,28 @@ struct Report {
         add("| Idle CPU, average over the window | " + String(format: "%.4f%%", cpuPercent)
             + String(format: " (%.3f s CPU in %.0f s)", r.cpuSeconds, r.awakeSeconds)
             + " | under \(Self.cpuBudgetPercent)% | \(Self.verdict(cpuPercent < Self.cpuBudgetPercent)) |")
-        let afterPanels = r.afterPanels?.footprint ?? 0
-        let closedMax = max(r.maxFootprint, afterPanels)
+        let afterPanels = r.afterPanels?.footprint
+        // Every reading must have succeeded: a failed one is not a small one.
+        let readings = r.footprintSamples.map(\.bytes) + [afterPanels]
+        let failedReads = readings.filter { $0 == nil }.count
+        let closedMax = readings.compactMap { $0 }.max()
+        let memoryOK = failedReads == 0 && closedMax.map { Self.megabytes($0) < Self.memoryBudgetMB } == true
         add("| Memory (physical footprint), panel closed | window: start \(Self.mb(start)), end \(Self.mb(end)), "
             + "largest sample \(Self.mb(r.maxFootprint)); after the panel was built and closed: "
-            + "\(Self.mb(afterPanels)) | under \(Int(Self.memoryBudgetMB)) MB | "
-            + "\(Self.verdict(Self.megabytes(closedMax) < Self.memoryBudgetMB)) |")
+            + "\(Self.mb(afterPanels))"
+            + (failedReads > 0 ? "; **\(failedReads) readings failed**" : "")
+            + " | under \(Int(Self.memoryBudgetMB)) MB | "
+            + "\(failedReads > 0 ? "**not measured**" : Self.verdict(memoryOK)) |")
         add("| Periodic work | \(windowRounds.count) refresh round\(windowRounds.count == 1 ? "" : "s"), \(r.callsInWindow) GitHub calls "
             + "(\(r.notModifiedInWindow) answered 304), \(r.strayCalls) calls outside a round | "
             + "nothing but the \(Int(Self.healthyInterval / 60))-minute GitHub check | "
-            + "\(periodicOK ? "within budget" : "**not met**") |")
+            + "\(periodicOK ? "within budget in this headless bench" : "**not met**")"
+            + (roundMissing ? " (no round in a window that must hold one)" : "") + " |")
         let listFirst = r.panelList.first?.milliseconds ?? .nan
         add("| Panel build, median of \(r.panelList.count) (the list of \(runners)) | "
             + String(format: "%.1f ms (the first build after launch: %.1f ms)", listMedian, listFirst)
             + " | appears within \(Int(Self.panelBudgetMilliseconds)) ms of the click | "
-            + "\(Self.verdict(listMedian < Self.panelBudgetMilliseconds)) for the build alone"
+            + "\(listMedian < Self.panelBudgetMilliseconds ? "within budget in this headless bench, for the build alone" : "**over budget**")"
             + (listFirst < Self.panelBudgetMilliseconds ? "" : "; **the first build is over**") + " |")
         add("| Energy impact in Activity Monitor | not measured | 0.0 | see below |")
         add()
@@ -218,11 +236,17 @@ struct Report {
                 : String(format: "%.1f", Probe.seconds(round.start - r.rounds[index - 1].start))
             add("| \(index) | \(offset) | \(gap) | \(round.ticks) | \(round.calls) | \(round.notModified) |")
         }
-        if windowRounds.isEmpty {
+        if roundMissing {
+            add()
+            add("**No round fell in the window**, though it lasted at least "
+                + "\(Int(Self.windowThatMustHoldARound)) s: the fleet's timer did not fire. It waits "
+                + "\(Int(Self.healthyInterval)) s (up to 10% more, as timer tolerance) after each round while "
+                + "every runner is healthy.")
+        } else if windowRounds.isEmpty {
             add()
             add("No round fell in the window. The fleet waits \(Int(Self.healthyInterval)) s (up to 10% more, "
                 + "as timer tolerance) after each round while every runner is healthy, so a window shorter than "
-                + "that sees none.")
+                + "\(Int(Self.windowThatMustHoldARound)) s need not see one.")
         }
         if !r.unexpected.isEmpty {
             add()
@@ -285,9 +309,20 @@ struct Report {
             + "answers every request after 150 ms: no DNS, TLS, sockets or connection pool, whose CPU and memory "
             + "the app pays. The real `GitHubTransport` and `GitHubClient` run on it, with their ETag cache, and "
             + "GitHub's 304s for unchanged answers are modelled.")
+        add("- **`URLSession.shared` and its `URLCache`.** The app's transport uses the shared session, whose "
+            + "default configuration keeps a `URLCache` in memory and on disk. The bench uses an ephemeral "
+            + "session with no cache.")
         add("- **Real `launchctl` process spawns.** `LaunchAgentService` is not used: it would run `launchctl`. "
             + "The real app runs `launchctl print` once per runner per round (\(runners) child processes every "
             + "5 minutes); spawning them costs Helmr some CPU, and their own CPU is not Helmr's.")
+        add("- **What a click on the menu bar icon starts.** Besides building the panel, the status item "
+            + "activates the app, shows the popover, makes it key, and starts a refresh of every runner, which "
+            + "in the app runs `launchctl print` once per runner (and asks GitHub if a check is due). Part of "
+            + "that refresh runs on the main actor while the panel opens. The bench times the panel build only.")
+        add("- **File reads on each tick.** The real `repairSessionCreate` reads the runner's launch agent plist "
+            + "on every tick; the fake answers from memory. The real registrar reads the folder's `.runner` file "
+            + "only when repairing or removing a runner, never on a healthy tick, so a healthy round reads none "
+            + "in the app either. The fleet's own reads (the listener log and the runner version) are real.")
         add("- **The menu bar status item, the popover and AppKit's own idle cost.** The bench sets the accessory "
             + "activation policy but shows no status item or window and does not run `NSApplication`'s event "
             + "loop; the main run loop turns only for the fleet's timer and the bench's samples.")
@@ -295,14 +330,17 @@ struct Report {
             + "A real idle listener appends to its log from time to time; each append wakes Helmr to read the "
             + "new lines (without asking GitHub unless a job starts or ends). How often that happens was not "
             + "measured here. The process the fleet watches is the bench itself.")
-        add("- **The credential, notifications and the login item.** The token is a constant in memory (no "
-            + "Keychain or `gh` lookup); notifications and the login item are no-ops; keep-awake is off, so no "
-            + "queued-job lookups and no power assertion.")
+        add("- **The credential, notifications and the login item.** The token is a constant in memory. In the "
+            + "app, a pasted token is read from the Keychain on every request (a round trip to `securityd`, "
+            + "\(callsPerRound) per round here), and a GitHub CLI token is asked of `gh` once and kept. "
+            + "Notifications and the login item are no-ops; keep-awake is off, so no queued-job lookups and no "
+            + "power assertion.")
         add("- **Sleep and wake, network changes, and the user.** Nothing sleeps, wakes, changes networks or "
             + "clicks during the window.")
         add()
         add("Settings live in the private defaults domain `\(Bench.defaultsSuite)`, emptied before and after; "
-            + "files in a throwaway home, emptied first. Nothing touches Helmr's settings, `~/.helmr` or launchd.")
+            + "files in a throwaway home that the bench made and empties first. Nothing touches Helmr's "
+            + "settings, `~/.helmr` or launchd.")
         return lines.joined(separator: "\n") + "\n"
     }
 

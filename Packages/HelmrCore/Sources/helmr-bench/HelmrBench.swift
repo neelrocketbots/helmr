@@ -16,9 +16,11 @@ struct Options {
           --runners N   idle runners to supervise (1 to 20, default 3)
           --minutes M   length of the measured window (default 10; fractions allowed)
           --out FILE    also write the report to FILE
-          --home DIR    throwaway home folder, emptied first; it must be missing, empty,
-                        or one helmr-bench made (default: .worktrees/_bench/bench-home
-                        under the current folder, which must be the repository root)
+          --home DIR    throwaway home folder, emptied first; it must be missing, an
+                        empty folder, or one helmr-bench made on an earlier run; anything
+                        else stops the bench and nothing is deleted (default:
+                        .worktrees/_bench/bench-home under the current folder, which
+                        must be the repository root)
         """
 
     struct Invalid: Error, CustomStringConvertible {
@@ -152,8 +154,8 @@ final class Bench {
             let next = (floor(elapsed / Self.sampleEvery) + 1) * Self.sampleEvery
             try? await Task.sleep(for: .seconds(min(next, length) - elapsed), tolerance: .seconds(1))
             let now = Probe.awakeNanos()
-            if Probe.seconds(now - start.awake) < length, let bytes = Probe.footprintBytes() {
-                results.footprintSamples.append((Probe.seconds(now - start.awake), bytes))
+            if Probe.seconds(now - start.awake) < length {
+                results.footprintSamples.append((Probe.seconds(now - start.awake), Probe.footprintBytes()))
             }
         }
         let end = Reading.now()
@@ -193,16 +195,54 @@ final class Bench {
             }
             home = root.appendingPathComponent(".worktrees/_bench/bench-home", isDirectory: true)
         }
-        // Empty only a folder the bench made: one that is missing, empty, or carries its mark.
-        let mark = home.appendingPathComponent(".helmr-bench-home")
-        let contents = (try? fileManager.contentsOfDirectory(atPath: home.path)) ?? []
-        guard contents.isEmpty || fileManager.fileExists(atPath: mark.path) else {
-            throw Failure(description: "refusing to empty \(home.path): it is not a folder helmr-bench made")
-        }
-        try? fileManager.removeItem(at: home)
-        try fileManager.createDirectory(at: home, withIntermediateDirectories: true)
-        try Data().write(to: mark)
+        try Self.claimHome(home)
         return home
+    }
+
+    static let homeMark = ".helmr-bench-home"
+
+    /// Makes `home` an empty folder carrying the bench's mark, deleting nothing the bench did not
+    /// make. A missing folder is created. An existing one is used only if it is a folder (not a
+    /// link) that is empty, or that carries the mark a previous run wrote; only then are its
+    /// contents removed. Anything else, or anything that cannot be read, stops the bench.
+    static func claimHome(_ home: URL) throws {
+        let fileManager = FileManager.default
+        let path = home.path
+        func refuse(_ reason: String) -> Failure {
+            Failure(description: "refusing to use \(path) as the throwaway home: \(reason). It must be an empty "
+                + "folder, or one helmr-bench made on an earlier run. Nothing was deleted.")
+        }
+        let mark = home.appendingPathComponent(homeMark)
+        let attributes: [FileAttributeKey: Any]
+        do {
+            // Does not follow a final symbolic link, so a link is seen as one.
+            attributes = try fileManager.attributesOfItem(atPath: path)
+        } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
+            try fileManager.createDirectory(at: home, withIntermediateDirectories: true)
+            try Data().write(to: mark)
+            return
+        } catch {
+            throw refuse("it cannot be read (\(error.localizedDescription))")
+        }
+        guard attributes[.type] as? FileAttributeType == .typeDirectory else {
+            throw refuse("it is not a folder")
+        }
+        let contents: [String]
+        do {
+            contents = try fileManager.contentsOfDirectory(atPath: path)
+        } catch {
+            throw refuse("its contents cannot be listed (\(error.localizedDescription))")
+        }
+        if !contents.isEmpty {
+            let markType = (try? fileManager.attributesOfItem(atPath: mark.path))?[.type] as? FileAttributeType
+            guard markType == .typeRegular else {
+                throw refuse("it is not empty and helmr-bench did not make it")
+            }
+            for name in contents {
+                try fileManager.removeItem(at: home.appendingPathComponent(name))
+            }
+        }
+        try Data().write(to: mark)
     }
 
     /// What setup leaves behind that the fleet reads on each check: the listener's log, which
@@ -263,11 +303,12 @@ struct Reading {
     var awake: UInt64
     var wall: UInt64
     var cpu: Double
-    var footprint: UInt64
+    /// Nil when `task_info` failed.
+    var footprint: UInt64?
     var kernel: Probe.KernelUsage?
 
     static func now() -> Reading {
         Reading(awake: Probe.awakeNanos(), wall: Probe.wallNanos(), cpu: Probe.cpuSeconds(),
-                footprint: Probe.footprintBytes() ?? 0, kernel: Probe.kernelUsage())
+                footprint: Probe.footprintBytes(), kernel: Probe.kernelUsage())
     }
 }

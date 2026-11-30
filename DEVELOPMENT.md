@@ -37,6 +37,7 @@ It is untracked. Without it, add `CODE_SIGN_IDENTITY=-` to the `xcodebuild` comm
 
 The benchmark contacts no network, spawns no `launchctl`, and keeps its files in
 `.worktrees/_bench/bench-home` (emptied at each run) and its settings in the defaults domain
-`app.helmr.bench`. Leave the Mac awake and otherwise idle while it runs.
+`app.helmr.bench`. With `--home`, the folder must be missing, empty, or one the bench made;
+anything else stops it and nothing is deleted. Leave the Mac awake and otherwise idle while it runs.
 
 Run one test command at a time. Never point a test at a real runner folder.
