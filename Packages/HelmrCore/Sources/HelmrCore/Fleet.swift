@@ -203,8 +203,10 @@ public actor Fleet {
             }
         }
 
+        // GitHub may still say "online" for a runner whose registration was just deleted: ask it now.
+        let deletedNow = reading.events.contains(.registrationDeleted)
         let snapshot = switch check {
-        case .tick(let forceRemote): await entry.supervisor.tick(forceRemote: forceRemote)
+        case .tick(let forceRemote): await entry.supervisor.tick(forceRemote: forceRemote || deletedNow)
         case .reRegister: await entry.supervisor.reRegisterNow()
         }
         guard entries[label] === entry else { return } // removed while we were waiting
@@ -252,7 +254,10 @@ public actor Fleet {
     private func armWatchers(_ entry: Entry) async {
         let label = entry.config.serviceLabel
         let logChanged: @Sendable () -> Void = { [weak self] in Task { await self?.logChanged(label) } }
-        let processExited: @Sendable () -> Void = { [weak self] in Task { await self?.refresh(label) } }
+        // A dead runner must not wait for the next timed check to be noticed.
+        let processExited: @Sendable () -> Void = { [weak self] in
+            Task { await self?.refresh(label, forceRemote: true) }
+        }
 
         if entry.folderWatcher == nil {
             entry.folderWatcher = FileWatcher(url: environment.paths.diagDir(entry.config), onChange: logChanged)

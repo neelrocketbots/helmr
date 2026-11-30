@@ -384,3 +384,37 @@ private func exitedPid() throws -> Int {
     #expect(rig.service.repairChecks == 2)
     #expect(await fleet.statuses().first?.state == .online)
 }
+
+// MARK: - A dead runner is not reported healthy for five minutes (final review I3)
+
+private let deleted = "[2026-11-29 00:40:00Z ERR  Runner] The runner registration has been deleted from the server, please re-configure.\n"
+
+/// The runner's process exits: Helmr asks GitHub at once instead of at the next timed check.
+@Test func aProcessExitAsksGitHubAtOnce() async throws {
+    let rig = FleetRig()
+    rig.service.current = ServiceStatus(loaded: true, pid: try exitedPid())
+    let fleet = rig.fleet(watchEvents: true)
+    await fleet.add(rig.widget, paused: false, watchQueue: false)
+    try rig.appendLog(listening, for: rig.widget)
+    await fleet.refresh(rig.widget.serviceLabel) // asks GitHub, arms the watchers; the exit fires at once
+
+    #expect(try await eventually { rig.widgetHub.runnerCalls == 2 }) // no time passed, yet GitHub is asked
+}
+
+/// A newly seen "registration deleted" line asks GitHub at once, and GitHub's answer starts the repair.
+@Test func aRegistrationDeletedLineAsksGitHubAtOnce() async throws {
+    let rig = FleetRig()
+    let fleet = rig.fleet()
+    await fleet.add(rig.widget, paused: false, watchQueue: false)
+    try rig.appendLog(listening, for: rig.widget)
+    await fleet.refresh(rig.widget.serviceLabel)
+    #expect(rig.widgetHub.runnerCalls == 1)
+
+    rig.clock.advance(5)
+    rig.widgetHub.runnerResult = .success(nil)
+    try rig.appendLog(deleted, for: rig.widget)
+    await fleet.refresh(rig.widget.serviceLabel) // as a log change does: not forced by the caller
+    #expect(rig.widgetHub.runnerCalls == 2)
+    #expect(rig.registrar.configureCalls == 1)
+    #expect(await fleet.statuses().first?.state == .connecting)
+}
