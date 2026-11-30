@@ -87,3 +87,38 @@ private func notLoadedCommands() -> FakeCommands {
     #expect(ServiceError.notHelmrsMessage("/Users/someone/actions-runner")
         == "Helmr left a launch agent alone because it belongs to another folder: /Users/someone/actions-runner.")
 }
+
+/// `svc.sh install` writes `SessionCreate`, and so may another tool under the same label. Helmr
+/// removes the key only from a plist that runs in this runner's folder.
+@Test func repairSessionCreateRefusesAPlistThatIsNotHelmrs() throws {
+    let paths = try tempHome()
+    defer { try? FileManager.default.removeItem(at: paths.home) }
+    let plistURL = paths.plistURL(config)
+    try FileManager.default.createDirectory(at: plistURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+    let foreign: [String: Any] = ["Label": config.serviceLabel, "WorkingDirectory": "/Users/someone/actions-runner",
+                                  "SessionCreate": true]
+    let data = try PropertyListSerialization.data(fromPropertyList: foreign, format: .xml, options: 0)
+    try data.write(to: plistURL)
+
+    let commands = FakeCommands()
+    let service = LaunchAgentService(paths: paths, commands: commands, uid: 501)
+    #expect(throws: ServiceError.notHelmrs("/Users/someone/actions-runner")) { try service.repairSessionCreate(config) }
+    #expect(try Data(contentsOf: plistURL) == data) // left alone
+    #expect(commands.calls.isEmpty)
+}
+
+@Test func repairSessionCreateFixesHelmrsOwnPlist() throws {
+    let paths = try tempHome()
+    defer { try? FileManager.default.removeItem(at: paths.home) }
+    let service = LaunchAgentService(paths: paths, commands: notLoadedCommands(), uid: 501)
+    try service.install(config)
+    let plistURL = paths.plistURL(config)
+    var plist = try #require(PropertyListSerialization.propertyList(
+        from: Data(contentsOf: plistURL), format: nil) as? [String: Any])
+    plist["SessionCreate"] = true
+    try PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0).write(to: plistURL)
+
+    #expect(try service.repairSessionCreate(config))
+    #expect(!LaunchAgentPlist.hasSessionCreate(try Data(contentsOf: plistURL)))
+    #expect(try service.repairSessionCreate(config) == false) // nothing left to remove
+}

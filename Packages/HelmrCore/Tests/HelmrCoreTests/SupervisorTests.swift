@@ -310,6 +310,34 @@ private func stuckOnARejectedCredential(_ rig: Rig, _ supervisor: Supervisor) as
     #expect(rig.service.calls == ["unload", "load"])
 }
 
+/// The reload owed after a repair waits for a job. If the plist on disk meanwhile names another
+/// folder, that agent is not Helmr's, so it is neither unloaded nor loaded.
+@Test func theOwedReloadLeavesAPlistThatNamesAnotherFolder() async throws {
+    let rig = Rig()
+    let home = FileManager.default.temporaryDirectory.appendingPathComponent("helmr-reload-\(UUID().uuidString)")
+    defer { try? FileManager.default.removeItem(at: home) }
+    let paths = HelmrPaths(home: home)
+    let supervisor = Supervisor(config: rig.config, paths: paths, github: rig.github, service: rig.service,
+                                registrar: rig.registrar, userStopped: false, watchQueue: false,
+                                readLog: { [log = rig.log] _ in log.snapshot }, now: { [clock = rig.clock] in clock.date })
+    rig.service.sessionCreatePresent = true
+    rig.github.runnerResult = .success(RemoteRunner(id: 9, name: "Mac-widget", isOnline: true, busy: true))
+    #expect(await supervisor.tick().state == .busy(job: nil))
+    #expect(rig.service.calls.isEmpty) // the reload is owed
+
+    let plistURL = paths.plistURL(rig.config)
+    try FileManager.default.createDirectory(at: plistURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+    let foreign: [String: Any] = ["Label": rig.config.serviceLabel, "WorkingDirectory": "/Users/someone/actions-runner"]
+    try PropertyListSerialization.data(fromPropertyList: foreign, format: .xml, options: 0).write(to: plistURL)
+    rig.github.runnerResult = .success(RemoteRunner(id: 9, name: "Mac-widget", isOnline: true, busy: false))
+    rig.clock.advance(300)
+    _ = await supervisor.tick()
+    rig.clock.advance(300)
+    _ = await supervisor.tick()
+    #expect(!rig.service.calls.contains("unload"))
+    #expect(!rig.service.calls.contains("load"))
+}
+
 @Test func aStoppedRunnerIsNeverReRegistered() async throws {
     let rig = Rig()
     let supervisor = rig.supervisor()

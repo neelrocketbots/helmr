@@ -33,7 +33,8 @@ public protocol ServiceControlling: Sendable {
     func load(_ config: RunnerConfig) async throws
     func unload(_ config: RunnerConfig) async throws
     func status(_ config: RunnerConfig) async -> ServiceStatus
-    /// Removes `SessionCreate` from the plist on disk. Returns true when it was there.
+    /// Removes `SessionCreate` from the plist on disk. Returns true when it was there. Throws
+    /// `ServiceError.notHelmrs`, touching nothing, when the plist runs in another folder.
     func repairSessionCreate(_ config: RunnerConfig) throws -> Bool
     /// Unloads the agent and deletes its plist.
     func uninstall(_ config: RunnerConfig) async throws
@@ -108,6 +109,10 @@ public struct LaunchAgentService: ServiceControlling {
 
     public func repairSessionCreate(_ config: RunnerConfig) throws -> Bool {
         let plistURL = paths.plistURL(config)
+        // The same check as `uninstall`: never rewrite a launch agent that is not Helmr's.
+        if let folder = LaunchAgentPlist.foreignFolder(at: plistURL, runnerRoot: paths.runnerRoot(config)) {
+            throw ServiceError.notHelmrs(folder)
+        }
         guard let data = try? Data(contentsOf: plistURL), LaunchAgentPlist.hasSessionCreate(data) else {
             return false
         }
@@ -121,9 +126,7 @@ public struct LaunchAgentService: ServiceControlling {
     public func uninstall(_ config: RunnerConfig) async throws {
         let plistURL = paths.plistURL(config)
         // Never unload or delete a launch agent that points somewhere else: it is not Helmr's.
-        if let data = try? Data(contentsOf: plistURL),
-           let folder = LaunchAgentPlist.workingDirectory(of: data),
-           folder != paths.runnerRoot(config).path {
+        if let folder = LaunchAgentPlist.foreignFolder(at: plistURL, runnerRoot: paths.runnerRoot(config)) {
             throw ServiceError.notHelmrs(folder)
         }
         try await unload(config)

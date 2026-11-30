@@ -31,6 +31,15 @@ public enum LaunchAgentPlist {
         dictionary(data)?["WorkingDirectory"] as? String
     }
 
+    /// The folder the plist at `url` runs in, when that is not `runnerRoot`: the agent then
+    /// belongs to something else, such as a runner `svc.sh` installed under the same label.
+    /// nil when it runs in `runnerRoot`, names no folder, or no plist can be read there.
+    public static func foreignFolder(at url: URL, runnerRoot: URL) -> String? {
+        guard let data = try? Data(contentsOf: url), let folder = workingDirectory(of: data),
+              folder != runnerRoot.path else { return nil }
+        return folder
+    }
+
     public static func hasSessionCreate(_ data: Data) -> Bool {
         dictionary(data)?["SessionCreate"] != nil
     }

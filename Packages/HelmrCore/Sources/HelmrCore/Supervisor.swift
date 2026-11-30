@@ -394,8 +394,14 @@ public actor Supervisor {
         if abandoned { try await service.uninstall(config) }
     }
 
-    /// Finishes the reload owed after removing `SessionCreate`. It stays owed until it succeeds.
+    /// Finishes the reload owed after removing `SessionCreate`. It stays owed until it succeeds,
+    /// unless the plist on disk now runs in another folder: that agent is not Helmr's to reload.
     private func reloadForRepairedPlist() async {
+        if LaunchAgentPlist.foreignFolder(at: paths.plistURL(config), runnerRoot: paths.runnerRoot(config)) != nil {
+            reloadOwed = false
+            unloadedForReload = false
+            return
+        }
         do {
             if !unloadedForReload {
                 guard await service.status(config).loaded else {
@@ -419,9 +425,7 @@ public actor Supervisor {
         // GitHub lists, so Helmr's own runner (the id in `.runner`) is deleted there first. A
         // runner with this name that is not provably Helmr's is left alone, and so is everything here.
         // The plist on disk must be Helmr's too: this rewrites it, and it may be another tool's.
-        if let data = try? Data(contentsOf: paths.plistURL(config)),
-           let folder = LaunchAgentPlist.workingDirectory(of: data),
-           folder != paths.runnerRoot(config).path {
+        if let folder = LaunchAgentPlist.foreignFolder(at: paths.plistURL(config), runnerRoot: paths.runnerRoot(config)) {
             let message = ServiceError.notHelmrsMessage(folder)
             attention = message
             attentionKind = .repairFailed
