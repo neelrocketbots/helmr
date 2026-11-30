@@ -95,7 +95,16 @@ Remove a runner with the trash icon on its page in the panel. Helmr stops it, re
 registration from GitHub and, if you choose, deletes its folder.
 
 To remove Helmr, remove each runner first, then quit Helmr from Settings, About, and delete
-the app. Quitting Helmr alone leaves your runners running.
+the app. Quitting Helmr alone leaves your runners running. Deleting the app leaves a few
+things behind, which you can remove yourself:
+
+- **The download cache**, the runner releases Helmr downloaded:
+  `rm -r ~/.helmr/_cache` (and `rmdir ~/.helmr` once it is empty).
+- **The history file**: `rm -r ~/Library/Application\ Support/Helmr`.
+- **The Keychain item**, if you pasted a token: in Keychain Access, search for `app.helmr.token`
+  and delete it, or run `security delete-generic-password -s app.helmr.token`.
+- **The login item**: turn off "Open at login" in Helmr's Settings before you delete the app, or
+  remove Helmr in System Settings, General, Login Items.
 
 ## Contributing
 
