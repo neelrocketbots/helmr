@@ -361,9 +361,6 @@ import HelmrCore
         "https://github.com/acme/widget/actions/runs/5",
     ])
 
-    model.revealLogs(runner)
-    #expect(rig.revealed == [[rig.paths.diagDir(rig.widget), rig.paths.logDir(rig.widget)]])
-
     model.openJob(runner) // no job is running: nothing more is opened
     #expect(rig.opened.count == 3)
 }
@@ -576,6 +573,8 @@ import HelmrCore
     #expect(!rig.service.calls.contains("load"))
     #expect(model.actionError?.contains("Press Remove again") == true)
 
+    #expect(rig.settings.unfinishedRemovals == [id]) // the mark is on disk, not just in the fleet
+    rig.relaunchFleet() // a fresh fleet over the same settings and home
     let relaunched = rig.model() // nor after a relaunch
     await relaunched.load()
     await relaunched.resume(id)

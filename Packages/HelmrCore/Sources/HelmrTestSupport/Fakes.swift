@@ -199,6 +199,11 @@ final class RecordingAsserter: PowerAsserting {
 final class FakeAccount: GitHubAccountAPI, @unchecked Sendable {
     var login: Result<String, GitHubError> = .success("acme")
     var repos: Result<[RepoSummary], GitHubError> = .success([])
-    func currentLogin() async throws -> String { try login.get() }
+    /// How long `currentLogin` takes, so a test can start a second call while the first waits.
+    var delay: Duration = .zero
+    func currentLogin() async throws -> String {
+        if delay > .zero { try await Task.sleep(for: delay) }
+        return try login.get()
+    }
     func adminRepositories() async throws -> [RepoSummary] { try repos.get() }
 }

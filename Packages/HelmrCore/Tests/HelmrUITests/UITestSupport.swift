@@ -101,7 +101,7 @@ final class NetworkProbe: @unchecked Sendable {
     var onACPower = true
     var opened: [URL] = []
     var revealed: [[URL]] = []
-    let fleet: Fleet
+    private(set) var fleet: Fleet
     let widget = RunnerConfig(owner: "acme", repo: "widget", runnerName: "Mac-widget", labels: ["widget"])
     let gadget = RunnerConfig(owner: "acme", repo: "gadget", runnerName: "Mac-widget", labels: ["gadget"])
 
@@ -110,6 +110,13 @@ final class NetworkProbe: @unchecked Sendable {
         defaults = UserDefaults(suiteName: suite)!
         settings = SettingsStore(defaults: defaults)
         history = HistoryStore(fileURL: paths.historyFile)
+        fleet = Fleet(FleetEnvironment(
+            paths: paths, service: service, registrar: registrar, history: history,
+            makeGitHub: { [github] _ in github }, now: { [clock] in clock.date }, watchEvents: false))
+    }
+
+    /// A new fleet over the same settings and home, as after a relaunch. The next `model()` uses it.
+    func relaunchFleet() {
         fleet = Fleet(FleetEnvironment(
             paths: paths, service: service, registrar: registrar, history: history,
             makeGitHub: { [github] _ in github }, now: { [clock] in clock.date }, watchEvents: false))

@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 @testable import HelmrCore
+@testable import HelmrTestSupport
 
 @Test func anEmptySwitchHasNoToken() async {
     let credentials = CredentialSwitch()
@@ -22,6 +23,19 @@ import Testing
 
     await credentials.use(nil)
     #expect(await credentials.token() == nil)
+}
+
+@Test func invalidatingTheSwitchMakesTheActiveProviderAskTheCLIAgain() async {
+    let commands = FakeCommands()
+    commands.result = CommandResult(exitCode: 0, stdout: "gho_example\n")
+    let gh = GHCLI(executable: URL(fileURLWithPath: "/opt/homebrew/bin/gh"), commands: commands)
+    let credentials = CredentialSwitch(CredentialProvider(source: .githubCLI, keychain: InMemoryTokenStore(), gh: gh))
+    _ = await credentials.token()
+    _ = await credentials.token()
+    #expect(commands.calls.count == 1) // cached
+    await credentials.invalidate()
+    _ = await credentials.token()
+    #expect(commands.calls.count == 2) // asked again
 }
 
 @Test func aTransportBuiltOnceSeesTheNewCredential() async throws {

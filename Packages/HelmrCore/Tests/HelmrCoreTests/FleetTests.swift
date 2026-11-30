@@ -233,6 +233,20 @@ private func exitedPid() throws -> Int {
     #expect(entry?.text == "Re-registered by Helmr")
 }
 
+@Test func everySubscriberIsSubscribedWhenUpdatesReturns() async {
+    let rig = FleetRig()
+    rig.widgetHub.runnerResult = .success(nil)
+    let fleet = rig.fleet()
+    await fleet.add(rig.widget, paused: false, watchQueue: false)
+    let first = fleet.updates()
+    let second = fleet.updates()
+    await fleet.refresh(rig.widget.serviceLabel) // publishes straight after both calls returned
+    var one = first.makeAsyncIterator()
+    var two = second.makeAsyncIterator()
+    #expect(await one.next()?.events.isEmpty == false)
+    #expect(await two.next()?.events.isEmpty == false)
+}
+
 @Test func aRequestedReRegistrationIsRecordedAndAnnounced() async {
     let rig = FleetRig()
     rig.widgetHub.runnerResult = .success(RemoteRunner(id: 9, name: "Mac-widget", isOnline: false, busy: false))
