@@ -19,4 +19,13 @@ It is untracked. Without it, add `CODE_SIGN_IDENTITY=-` to the `xcodebuild` comm
     xcodebuild -project Helmr.xcodeproj -scheme Helmr -configuration Debug -derivedDataPath build build
     open build/Build/Products/Debug/Helmr.app
 
+    # launch check: builds everything, shows no window, exits 0 after two seconds
+    build/Build/Products/Debug/Helmr.app/Contents/MacOS/Helmr --smoke
+
+    # every panel state side by side, in a window
+    open build/Build/Products/Debug/Helmr.app --args --gallery
+
+    # the same gallery rendered to PNG files, light and dark, without launching the app
+    HELMR_GALLERY_DIR="$PWD/.worktrees/_bench/gallery" swift test --package-path Packages/HelmrCore --filter rendersTheGallery
+
 Run one test command at a time. Never point a test at a real runner folder.
