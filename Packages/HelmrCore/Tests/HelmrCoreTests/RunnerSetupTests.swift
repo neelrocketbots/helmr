@@ -20,6 +20,34 @@ private struct SetupRig {
     init() {
         service.current = .notLoaded
         service.installed = false
+        github.runnerResult = .success(nil) // GitHub lists no runner with this name yet
+        registersAs(online: true)
+    }
+
+    /// What GitHub lists once config.sh has registered the runner.
+    func registersAs(online: Bool) {
+        registrar.afterConfigure = { [github] in
+            github.runnerResult = .success(RemoteRunner(id: 9, name: "Mac-widget", isOnline: online, busy: false))
+        }
+    }
+
+    /// Nothing was installed, registered or changed.
+    func expectUntouched() {
+        #expect(steps.all == [.checking])
+        #expect(installer.installed.isEmpty)
+        #expect(github.tokenCalls == 0)
+        #expect(registrar.configureCalls == 0)
+        #expect(registrar.clearCalls == 0)
+        #expect(service.calls.isEmpty)
+        #expect(github.deleted.isEmpty)
+    }
+
+    /// The runner setup made is gone again: no agent, no plist, no registration anywhere.
+    func expectFullyUndone() {
+        #expect(service.current == .notLoaded)
+        #expect(!service.installed)
+        #expect(github.deleted == [9])
+        #expect(!registrar.configured)
     }
 
     func run(_ config: RunnerConfig? = nil) async throws {
@@ -40,12 +68,75 @@ private struct SetupRig {
     #expect(rig.service.calls == ["install", "load"])
 }
 
-@Test func anOldLocalRegistrationIsClearedFirst() async throws {
+@Test func aFolderThatAlreadyHoldsARegistrationIsRefused() async {
     let rig = SetupRig()
     rig.registrar.configured = true
+    let folder = HelmrPaths(home: URL(fileURLWithPath: "/h")).runnerRoot(rig.config).path
+    await #expect(throws: RunnerSetup.Failure.folderInUse(folder)) { try await rig.run() }
+    rig.expectUntouched()
+    #expect(rig.registrar.configured) // the registration that was there is left alone
+}
+
+/// `acme-foo/bar` and `acme/foo-bar` share the folder `~/.helmr/acme-foo-bar`.
+@Test func twoRepositoriesSharingAFolderAreCaught() async throws {
+    let home = FileManager.default.temporaryDirectory.appendingPathComponent("helmr-setup-\(UUID().uuidString)")
+    defer { try? FileManager.default.removeItem(at: home) }
+    let paths = HelmrPaths(home: home)
+    let first = RunnerConfig(owner: "acme-foo", repo: "bar", runnerName: "Mac-bar", labels: [])
+    let second = RunnerConfig(owner: "acme", repo: "foo-bar", runnerName: "Mac-foo-bar", labels: [])
+    try FileManager.default.createDirectory(at: paths.runnerRoot(first), withIntermediateDirectories: true)
+    try Data("{}".utf8).write(to: paths.runnerRoot(first).appendingPathComponent(".runner"))
+
+    let rig = SetupRig()
+    let setup = RunnerSetup(paths: paths, github: rig.github, installer: rig.installer,
+                            registrar: Registrar(paths: paths, commands: FakeCommands()), service: rig.service,
+                            pause: { _ in })
+    await #expect(throws: RunnerSetup.Failure.folderInUse(paths.runnerRoot(second).path)) {
+        try await setup.run(second) { _ in }
+    }
+    #expect(rig.installer.installed.isEmpty)
+    #expect(FileManager.default.fileExists(atPath: paths.runnerRoot(first).appendingPathComponent(".runner").path))
+}
+
+@Test func anExistingLaunchAgentIsNeverTakenOver() async {
+    let installed = SetupRig()
+    installed.service.installed = true // its plist is on disk
+    await #expect(throws: RunnerSetup.Failure.launchAgentExists(installed.config.serviceLabel)) {
+        try await installed.run()
+    }
+    installed.expectUntouched()
+    #expect(installed.service.installed)
+
+    let loaded = SetupRig()
+    loaded.service.current = ServiceStatus(loaded: true, pid: 77) // loaded from somewhere else
+    await #expect(throws: RunnerSetup.Failure.launchAgentExists(loaded.config.serviceLabel)) {
+        try await loaded.run()
+    }
+    loaded.expectUntouched()
+    #expect(loaded.service.current == ServiceStatus(loaded: true, pid: 77))
+}
+
+@Test func aRunnerNameGitHubAlreadyListsIsRefused() async {
+    let rig = SetupRig()
+    rig.github.runnerResult = .success(RemoteRunner(id: 4, name: "Mac-widget", isOnline: true, busy: false))
+    await #expect(throws: RunnerSetup.Failure.runnerNameTaken("Mac-widget")) { try await rig.run() }
+    rig.expectUntouched() // no config.sh --replace takes the name over
+
+    let offline = SetupRig()
+    offline.github.runnerResult = .failure(.transport("offline"))
+    await #expect(throws: RunnerSetup.Failure.github(.transport("offline"))) { try await offline.run() }
+    offline.expectUntouched()
+}
+
+@Test func aRetryAfterAFailedSetupIsNotBlockedByItsOwnLeftovers() async throws {
+    let rig = SetupRig()
+    rig.registersAs(online: false)
+    await #expect(throws: RunnerSetup.Failure.notSeenByGitHub) { try await rig.run() }
+
+    rig.registersAs(online: true)
     try await rig.run()
-    #expect(rig.registrar.clearCalls == 1)
-    #expect(rig.registrar.configureCalls == 1)
+    #expect(rig.registrar.configureCalls == 2)
+    #expect(rig.service.current == ServiceStatus(loaded: true, pid: 100))
 }
 
 @Test func aPublicRepositoryIsRefusedBeforeAnythingElse() async {
@@ -84,12 +175,13 @@ private struct SetupRig {
 
 @Test func aRunnerGitHubNeverSeesIsUnloadedAgain() async {
     let rig = SetupRig()
-    rig.github.runnerResult = .success(RemoteRunner(id: 9, name: "Mac-widget", isOnline: false, busy: false))
+    rig.registersAs(online: false)
     await #expect(throws: RunnerSetup.Failure.notSeenByGitHub) { try await rig.run() }
-    #expect(rig.github.runnerCalls == 12)
+    #expect(rig.github.runnerCalls == 14) // the name check, 12 confirmations, the cleanup's lookup
     #expect(rig.service.calls == ["install", "load", "uninstall"])
     #expect(rig.service.current == .notLoaded)
     #expect(!rig.service.installed) // no plist for launchd to load at the next login
+    rig.expectFullyUndone()
 }
 
 @Test func aServiceThatDoesNotStartLeavesNoPlist() async {
@@ -98,12 +190,13 @@ private struct SetupRig {
     await #expect(throws: RunnerSetup.Failure.start("Bootstrap failed: 5: Input/output error")) { try await rig.run() }
     #expect(rig.service.calls == ["install", "load", "uninstall"])
     #expect(!rig.service.installed)
+    rig.expectFullyUndone()
 }
 
 /// The user cancels while setup waits for GitHub. Cleaning up must still work in a cancelled task.
 @Test func aCancelledSetupLeavesNoPlist() async {
     let rig = SetupRig()
-    rig.github.runnerResult = .success(RemoteRunner(id: 9, name: "Mac-widget", isOnline: false, busy: false))
+    rig.registersAs(online: false)
     let setup = RunnerSetup(paths: HelmrPaths(home: URL(fileURLWithPath: "/h")), github: rig.github,
                             installer: rig.installer, registrar: rig.registrar, service: rig.service,
                             pause: { _ in withUnsafeCurrentTask { $0?.cancel() } })
@@ -112,12 +205,15 @@ private struct SetupRig {
     #expect(rig.service.calls == ["install", "load", "uninstall"])
     #expect(rig.service.current == .notLoaded)
     #expect(!rig.service.installed)
+    rig.expectFullyUndone()
 }
 
 @Test func everyFailureExplainsItself() {
     let failures: [RunnerSetup.Failure] = [
         .invalidRunnerName, .publicRepository, .github(.unauthorized), .install("x"),
         .register("x"), .start("x"), .notSeenByGitHub,
+        .launchAgentExists("actions.runner.acme-widget.Mac-widget"), .folderInUse("/h/.helmr/acme-widget"),
+        .runnerNameTaken("Mac-widget"),
     ]
     for failure in failures { #expect(failure.explanation.count > 20, "\(failure)") }
     #expect(RunnerSetup.Failure.publicRepository.explanation.contains("public"))
