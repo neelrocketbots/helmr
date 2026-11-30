@@ -94,6 +94,21 @@ private struct CandidateAccount: GitHubAccountAPI {
     #expect(rig.signedIn == 1) // the app is told, so the fleet looks again
 }
 
+@MainActor @Test func aSecondConnectDuringTheFirstIsIgnored() async {
+    let rig = SetupRig()
+    rig.account.delay = .milliseconds(300)
+    let model = rig.model()
+    async let first: Void = model.connect()
+    try? await Task.sleep(for: .milliseconds(100))
+    #expect(model.isConnecting)
+    await model.connect() // returns at once
+    #expect(model.stage == .connect) // the first has not finished
+    await first
+    #expect(model.stage == .choose)
+    #expect(rig.signedIn == 1) // signed in once, not twice
+    #expect(rig.candidates.all == ["gho_example"])
+}
+
 @MainActor @Test func connectWithoutACredentialExplains() async {
     let rig = SetupRig()
     rig.hasCLI = false
