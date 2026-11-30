@@ -313,3 +313,92 @@ private struct CandidateAccount: GitHubAccountAPI {
     let last = SetupModel.checklist(current: .confirming)
     #expect(last.last == StepRow(title: "Waiting for GitHub to see it…", state: .current))
 }
+
+@MainActor @Test func tryAgainRunsTheSameSetupAgain() async {
+    let rig = SetupRig()
+    rig.setupError = RunnerSetup.Failure.notSeenByGitHub(nil)
+    let model = rig.model()
+    await model.connect()
+    model.runnerName = "Custom-1"
+    model.labelsText = "fast, mac"
+    await model.addRunner()
+    #expect(model.stage == .failed(RunnerSetup.Failure.notSeenByGitHub(nil).explanation))
+    #expect(!model.cleanupIncomplete)
+
+    rig.setupError = nil
+    await model.tryAgain()
+    #expect(rig.setupCalls.count == 2)
+    #expect(rig.setupCalls[1] == rig.setupCalls[0])
+    #expect(rig.setupCalls[0] == RunnerConfig(owner: "acme", repo: "widget", runnerName: "Custom-1", labels: ["fast", "mac"]))
+    #expect(model.stage == .done)
+    #expect(rig.added == [rig.setupCalls[0]])
+}
+
+@MainActor @Test func tryAgainOnlyAfterAFailure() async {
+    let rig = SetupRig()
+    let model = rig.model()
+    await model.connect()
+    await model.tryAgain() // nothing has failed yet
+    #expect(rig.setupCalls.isEmpty)
+    #expect(model.stage == .choose)
+}
+
+@MainActor @Test func anIncompleteCleanupIsKnownUntilTheNextAttempt() async {
+    let rig = SetupRig()
+    rig.setupError = RunnerSetup.Failure.incompleteCleanup(original: "a", leftover: "b")
+    let model = rig.model()
+    await model.connect()
+    await model.addRunner()
+    #expect(model.stage == .failed(RunnerSetup.Failure.incompleteCleanup(original: "a", leftover: "b").explanation))
+    #expect(model.cleanupIncomplete)
+
+    rig.setupError = RunnerSetup.Failure.publicRepository
+    await model.tryAgain()
+    #expect(model.stage == .failed(RunnerSetup.Failure.publicRepository.explanation))
+    #expect(!model.cleanupIncomplete)
+}
+
+@MainActor @Test func theCLIAccountIsShownBeforeContinueAndChangesNothing() async throws {
+    let rig = SetupRig()
+    // A working pasted token is in use.
+    try rig.keychain.save("github_pat_old", account: KeychainTokenStore.account)
+    rig.settings.credentialSource = .pastedToken
+    await rig.credentials.use(CredentialProvider(source: .pastedToken, keychain: rig.keychain, gh: nil))
+    let model = rig.model()
+    #expect(model.cliLogin == nil)
+
+    await model.begin()
+    #expect(model.cliLogin == "acme")
+    #expect(rig.candidates.all == ["gho_example"]) // asked with the CLI's token, through a throwaway account
+    #expect(model.stage == .connect)
+    #expect(model.login == nil)
+    #expect(await rig.credentials.token() == "github_pat_old")
+    #expect(rig.keychain.token(account: KeychainTokenStore.account) == "github_pat_old")
+    #expect(rig.settings.credentialSource == .pastedToken)
+    #expect(rig.signedIn == 0)
+}
+
+@MainActor @Test func noCLIAccountIsLookedUpWithoutOne() async {
+    let rig = SetupRig()
+    rig.hasCLI = false
+    let model = rig.model()
+    await model.begin()
+    #expect(model.cliLogin == nil)
+    #expect(rig.candidates.all.isEmpty)
+
+    rig.hasCLI = true
+    rig.ghCommands.result = CommandResult(exitCode: 1, stderr: "no oauth token found")
+    let signedOut = rig.model()
+    await signedOut.begin()
+    #expect(signedOut.cliLogin == nil)
+    #expect(rig.candidates.all.isEmpty) // no token, so GitHub is not asked
+}
+
+@MainActor @Test func theDoneTitleNamesTheRepositoryOrNothing() async {
+    let rig = SetupRig()
+    let model = rig.model()
+    #expect(model.doneTitle == "Your next job will run on this Mac")
+    await model.connect()
+    await model.addRunner()
+    #expect(model.doneTitle == "Your next widget job will run on this Mac")
+}

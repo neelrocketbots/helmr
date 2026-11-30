@@ -132,7 +132,7 @@ private struct SetupRig {
 @Test func aRetryAfterAFailedSetupIsNotBlockedByItsOwnLeftovers() async throws {
     let rig = SetupRig()
     rig.registersAs(online: false)
-    await #expect(throws: RunnerSetup.Failure.notSeenByGitHub) { try await rig.run() }
+    await #expect(throws: RunnerSetup.Failure.notSeenByGitHub(nil)) { try await rig.run() }
 
     rig.registersAs(online: true)
     try await rig.run()
@@ -177,7 +177,7 @@ private struct SetupRig {
 @Test func aRunnerGitHubNeverSeesIsUnloadedAgain() async {
     let rig = SetupRig()
     rig.registersAs(online: false)
-    await #expect(throws: RunnerSetup.Failure.notSeenByGitHub) { try await rig.run() }
+    await #expect(throws: RunnerSetup.Failure.notSeenByGitHub(nil)) { try await rig.run() }
     #expect(rig.github.runnerCalls == 14) // the name check, 12 confirmations, the cleanup's lookup
     #expect(rig.service.calls == ["install", "load", "uninstall"])
     #expect(rig.service.current == .notLoaded)
@@ -212,10 +212,90 @@ private struct SetupRig {
 @Test func everyFailureExplainsItself() {
     let failures: [RunnerSetup.Failure] = [
         .invalidRunnerName, .publicRepository, .github(.unauthorized), .install("x"),
-        .register("x"), .start("x"), .notSeenByGitHub,
+        .register("x"), .start("x"), .notSeenByGitHub(nil), .notSeenByGitHub(.transport("offline")),
+        .incompleteCleanup(original: "x", leftover: "y"),
         .launchAgentExists("actions.runner.acme-widget.Mac-widget"), .folderInUse("/h/.helmr/acme-widget"),
         .runnerNameTaken("Mac-widget"),
     ]
     for failure in failures { #expect(failure.explanation.count > 20, "\(failure)") }
     #expect(RunnerSetup.Failure.publicRepository.explanation.contains("public"))
+}
+
+@Test func anIncompleteCleanupStatesTheReasonThenTheLeftover() {
+    let failure = RunnerSetup.Failure.incompleteCleanup(original: "macOS did not start the runner service: x",
+                                                        leftover: "the launch agent y could not be removed (z)")
+    #expect(failure.explanation
+        == "macOS did not start the runner service: x Helmr could not undo everything: the launch agent y could not be removed (z).")
+}
+
+@Test func anUndoThatFailsSaysWhatItLeft() async {
+    let rig = SetupRig()
+    rig.service.loadError = ServiceError.launchctl("Bootstrap failed: 5: Input/output error")
+    rig.service.uninstallError = ServiceError.launchctl("Boot-out failed: 3: No such process")
+    let original = RunnerSetup.Failure.start("Bootstrap failed: 5: Input/output error").explanation
+    await #expect(throws: RunnerSetup.Failure.incompleteCleanup(
+        original: original,
+        leftover: "the launch agent \(rig.config.serviceLabel) could not be removed (Boot-out failed: 3: No such process)")) {
+        try await rig.run()
+    }
+    // The rest of the undo still ran.
+    #expect(rig.github.deleted == [9])
+    #expect(!rig.registrar.configured)
+}
+
+@Test func aRegistrationGitHubKeepsIsReported() async {
+    let rig = SetupRig()
+    rig.registersAs(online: false)
+    rig.github.deleteError = .transport("offline")
+    await #expect(throws: RunnerSetup.Failure.incompleteCleanup(
+        original: RunnerSetup.Failure.notSeenByGitHub(nil).explanation,
+        leftover: "GitHub still lists the runner Mac-widget (GitHub cannot be reached: offline)")) {
+        try await rig.run()
+    }
+    #expect(!rig.service.installed)
+    #expect(!rig.registrar.configured)
+}
+
+/// A cancel whose undo fails is not passed off as a clean cancel.
+@Test func aCancelledSetupThatLeftSomethingSaysSo() async {
+    let rig = SetupRig()
+    rig.registersAs(online: false)
+    rig.service.uninstallError = ServiceError.launchctl("Boot-out failed: 3: No such process")
+    let setup = RunnerSetup(paths: HelmrPaths(home: URL(fileURLWithPath: "/h")), github: rig.github,
+                            installer: rig.installer, registrar: rig.registrar, service: rig.service,
+                            pause: { _ in withUnsafeCurrentTask { $0?.cancel() } })
+    await #expect(throws: RunnerSetup.Failure.incompleteCleanup(
+        original: RunnerSetup.cancelledExplanation,
+        leftover: "the launch agent \(rig.config.serviceLabel) could not be removed (Boot-out failed: 3: No such process)")) {
+        try await setup.run(rig.config) { _ in }
+    }
+}
+
+@Test func aConfigThatRegisteredThenFailedIsUndone() async {
+    let rig = SetupRig()
+    // config.sh registers the runner on GitHub and in the folder, then fails.
+    rig.registrar.duringConfigure = { [github = rig.github, registrar = rig.registrar] in
+        github.runnerResult = .success(RemoteRunner(id: 9, name: "Mac-widget", isOnline: false, busy: false))
+        registrar.configured = true
+    }
+    rig.registrar.configureError = RegistrarError.configFailed("Failed to write the .credentials file")
+    await #expect(throws: RunnerSetup.Failure.register("Failed to write the .credentials file")) { try await rig.run() }
+    #expect(rig.github.deleted == [9])
+    #expect(rig.registrar.clearCalls == 1)
+    #expect(!rig.registrar.configured)
+    #expect(rig.service.calls.isEmpty) // no agent was installed, so none is removed
+}
+
+@Test func aRunnerGitHubNeverSeesNamesTheLastError() async {
+    let rig = SetupRig()
+    rig.registrar.afterConfigure = { [github = rig.github] in
+        // Two failed answers, then GitHub lists the runner offline for the rest of the wait.
+        github.runnerAnswers = [.failure(.http(502)), .failure(.transport("The network connection was lost."))]
+        github.runnerResult = .success(RemoteRunner(id: 9, name: "Mac-widget", isOnline: false, busy: false))
+    }
+    let expected = RunnerSetup.Failure.notSeenByGitHub(.transport("The network connection was lost."))
+    await #expect(throws: expected) { try await rig.run() }
+    #expect(expected.explanation.contains("GitHub cannot be reached: The network connection was lost."))
+    #expect(!RunnerSetup.Failure.notSeenByGitHub(nil).explanation.contains("cannot be reached"))
+    rig.expectFullyUndone()
 }

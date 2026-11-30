@@ -6,6 +6,8 @@ import SwiftUI
 public struct SetupView: View {
     @Bindable var model: SetupModel
     let onClose: () -> Void
+    /// The Copy button reads "Copied" until this task ends.
+    @State private var copiedReset: Task<Void, Never>?
 
     public init(model: SetupModel, onClose: @escaping () -> Void) {
         self.model = model
@@ -48,9 +50,17 @@ public struct SetupView: View {
                 }
                 .pickerStyle(.segmented)
                 .labelsHidden()
+            } else {
+                Text("Install the GitHub CLI with `brew install gh` and run `gh auth login`, or paste a token.")
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             if model.source == .githubCLI {
                 note("Helmr uses the login you already have in the GitHub CLI. It asks the CLI for the token when it needs it and never stores it.")
+                if let cliLogin = model.cliLogin {
+                    Label("Signed in to the GitHub CLI as \(cliLogin)", systemImage: "person.crop.circle")
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             } else {
                 SecureField("Personal access token", text: $model.pastedToken)
                     .textFieldStyle(.roundedBorder)
@@ -146,7 +156,7 @@ public struct SetupView: View {
 
     private var working: some View {
         Group {
-            title("Setting up \(model.selected?.name ?? "the runner")…")
+            title("Setting up \(model.attempted?.repo ?? "the runner")…")
             VStack(alignment: .leading, spacing: 7) {
                 ForEach(SetupModel.checklist(current: model.step)) { row in
                     HStack(spacing: 8) {
@@ -170,7 +180,7 @@ public struct SetupView: View {
     private var done: some View {
         Group {
             Label {
-                title("Your next \(model.added?.repo ?? "") job will run on this Mac")
+                title(model.doneTitle)
             } icon: {
                 Image(systemName: "checkmark.circle.fill").foregroundStyle(.green).font(.title2)
             }
@@ -178,10 +188,7 @@ public struct SetupView: View {
             HStack {
                 Text(model.runsOnLine).font(.body.monospaced()).textSelection(.enabled)
                 Spacer()
-                Button("Copy") {
-                    NSPasteboard.general.clearContents()
-                    NSPasteboard.general.setString(model.runsOnLine, forType: .string)
-                }
+                Button(copiedReset == nil ? "Copy" : "Copied") { copy() }
             }
             .padding(10)
             .background(.quaternary, in: RoundedRectangle(cornerRadius: 7))
@@ -194,6 +201,17 @@ public struct SetupView: View {
         }
     }
 
+    private func copy() {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(model.runsOnLine, forType: .string)
+        AccessibilityNotification.Announcement("Copied").post()
+        copiedReset?.cancel()
+        copiedReset = Task {
+            try? await Task.sleep(for: .seconds(2))
+            if !Task.isCancelled { copiedReset = nil }
+        }
+    }
+
     private func failed(_ message: String) -> some View {
         Group {
             Label {
@@ -202,11 +220,16 @@ public struct SetupView: View {
                 Image(systemName: "xmark.octagon.fill").foregroundStyle(.red).font(.title2)
             }
             Text(message).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
-            note("Nothing was left running. You can go back and try again.")
+            if !model.cleanupIncomplete {
+                note("Nothing was left running.")
+            }
             HStack {
                 Button("Close", action: onClose)
                 Spacer()
-                Button("Back") { model.back() }.buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)
+                Button("Back") { model.back() }
+                Button("Try Again") { Task { await model.tryAgain() } }
+                    .buttonStyle(.borderedProminent)
+                    .keyboardShortcut(.defaultAction)
             }
         }
     }

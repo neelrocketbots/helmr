@@ -32,15 +32,20 @@ final class FakeGitHub: GitHubAPI, @unchecked Sendable {
         .success(RemoteRunner(id: 9, name: "Mac-widget", isOnline: true, busy: false))
     var tokenResult: Result<String, GitHubError> = .success("REG")
     var queued: [[String]] = []
+    /// Answered one per lookup, in order, before `runnerResult` is used.
+    var runnerAnswers: [Result<RemoteRunner?, GitHubError>] = []
     var runnerCalls = 0
     var tokenCalls = 0
     var deleted: [Int] = []
+    /// When set, `deleteRunner` throws this and GitHub keeps the runner.
+    var deleteError: GitHubError?
     var currentJobResult: JobLink?
     var currentJobCalls = 0
 
     func repoInfo() async throws -> RepoInfo { try repo.get() }
     func runner(named name: String) async throws -> RemoteRunner? {
         runnerCalls += 1
+        if !runnerAnswers.isEmpty { return try runnerAnswers.removeFirst().get() }
         return try runnerResult.get()
     }
     func registrationToken() async throws -> String {
@@ -49,6 +54,7 @@ final class FakeGitHub: GitHubAPI, @unchecked Sendable {
     }
     /// GitHub forgets a deleted runner, so a later lookup by name finds nothing.
     func deleteRunner(id: Int) async throws {
+        if let deleteError { throw deleteError }
         deleted.append(id)
         if case .success(let runner?) = runnerResult, runner.id == id { runnerResult = .success(nil) }
     }

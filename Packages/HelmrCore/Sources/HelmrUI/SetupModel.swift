@@ -76,6 +76,13 @@ public final class SetupModel {
     public private(set) var step: RunnerSetup.Step?
     /// The runner the last setup created.
     public private(set) var added: RunnerConfig?
+    /// The runner the current or last setup tried to create. Try Again uses it unchanged.
+    public private(set) var attempted: RunnerConfig?
+    /// The failed setup could not undo everything it did, and its message says what is left.
+    public private(set) var cleanupIncomplete = false
+    /// The account the GitHub CLI is signed in to, looked up when the window opens. Shown on
+    /// the Connect step; nothing uses it until Continue.
+    public private(set) var cliLogin: String?
 
     public var source: CredentialSource
     public var pastedToken = ""
@@ -127,6 +134,11 @@ public final class SetupModel {
         stage == .choose && selected?.selectable == true && nameProblem == nil
     }
 
+    public var doneTitle: String {
+        guard let repo = added?.repo, !repo.isEmpty else { return "Your next job will run on this Mac" }
+        return "Your next \(repo) job will run on this Mac"
+    }
+
     /// The line to paste into a workflow, for the runner just added or the one being configured.
     public var runsOnLine: String {
         let used = added?.labels ?? labels
@@ -136,13 +148,26 @@ public final class SetupModel {
     // MARK: Steps
 
     /// Call when the window opens. With a stored credential it goes straight to the list.
+    /// Otherwise it stays on Connect and looks up the GitHub CLI's account.
     public func begin() async {
-        guard startAtChoose else { return }
-        if services.settings.credentialSource == .githubCLI, services.gh == nil {
-            connectError = "Helmr cannot find the GitHub CLI. Install it with “brew install gh”, or paste a token."
-            return
+        if startAtChoose {
+            if services.settings.credentialSource == .githubCLI, services.gh == nil {
+                connectError = "Helmr cannot find the GitHub CLI. Install it with “brew install gh”, or paste a token."
+                return
+            }
+            await connect()
+            guard stage == .connect else { return }
         }
-        await connect()
+        await lookUpCLIAccount()
+    }
+
+    /// Asks GitHub who the CLI is signed in as, through a throwaway account client. It changes
+    /// nothing: not the credential in use, the Keychain or the stored source.
+    private func lookUpCLIAccount() async {
+        guard let gh = services.gh else { return }
+        let cli = CredentialProvider(source: .githubCLI, keychain: services.keychain, gh: gh)
+        guard await cli.token() != nil else { return }
+        cliLogin = try? await services.makeAccount({ await cli.token() }).currentLogin()
     }
 
     /// Checks the chosen credential, and only then saves it and puts it in use. A credential
@@ -228,10 +253,21 @@ public final class SetupModel {
 
     public func addRunner() async {
         guard canAdd, let choice = selected else { return }
-        let config = RunnerConfig(owner: choice.owner, repo: choice.name, runnerName: runnerName, labels: labels)
+        await run(RunnerConfig(owner: choice.owner, repo: choice.name, runnerName: runnerName, labels: labels))
+    }
+
+    /// After a failure, runs setup again for the same repository, runner name and labels.
+    public func tryAgain() async {
+        guard case .failed = stage, let attempted else { return }
+        await run(attempted)
+    }
+
+    private func run(_ config: RunnerConfig) async {
         stage = .working
         step = nil
         added = nil
+        attempted = config
+        cleanupIncomplete = false
         let runSetup = services.runSetup
         let task = Task { [weak self] in
             try await runSetup(config) { step in
@@ -243,13 +279,14 @@ public final class SetupModel {
             try await task.value
             await services.onAdded(config)
             added = config
-            if let index = repositories.firstIndex(where: { $0.id == choice.id }) {
+            if let index = repositories.firstIndex(where: { $0.owner == config.owner && $0.name == config.repo }) {
                 repositories[index].hasRunner = true
             }
             stage = .done
         } catch is CancellationError {
             stage = .choose
         } catch let failure as RunnerSetup.Failure {
+            if case .incompleteCleanup = failure { cleanupIncomplete = true }
             stage = .failed(failure.explanation)
         } catch {
             stage = .failed(error.localizedDescription)

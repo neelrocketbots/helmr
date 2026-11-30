@@ -4,7 +4,8 @@ import Foundation
 ///
 /// It never takes over anything Helmr did not make: before it changes anything it refuses when
 /// the launch agent, the runner folder's registration or the runner name is already in use. A
-/// setup that fails or is cancelled after registering undoes all of it, so Retry can start clean.
+/// setup that fails or is cancelled after registering undoes all of it, so Retry can start clean,
+/// and says what it could not undo.
 public struct RunnerSetup: Sendable {
     public enum Step: Int, Sendable, CaseIterable {
         case checking, installing, registering, starting, confirming
@@ -23,7 +24,12 @@ public struct RunnerSetup: Sendable {
         case install(String)
         case register(String)
         case start(String)
-        case notSeenByGitHub
+        /// GitHub never listed the runner online. Holds the last error GitHub answered with while
+        /// setup waited, if any.
+        case notSeenByGitHub(GitHubError?)
+        /// Setup failed, or was cancelled, after it registered, and could not undo all of it.
+        /// Holds the original reason's explanation and what was left behind.
+        case incompleteCleanup(original: String, leftover: String)
 
         /// One or two plain sentences for the setup window.
         public var explanation: String {
@@ -46,12 +52,18 @@ public struct RunnerSetup: Sendable {
                 "GitHub did not accept the registration: \(detail)"
             case .start(let detail):
                 "macOS did not start the runner service: \(detail)"
-            case .notSeenByGitHub:
+            case .notSeenByGitHub(nil):
                 "The runner started, but GitHub did not report it online within a minute. Check the network, then try again."
+            case .notSeenByGitHub(let error?):
+                "The runner started, but GitHub did not report it online within a minute. The last error while waiting: \(RunnerSetup.clause(error.explanation)). Check the network, then try again."
+            case .incompleteCleanup(let original, let leftover):
+                "\(original) Helmr could not undo everything: \(leftover)."
             }
         }
     }
 
+    /// The original reason an `incompleteCleanup` gives when the user cancelled.
+    public static let cancelledExplanation = "Setup was cancelled."
     public static let confirmTries = 12
     public static let confirmPause: TimeInterval = 5
 
@@ -106,7 +118,9 @@ public struct RunnerSetup: Sendable {
         do {
             try await registrar.configure(config, registrationToken: token)
         } catch {
-            throw Failure.register(Self.detail(error))
+            // config.sh may have registered before it failed. No agent was installed yet.
+            let failure: any Error = error is CancellationError ? error : Failure.register(Self.detail(error))
+            throw await undone(failure, config, agentInstalled: false)
         }
 
         do {
@@ -121,33 +135,84 @@ public struct RunnerSetup: Sendable {
             progress(.confirming)
             try await waitUntilGitHubSeesIt(config)
         } catch {
-            await undoRegistration(config)
-            throw error
+            throw await undone(error, config, agentInstalled: true)
         }
     }
 
     /// Throws `CancellationError` when the user cancels while it waits.
     private func waitUntilGitHubSeesIt(_ config: RunnerConfig) async throws {
+        var lastError: GitHubError?
         for attempt in 0..<Self.confirmTries {
             if attempt > 0 { await pause(Self.confirmPause) }
             try Task.checkCancellation()
-            if let runner = try? await github.runner(named: config.runnerName), runner.isOnline { return }
+            do {
+                if let runner = try await github.runner(named: config.runnerName), runner.isOnline { return }
+            } catch let error as GitHubError {
+                lastError = error
+            } catch {
+                // Anything else is a cancelled request, which the check above catches.
+            }
         }
-        throw Failure.notSeenByGitHub
+        throw Failure.notSeenByGitHub(lastError)
+    }
+
+    /// Undoes the setup, then gives the error to throw: the original one when everything was
+    /// undone, otherwise `incompleteCleanup` naming what is left.
+    private func undone(_ error: any Error, _ config: RunnerConfig, agentInstalled: Bool) async -> any Error {
+        let leftover = await undoRegistration(config, agentInstalled: agentInstalled)
+        guard !leftover.isEmpty else { return error }
+        let original = switch error {
+        case let failure as Failure: failure.explanation
+        case is CancellationError: Self.cancelledExplanation
+        default: error.localizedDescription
+        }
+        return Failure.incompleteCleanup(original: original, leftover: leftover.joined(separator: "; "))
     }
 
     /// Undoes a setup that failed or was cancelled after it registered: unloads the agent and
     /// deletes its plist (launchd would load it at the next login), deletes the registration on
     /// GitHub (none had this name before setup) and the local one. Runs in its own task, so a
-    /// cancelled setup still cleans up.
-    private func undoRegistration(_ config: RunnerConfig) async {
-        await Task { [service, github, registrar] in
-            try? await service.uninstall(config)
-            if let runner = try? await github.runner(named: config.runnerName) {
-                try? await github.deleteRunner(id: runner.id)
+    /// cancelled setup still cleans up. Returns what it could not undo, one phrase each.
+    private func undoRegistration(_ config: RunnerConfig, agentInstalled: Bool) async -> [String] {
+        let folder = paths.runnerRoot(config).path
+        return await Task { [service, github, registrar] in
+            var leftover: [String] = []
+            if agentInstalled {
+                do {
+                    try await service.uninstall(config)
+                } catch {
+                    leftover.append("the launch agent \(config.serviceLabel) could not be removed (\(Self.clause(error)))")
+                }
             }
-            try? registrar.clearLocalRegistration(config)
+            do {
+                if let runner = try await github.runner(named: config.runnerName) {
+                    do {
+                        try await github.deleteRunner(id: runner.id)
+                    } catch {
+                        leftover.append("GitHub still lists the runner \(config.runnerName) (\(Self.clause(error)))")
+                    }
+                }
+            } catch {
+                leftover.append("GitHub may still list the runner \(config.runnerName) (\(Self.clause(error)))")
+            }
+            do {
+                try registrar.clearLocalRegistration(config)
+            } catch {
+                leftover.append("the registration in \(folder) could not be deleted (\(Self.clause(error)))")
+            }
+            return leftover
         }.value
+    }
+
+    /// An error as a clause inside a sentence, without a closing full stop.
+    private static func clause(_ error: any Error) -> String {
+        clause((error as? GitHubError)?.explanation ?? detail(error))
+    }
+
+    private static func clause(_ text: String) -> String {
+        var text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if text.hasSuffix(".") { text.removeLast() }
+        return text
     }
 
     private static func detail(_ error: any Error) -> String {
