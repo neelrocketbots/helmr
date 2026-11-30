@@ -1,3 +1,4 @@
+#if DEBUG
 import AppKit
 import SwiftUI
 import Testing
@@ -46,3 +47,4 @@ func rendersTheGalleryInLightAndDark() throws {
         #expect(png.count > 20_000, "the \(name) render looks empty")
     }
 }
+#endif

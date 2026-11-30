@@ -31,20 +31,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let accountInfo = AccountInfo()
     private let setupWindow = HostedWindow(title: "Add Runner")
     private let settingsWindow = HostedWindow(title: "Helmr Settings")
-    private let galleryWindow = HostedWindow(title: "Helmr Gallery")
     private var setupModel: SetupModel?
     private var wakeObserver: (any NSObjectProtocol)?
     /// A launch check: build everything, then quit without touching the system.
     private let smoke = CommandLine.arguments.contains("--smoke")
+    #if DEBUG
+    private let galleryWindow = HostedWindow(title: "Helmr Gallery")
+    /// Debug builds only: every panel state from fixtures, and nothing else.
+    private let gallery = CommandLine.arguments.contains("--gallery") && !CommandLine.arguments.contains("--smoke")
+    #else
+    private let gallery = false
+    #endif
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         build()
 
-        if CommandLine.arguments.contains("--gallery"), !smoke {
-            // Every panel state from fixtures, side by side. Nothing else runs.
+        #if DEBUG
+        if gallery {
             galleryWindow.show { ScrollView([.horizontal, .vertical]) { GalleryView() } }
             return
         }
+        #endif
 
         if smoke {
             // A launch check: no window, no permission prompt, no fleet activity.
@@ -86,8 +93,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             paths: paths, service: service, registrar: registrar, history: history,
             makeGitHub: { GitHubClient(owner: $0.owner, repo: $0.repo, transport: transport) }))
         let notifier = UserNotifier()
-        if !smoke { notifier.requestPermission() }
-        let loginItem: any LoginItemControlling = smoke ? InertLoginItem() : MainAppLoginItem()
+        // Neither launch check nor gallery may ask for a permission or touch the login item.
+        let inert = smoke || gallery
+        if !inert { notifier.requestPermission() }
+        let loginItem: any LoginItemControlling = inert ? InertLoginItem() : MainAppLoginItem()
 
         self.settings = settings
         account = GitHubAccountClient(transport: transport)

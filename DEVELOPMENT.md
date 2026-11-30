@@ -22,7 +22,7 @@ It is untracked. Without it, add `CODE_SIGN_IDENTITY=-` to the `xcodebuild` comm
     # launch check: builds everything, shows no window, exits 0 after two seconds
     build/Build/Products/Debug/Helmr.app/Contents/MacOS/Helmr --smoke
 
-    # every panel state side by side, in a window
+    # every panel state side by side, in a window (Debug builds only)
     open build/Build/Products/Debug/Helmr.app --args --gallery
 
     # the same gallery rendered to PNG files, light and dark, without launching the app

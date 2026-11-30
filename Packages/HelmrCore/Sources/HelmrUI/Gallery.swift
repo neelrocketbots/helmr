@@ -1,3 +1,4 @@
+#if DEBUG
 import HelmrCore
 import SwiftUI
 
@@ -7,7 +8,8 @@ public struct GalleryScene: Identifiable {
     public var id: String { title }
 }
 
-/// Fixtures for every state the panel can show. Used by the gallery and by nothing else.
+/// Fixtures for every state the panel can show. Used by the gallery and by nothing else, and
+/// built into Debug builds only. The names are made up.
 @MainActor
 public enum GalleryData {
     static let now = Date(timeIntervalSince1970: 1_800_000_000)
@@ -17,7 +19,7 @@ public enum GalleryData {
     static func runner(_ repo: String, _ state: RunnerState, job: JobLink? = nil, jobStartedAt: Date? = nil,
                        attention: AttentionKind? = nil, details: RunnerDetails? = nil, repairedAt: Date? = nil,
                        onACPower: Bool = true, history: [HistoryEntry] = []) -> AppModel.Runner {
-        let config = RunnerConfig(owner: "acme", repo: repo, runnerName: "Examples-MacBook-Pro-\(repo)",
+        let config = RunnerConfig(owner: "acme", repo: repo, runnerName: "Mac-\(repo)",
                                   labels: [repo])
         let healthy = RunnerDetails(
             pid: 4242, loaded: true,
@@ -33,13 +35,13 @@ public enum GalleryData {
                                history: history)
     }
 
-    static let job = JobLink(name: "app and package tests",
+    static let job = JobLink(name: "build and test",
                              url: URL(string: "https://github.com/acme/widget/actions/runs/5/job/2")!,
-                             runNumber: 412, branch: "feat/captions")
+                             runNumber: 412, branch: "feat/search")
     static let history = [
-        HistoryEntry(date: now.addingTimeInterval(-600), kind: .jobSucceeded, text: "app and package tests succeeded",
+        HistoryEntry(date: now.addingTimeInterval(-600), kind: .jobSucceeded, text: "build and test succeeded",
                      url: job.url, duration: 152),
-        HistoryEntry(date: now.addingTimeInterval(-900), kind: .jobFailed, text: "app and package tests failed",
+        HistoryEntry(date: now.addingTimeInterval(-900), kind: .jobFailed, text: "build and test failed",
                      url: job.url, duration: 59),
         HistoryEntry(date: now.addingTimeInterval(-90_000), kind: .repaired, text: "Re-registered by Helmr"),
     ]
@@ -51,7 +53,7 @@ public enum GalleryData {
     public static let scenes: [GalleryScene] = [
         GalleryScene(title: "Idle and healthy", runner: runner("widget", .online, history: history)),
         GalleryScene(title: "Running a job", runner: runner(
-            "widget", .busy(job: "app and package tests"), job: job,
+            "widget", .busy(job: "build and test"), job: job,
             jobStartedAt: now.addingTimeInterval(-150), history: history)),
         GalleryScene(title: "Starting", runner: runner("widget", .connecting)),
         GalleryScene(title: "Updating itself", runner: runner("widget", .updating)),
@@ -81,15 +83,15 @@ public enum GalleryData {
     ]
 
     public static let list: [AppModel.Runner] = [
-        runner("widget", .busy(job: "app and package tests"), job: job, jobStartedAt: now.addingTimeInterval(-150)),
-        runner("helmr", .online),
+        runner("widget", .busy(job: "build and test"), job: job, jobStartedAt: now.addingTimeInterval(-150)),
+        runner("gadget", .online),
         runner(longRepo, .needsAttention(GitHubError.unauthorized.explanation), attention: .credentialRejected,
                details: broken),
     ]
 }
 
-/// Every state of the panel, side by side. Opened with the `--gallery` launch argument,
-/// and rendered to images by a test.
+/// Every state of the panel, side by side. Opened with the `--gallery` launch argument of a
+/// Debug build, and rendered to images by a test.
 public struct GalleryView: View {
     @State private var detailsOpen = true
 
@@ -139,3 +141,4 @@ public struct GalleryView: View {
         .background(.quaternary)
     }
 }
+#endif
