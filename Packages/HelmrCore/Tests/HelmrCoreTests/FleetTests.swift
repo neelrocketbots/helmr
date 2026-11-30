@@ -219,7 +219,7 @@ private func exitedPid() throws -> Int {
     rig.widgetHub.runnerResult = .success(nil) // GitHub dropped the registration
     let fleet = rig.fleet()
     await fleet.add(rig.widget, paused: false, watchQueue: false)
-    let updates = await fleet.updates()
+    let updates = fleet.updates()
 
     await fleet.refresh(rig.widget.serviceLabel)
 
@@ -238,7 +238,7 @@ private func exitedPid() throws -> Int {
     rig.widgetHub.runnerResult = .success(RemoteRunner(id: 9, name: "Mac-widget", isOnline: false, busy: false))
     let fleet = rig.fleet()
     await fleet.add(rig.widget, paused: false, watchQueue: false)
-    let updates = await fleet.updates()
+    let updates = fleet.updates()
 
     await fleet.reRegister(rig.widget.serviceLabel)
 

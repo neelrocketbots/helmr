@@ -162,3 +162,14 @@ final class Counter: @unchecked Sendable {
     func increment() { lock.withLock { count += 1 } }
     var value: Int { lock.withLock { count } }
 }
+
+/// A power assertion that only remembers whether it is held.
+final class RecordingAsserter: PowerAsserting {
+    var isHeld = false
+    var holds = 0
+    func hold(reason: String) {
+        isHeld = true
+        holds += 1
+    }
+    func release() { isHeld = false }
+}

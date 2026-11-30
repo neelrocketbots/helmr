@@ -94,6 +94,20 @@ public actor Fleet {
         }
     }
 
+    /// Subscribers register here without waiting for the actor, so a caller of `updates()` hears
+    /// every update published after the call returns.
+    private final class Subscribers: @unchecked Sendable {
+        private let lock = NSLock()
+        private var continuations: [UUID: AsyncStream<FleetUpdate>.Continuation] = [:]
+        var all: [AsyncStream<FleetUpdate>.Continuation] { lock.withLock { Array(continuations.values) } }
+        func add(_ continuation: AsyncStream<FleetUpdate>.Continuation, id: UUID) {
+            lock.withLock { continuations[id] = continuation }
+        }
+        func remove(_ id: UUID) {
+            _ = lock.withLock { continuations.removeValue(forKey: id) }
+        }
+    }
+
     /// What a refresh asks of the supervisor.
     private enum Check {
         case tick(forceRemote: Bool)
@@ -143,7 +157,7 @@ public actor Fleet {
     private let environment: FleetEnvironment
     private var entries: [String: Entry] = [:]
     private var order: [String] = []
-    private var subscribers: [UUID: AsyncStream<FleetUpdate>.Continuation] = [:]
+    private let subscribers = Subscribers()
     private var sleeper: Task<Void, Never>?
     /// The wait `run()` is sleeping out right now; 0 while it is not sleeping.
     private var currentWait: TimeInterval = 0
@@ -342,21 +356,19 @@ public actor Fleet {
 
     // MARK: Subscribers
 
-    public func updates() -> AsyncStream<FleetUpdate> {
+    /// Subscribed when it returns: nothing published afterwards is missed.
+    public nonisolated func updates() -> AsyncStream<FleetUpdate> {
         let id = UUID()
         let (stream, continuation) = AsyncStream<FleetUpdate>.makeStream()
-        subscribers[id] = continuation
-        continuation.onTermination = { [weak self] _ in Task { await self?.unsubscribe(id) } }
+        let subscribers = subscribers
+        continuation.onTermination = { _ in subscribers.remove(id) }
+        subscribers.add(continuation, id: id)
         return stream
-    }
-
-    private func unsubscribe(_ id: UUID) {
-        subscribers[id] = nil
     }
 
     private func publish(_ events: [RunnerEvent]) {
         let update = FleetUpdate(statuses: statuses(), events: events)
-        for subscriber in subscribers.values { subscriber.yield(update) }
+        for subscriber in subscribers.all { subscriber.yield(update) }
     }
 
     // MARK: Controls

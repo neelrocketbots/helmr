@@ -1,0 +1,305 @@
+import Foundation
+import HelmrCore
+import Observation
+
+/// What the panel and the settings window show, and the actions they can take.
+/// It holds the last statuses the fleet published, so drawing never waits on anything.
+@MainActor @Observable
+public final class AppModel {
+    public struct Runner: Identifiable, Equatable {
+        public var status: RunnerStatus
+        public var answer: Answer
+        public var history: [HistoryEntry]
+        public var id: String { status.config.serviceLabel }
+        /// The repository's name, which is how the panel names a runner.
+        public var name: String { status.config.repo }
+
+        public init(status: RunnerStatus, answer: Answer, history: [HistoryEntry]) {
+            self.status = status
+            self.answer = answer
+            self.history = history
+        }
+    }
+
+    public private(set) var runners: [Runner] = []
+    public private(set) var overall: Answer = AnswerBuilder.overall([])
+    public var selectedID: String?
+    /// Runners with an action in flight. Their controls are disabled meanwhile.
+    public private(set) var busyActions: Set<String> = []
+    public var actionError: String?
+    public private(set) var openAtLogin: Bool
+
+    public var detailsOpen: Bool { didSet { services.settings.detailsOpen = detailsOpen } }
+    public var allowOnBattery: Bool {
+        didSet {
+            services.settings.allowOnBattery = allowOnBattery
+            rebuild()
+        }
+    }
+    public var notify: Bool { didSet { services.settings.notify = notify } }
+    public var keepAwake: Bool {
+        didSet {
+            services.settings.keepAwake = keepAwake
+            rebuild()
+            guard keepAwake != oldValue else { return }
+            let fleet = services.fleet
+            let value = keepAwake
+            // Queued jobs are only looked up while this is on.
+            let previous = settingChange
+            settingChange = Task { [weak self] in
+                await previous?.value
+                await fleet.setWatchQueue(value)
+                await fleet.refreshAll(forceRemote: true)
+                await self?.sync()
+            }
+        }
+    }
+
+    /// Opens the setup window at its Connect step. Set by the app.
+    public var onSignIn: (() -> Void)?
+    /// Shows why Helmr stops the runner of a public repository. Set by the app.
+    public var onExplainPublicBlock: (() -> Void)?
+
+    private let services: AppServices
+    private var statuses: [RunnerStatus] = []
+    private var repairedAt: [String: Date] = [:]
+    private var lastTone: [String: Answer.Tone] = [:]
+    private var listening: Task<Void, Never>?
+    private var timer: Task<Void, Never>?
+    /// The fleet catching up with the last change of `keepAwake`. A refresh waits for it, so its
+    /// statuses are never overwritten by older ones this work read before it.
+    private var settingChange: Task<Void, Never>?
+
+    public init(services: AppServices) {
+        self.services = services
+        detailsOpen = services.settings.detailsOpen
+        allowOnBattery = services.settings.allowOnBattery
+        notify = services.settings.notify
+        keepAwake = services.settings.keepAwake
+        openAtLogin = services.loginItem.isEnabled
+    }
+
+    // MARK: What the panel shows
+
+    /// With exactly one runner the panel shows it; otherwise the one the user selected.
+    public var shownRunner: Runner? {
+        if runners.count == 1 { return runners[0] }
+        return runners.first { $0.id == selectedID }
+    }
+    public var showsList: Bool { shownRunner == nil }
+    public var canGoBack: Bool { runners.count > 1 }
+
+    // MARK: Lifecycle
+
+    /// Hands every stored runner to the fleet. Call once at launch, before `start`.
+    public func load() async {
+        for config in services.settings.runners {
+            await services.fleet.add(
+                config, paused: services.settings.pausedRunners.contains(config.serviceLabel),
+                watchQueue: keepAwake)
+        }
+        await sync()
+    }
+
+    /// Listens to the fleet. `runTimer` is false in tests, which drive refreshes themselves.
+    public func start(runTimer: Bool = true) {
+        guard listening == nil else { return }
+        let fleet = services.fleet
+        // Subscribed before this returns, so no update published from now on is missed: not
+        // the timer's first check, and not a refresh the caller starts next.
+        let updates = fleet.updates()
+        listening = Task { [weak self] in
+            for await update in updates {
+                self?.apply(update)
+            }
+        }
+        if runTimer {
+            timer = Task { await fleet.run() }
+        }
+    }
+
+    public func stop() {
+        listening?.cancel()
+        listening = nil
+        timer?.cancel()
+        timer = nil
+    }
+
+    public func refresh(forceRemote: Bool = false) async {
+        await settingChange?.value
+        await services.fleet.refreshAll(forceRemote: forceRemote)
+        await sync()
+    }
+
+    /// The Mac just woke: GitHub's last answers are stale.
+    public func didWake() async {
+        await refresh(forceRemote: true)
+    }
+
+    /// A runner that setup just created.
+    public func added(_ config: RunnerConfig) async {
+        services.settings.add(config)
+        await services.fleet.add(config, paused: false, watchQueue: keepAwake)
+        await services.fleet.refresh(config.serviceLabel, forceRemote: true)
+        await sync()
+        selectedID = config.serviceLabel
+    }
+
+    // MARK: Updates
+
+    private func sync() async {
+        apply(FleetUpdate(statuses: await services.fleet.statuses(), events: []))
+    }
+
+    private func apply(_ update: FleetUpdate) {
+        var announced: Set<String> = []
+        for event in update.events {
+            let id = event.config.serviceLabel
+            if case .reRegistered(_, let at) = event.event { repairedAt[id] = at }
+            if let text = EventText.notification(for: event, formatTime: services.formatTime) {
+                announced.insert(id)
+                if notify { services.notifier.post(title: text.title, body: text.body) }
+            }
+        }
+        statuses = update.statuses
+        rebuild()
+
+        for runner in runners {
+            let turnedBad = runner.answer.tone == .bad && lastTone[runner.id] != .bad
+            if turnedBad, notify, !announced.contains(runner.id) {
+                let text = EventText.turnedBad(repo: runner.name, answer: runner.answer)
+                services.notifier.post(title: text.title, body: text.body)
+            }
+            lastTone[runner.id] = runner.answer.tone
+        }
+        let known = Set(runners.map(\.id))
+        lastTone = lastTone.filter { known.contains($0.key) }
+        repairedAt = repairedAt.filter { known.contains($0.key) }
+        if let selectedID, !known.contains(selectedID) { self.selectedID = nil }
+    }
+
+    /// Rebuilds the answers from the statuses held. Cheap, and never touches the network.
+    private func rebuild() {
+        let now = services.now()
+        let onACPower = services.isOnACPower()
+        runners = statuses.map { status in
+            let id = status.config.serviceLabel
+            let context = AnswerContext(
+                job: status.job, repairedAt: repairedAt[id], now: now, onACPower: onACPower,
+                keepsAwakeOnBattery: keepAwake && allowOnBattery, formatTime: services.formatTime,
+                attention: status.attention)
+            return Runner(status: status, answer: AnswerBuilder.answer(for: status.state, context: context),
+                          history: services.history.entries(for: id))
+        }
+        overall = AnswerBuilder.overall(runners.map { ($0.name, $0.answer) })
+        services.sleepGuard.update(
+            enabled: keepAwake, allowOnBattery: allowOnBattery,
+            busy: statuses.contains { $0.state.isBusy },
+            queuedMatchingJobs: statuses.reduce(0) { $0 + $1.queuedMatchingJobs }, now: now)
+    }
+
+    // MARK: Actions
+
+    /// Runs one action for a runner. A second action for the same runner is ignored meanwhile.
+    private func act(on id: String, _ work: () async throws -> Void) async {
+        guard !busyActions.contains(id) else { return }
+        busyActions.insert(id)
+        actionError = nil
+        do {
+            try await work()
+        } catch {
+            actionError = Self.describe(error)
+        }
+        busyActions.remove(id)
+        await sync()
+    }
+
+    private static func describe(_ error: any Error) -> String {
+        switch error {
+        case ServiceError.launchctl(let detail): "macOS refused: \(detail)"
+        case let error as GitHubError: error.explanation
+        default: error.localizedDescription
+        }
+    }
+
+    private func config(_ id: String) -> RunnerConfig? {
+        statuses.first { $0.config.serviceLabel == id }?.config
+    }
+
+    public func pause(_ id: String) async {
+        guard let config = config(id) else { return }
+        await act(on: id) {
+            // Remember the intent first: a pause that fails is retried by the supervisor.
+            services.settings.setPaused(true, config)
+            try await services.fleet.pause(id)
+        }
+    }
+
+    public func resume(_ id: String) async {
+        guard let config = config(id) else { return }
+        await act(on: id) {
+            try await services.fleet.resume(id)
+            services.settings.setPaused(false, config)
+        }
+    }
+
+    public func reRegister(_ id: String) async {
+        await act(on: id) { await services.fleet.reRegister(id) }
+    }
+
+    public func remove(_ id: String, deleteFolder: Bool) async {
+        guard let config = config(id) else { return }
+        var toldGitHub = true
+        await act(on: id) {
+            toldGitHub = try await services.fleet.remove(id, deleteFolder: deleteFolder)
+            services.settings.remove(config)
+        }
+        if actionError == nil, !toldGitHub {
+            actionError = "GitHub could not be told, so \(config.runnerName) may still be listed there as offline. "
+                + "Remove it on the repository’s runner settings page."
+        }
+    }
+
+    public func perform(_ fix: FixAction, for id: String) async {
+        switch fix {
+        case .signInAgain: onSignIn?()
+        case .retry: await reRegister(id)
+        case .start, .resume: await resume(id)
+        case .keepAwakeOnBattery:
+            allowOnBattery = true
+            keepAwake = true
+        case .explainPublicBlock: onExplainPublicBlock?()
+        case .checkAgain:
+            await act(on: id) { await services.fleet.refresh(id, forceRemote: true) }
+        case .showHistory: selectedID = id
+        }
+    }
+
+    public func setOpenAtLogin(_ enabled: Bool) {
+        do {
+            try services.loginItem.setEnabled(enabled)
+        } catch {
+            actionError = "macOS did not change the login item: \(error.localizedDescription)"
+        }
+        openAtLogin = services.loginItem.isEnabled
+    }
+
+    // MARK: Links
+
+    public func openJob(_ runner: Runner) {
+        if let url = runner.status.job?.url { services.open(url) }
+    }
+    public func openRepository(_ runner: Runner) {
+        services.open(runner.status.config.repoURL)
+    }
+    public func openRunnerSettings(_ runner: Runner) {
+        services.open(runner.status.config.repoURL.appendingPathComponent("settings/actions/runners"))
+    }
+    public func open(_ entry: HistoryEntry) {
+        if let url = entry.url { services.open(url) }
+    }
+    public func revealLogs(_ runner: Runner) {
+        let config = runner.status.config
+        services.reveal([services.paths.diagDir(config), services.paths.logDir(config)])
+    }
+}

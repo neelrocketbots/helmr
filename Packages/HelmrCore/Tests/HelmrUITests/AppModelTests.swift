@@ -1,0 +1,280 @@
+import Foundation
+import Testing
+import HelmrCore
+@testable import HelmrTestSupport
+@testable import HelmrUI
+
+@MainActor @Test func selectionFollowsTheNumberOfRunners() async {
+    let rig = ModelRig()
+    let model = rig.model()
+    await model.load()
+    #expect(model.runners.isEmpty)
+    #expect(model.showsList)
+    #expect(model.overall.headline == "No runners yet")
+
+    await model.added(rig.widget)
+    #expect(model.runners.map(\.name) == ["widget"])
+    #expect(model.shownRunner?.name == "widget") // one runner: straight to its page
+    #expect(!model.showsList)
+    #expect(!model.canGoBack)
+
+    await model.added(rig.gadget)
+    model.selectedID = nil
+    #expect(model.showsList)
+    #expect(model.canGoBack)
+    model.selectedID = rig.gadget.serviceLabel
+    #expect(model.shownRunner?.name == "gadget")
+    #expect(rig.settings.runners == [rig.widget, rig.gadget]) // added runners are remembered
+}
+
+@MainActor @Test func storedRunnersLoadWithTheirAnswers() async {
+    let rig = ModelRig()
+    rig.settings.add(rig.widget)
+    let model = rig.model()
+    await model.load()
+    await model.refresh()
+    #expect(model.runners.first?.status.state == .online)
+    #expect(model.runners.first?.answer.headline == "Yes")
+    #expect(model.overall.headline == "Yes")
+}
+
+@MainActor @Test func aStoredPausedRunnerStaysPaused() async {
+    let rig = ModelRig()
+    rig.settings.add(rig.widget)
+    rig.settings.setPaused(true, rig.widget)
+    let model = rig.model()
+    await model.load()
+    await model.refresh()
+    #expect(model.runners.first?.answer.headline == "No, paused")
+    #expect(!rig.service.calls.contains("load"))
+}
+
+@MainActor @Test func pauseAndResumeArePersisted() async {
+    let rig = ModelRig()
+    let model = rig.model()
+    await model.added(rig.widget)
+    let id = rig.widget.serviceLabel
+
+    await model.pause(id)
+    #expect(rig.settings.pausedRunners == [id])
+    #expect(model.runners.first?.status.state == .stopped)
+
+    await model.resume(id)
+    #expect(rig.settings.pausedRunners.isEmpty)
+    #expect(model.runners.first?.status.state != .stopped)
+    #expect(model.actionError == nil)
+}
+
+@MainActor @Test func aSecondActionWhileOneRunsIsIgnored() async {
+    let rig = ModelRig()
+    let model = rig.model()
+    await model.added(rig.widget)
+    let id = rig.widget.serviceLabel
+    await model.pause(id)
+    rig.service.calls = []
+    rig.service.duringLoad = { try? await Task.sleep(for: .milliseconds(250)) }
+
+    async let first: Void = model.resume(id)
+    try? await Task.sleep(for: .milliseconds(60))
+    #expect(model.busyActions == [id])
+    await model.resume(id) // ignored while the first is still loading
+    await model.pause(id)  // so is a different action on the same runner
+    await first
+
+    #expect(rig.service.calls.filter { $0 == "load" }.count == 1)
+    #expect(model.busyActions.isEmpty)
+    #expect(rig.settings.pausedRunners.isEmpty)
+}
+
+@MainActor @Test func aFailedActionIsShownAndClearsTheBusyMark() async {
+    let rig = ModelRig()
+    let model = rig.model()
+    await model.added(rig.widget)
+    rig.service.uninstallError = ServiceError.launchctl("Operation not permitted")
+    await model.pause(rig.widget.serviceLabel)
+    #expect(model.actionError?.contains("Operation not permitted") == true)
+    #expect(model.busyActions.isEmpty)
+}
+
+@MainActor @Test func aRepairNotifiesAndShowsInTheAnswer() async {
+    let rig = ModelRig()
+    let model = rig.model()
+    rig.settings.add(rig.widget)
+    await model.load()
+    model.start(runTimer: false)
+    defer { model.stop() }
+
+    rig.github.runnerResult = .success(nil) // GitHub dropped the registration
+    await rig.fleet.refresh(rig.widget.serviceLabel)
+    #expect(await eventually { rig.notifier.posts.count == 1 })
+    #expect(rig.notifier.posts.first?.title == "Helmr repaired widget")
+
+    rig.github.runnerResult = .success(RemoteRunner(id: 9, name: "Mac-widget", isOnline: true, busy: false))
+    rig.clock.advance(60)
+    await model.refresh(forceRemote: true)
+    #expect(model.runners.first?.answer.fix == .showHistory)
+    #expect(model.runners.first?.answer.reason == "Helmr re-registered this runner at 14:43. Nothing for you to do.")
+    #expect(model.runners.first?.history.first?.kind == .repaired)
+    #expect(rig.notifier.posts.count == 1) // coming back online is not news
+}
+
+@MainActor @Test func turningBadNotifiesOnceAndRespectsTheSetting() async {
+    let rig = ModelRig()
+    let model = rig.model()
+    await model.added(rig.widget)
+    let online = RemoteRunner(id: 9, name: "Mac-widget", isOnline: true, busy: false)
+    let offline = RemoteRunner(id: 9, name: "Mac-widget", isOnline: false, busy: false)
+    #expect(rig.notifier.posts.isEmpty)
+
+    func goOffline() async {
+        rig.github.runnerResult = .success(offline)
+        rig.service.current = ServiceStatus(loaded: true, pid: nil, lastExitCode: 1)
+        await model.refresh(forceRemote: true)
+    }
+    func goOnline() async {
+        rig.github.runnerResult = .success(online)
+        rig.service.current = ServiceStatus(loaded: true, pid: 100)
+        await model.refresh(forceRemote: true)
+    }
+
+    await goOffline()
+    #expect(model.runners.first?.answer.tone == .bad)
+    #expect(rig.notifier.posts.map(\.title) == ["widget will not run jobs"])
+    await model.refresh(forceRemote: true)
+    #expect(rig.notifier.posts.count == 1) // still bad: no second notification
+
+    await goOnline()
+    await goOffline()
+    #expect(rig.notifier.posts.count == 2) // bad again after a recovery
+
+    await goOnline()
+    model.notify = false
+    await goOffline()
+    #expect(rig.notifier.posts.count == 2)
+    #expect(rig.settings.notify == false)
+}
+
+@MainActor @Test func keepAwakeHoldsWhileAJobRuns() async {
+    let rig = ModelRig()
+    let model = rig.model()
+    await model.added(rig.widget)
+    #expect(!rig.asserter.isHeld)
+
+    model.keepAwake = true
+    rig.github.runnerResult = .success(RemoteRunner(id: 9, name: "Mac-widget", isOnline: true, busy: true))
+    await model.refresh(forceRemote: true)
+    #expect(rig.asserter.isHeld)
+    #expect(rig.settings.keepAwake)
+
+    rig.github.runnerResult = .success(RemoteRunner(id: 9, name: "Mac-widget", isOnline: true, busy: false))
+    rig.clock.advance(121)
+    await model.refresh(forceRemote: true)
+    #expect(!rig.asserter.isHeld)
+}
+
+@MainActor @Test func aRejectedCredentialOffersSignIn() async {
+    let rig = ModelRig()
+    let model = rig.model()
+    rig.github.repo = .failure(.unauthorized)
+    await model.added(rig.widget)
+    #expect(model.runners.first?.answer.headline == "Can’t tell")
+    #expect(model.runners.first?.answer.fix == .signInAgain)
+
+    var asked = 0
+    model.onSignIn = { asked += 1 }
+    await model.perform(.signInAgain, for: rig.widget.serviceLabel)
+    #expect(asked == 1)
+}
+
+@MainActor @Test func fixActionsDoWhatTheySay() async {
+    let rig = ModelRig()
+    let model = rig.model()
+    await model.added(rig.widget)
+    await model.added(rig.gadget)
+    let id = rig.widget.serviceLabel
+    model.selectedID = nil
+
+    await model.perform(.keepAwakeOnBattery, for: id)
+    #expect(model.keepAwake && model.allowOnBattery)
+    #expect(rig.settings.keepAwake && rig.settings.allowOnBattery)
+
+    let before = rig.github.runnerCalls
+    await model.perform(.checkAgain, for: id)
+    #expect(rig.github.runnerCalls > before) // it really asked GitHub
+
+    await model.perform(.showHistory, for: id)
+    #expect(model.selectedID == id)
+
+    var explained = 0
+    model.onExplainPublicBlock = { explained += 1 }
+    await model.perform(.explainPublicBlock, for: id)
+    #expect(explained == 1)
+
+    await model.pause(id)
+    await model.perform(.resume, for: id)
+    #expect(rig.settings.pausedRunners.isEmpty)
+}
+
+@MainActor @Test func removeForgetsTheRunnerAndWarnsWhenGitHubWasNotTold() async {
+    let rig = ModelRig()
+    let model = rig.model()
+    await model.added(rig.widget)
+    await model.remove(rig.widget.serviceLabel, deleteFolder: false)
+    #expect(model.runners.isEmpty)
+    #expect(rig.settings.runners.isEmpty)
+    #expect(rig.github.deleted == [9])
+    #expect(model.actionError == nil)
+
+    rig.github.runnerResult = .success(RemoteRunner(id: 9, name: "Mac-widget", isOnline: true, busy: false))
+    await model.added(rig.widget)
+    rig.github.runnerResult = .failure(.transport("offline"))
+    await model.remove(rig.widget.serviceLabel, deleteFolder: false)
+    #expect(model.runners.isEmpty)
+    #expect(model.actionError?.contains("may still be listed") == true)
+}
+
+@MainActor @Test func openAtLoginFollowsTheLoginItem() async {
+    let rig = ModelRig()
+    let model = rig.model()
+    #expect(!model.openAtLogin)
+    model.setOpenAtLogin(true)
+    #expect(model.openAtLogin && rig.loginItem.isEnabled)
+
+    rig.loginItem.error = ServiceError.launchctl("not allowed")
+    model.setOpenAtLogin(false)
+    #expect(model.openAtLogin) // unchanged, because the system refused
+    #expect(model.actionError != nil)
+}
+
+@MainActor @Test func linksOpenTheRightPlaces() async throws {
+    let rig = ModelRig()
+    let model = rig.model()
+    await model.added(rig.widget)
+    let runner = try #require(model.runners.first)
+
+    model.openRepository(runner)
+    model.openRunnerSettings(runner)
+    model.open(HistoryEntry(date: rig.clock.date, kind: .jobSucceeded, text: "build succeeded",
+                            url: URL(string: "https://github.com/acme/widget/actions/runs/5")))
+    model.open(HistoryEntry(date: rig.clock.date, kind: .repaired, text: "no link")) // nothing to open
+    #expect(rig.opened.map(\.absoluteString) == [
+        "https://github.com/acme/widget",
+        "https://github.com/acme/widget/settings/actions/runners",
+        "https://github.com/acme/widget/actions/runs/5",
+    ])
+
+    model.revealLogs(runner)
+    #expect(rig.revealed == [[rig.paths.diagDir(rig.widget), rig.paths.logDir(rig.widget)]])
+
+    model.openJob(runner) // no job is running: nothing more is opened
+    #expect(rig.opened.count == 3)
+}
+
+@MainActor @Test func wakingAsksGitHubAgain() async {
+    let rig = ModelRig()
+    let model = rig.model()
+    await model.added(rig.widget)
+    let before = rig.github.runnerCalls
+    await model.didWake()
+    #expect(rig.github.runnerCalls > before)
+}
