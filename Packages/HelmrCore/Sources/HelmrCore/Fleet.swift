@@ -385,6 +385,15 @@ public actor Fleet {
         await refresh(label, forceRemote: true)
     }
 
+    /// The user signed in again: repairs given up on a rejected credential may try again, and
+    /// every runner asks GitHub at once.
+    public func credentialChanged() async {
+        for label in order {
+            await entries[label]?.supervisor.credentialChanged()
+        }
+        await refreshAll(forceRemote: true)
+    }
+
     /// Waits for a refresh in progress, so the request is not refused for it.
     public func reRegister(_ label: String) async {
         await check(label, .reRegister)

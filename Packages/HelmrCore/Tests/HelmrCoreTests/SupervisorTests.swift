@@ -165,6 +165,75 @@ private struct Rig {
     #expect(snapshot.events.contains { if case .reRegistered = $0 { true } else { false } })
 }
 
+/// Three re-registrations refused because GitHub rejected the credential.
+private func stuckOnARejectedCredential(_ rig: Rig, _ supervisor: Supervisor) async -> Snapshot {
+    rig.github.runnerResult = .success(nil)
+    rig.github.tokenResult = .failure(.unauthorized)
+    var snapshot = await supervisor.tick()
+    for delay in [60.0, 300] {
+        rig.clock.advance(delay)
+        snapshot = await supervisor.tick()
+    }
+    return snapshot
+}
+
+@Test func aNewCredentialLetsARejectedRepairTryAgain() async {
+    let rig = Rig()
+    let supervisor = rig.supervisor()
+    #expect(await stuckOnARejectedCredential(rig, supervisor).attention == .credentialRejected)
+    rig.clock.advance(3600)
+    _ = await supervisor.tick()
+    #expect(rig.github.tokenCalls == 3) // stuck: it never tries again by itself
+
+    rig.github.tokenResult = .success("REG") // the user signed in again
+    await supervisor.credentialChanged()
+    let snapshot = await supervisor.tick()
+    #expect(rig.github.tokenCalls == 4)
+    #expect(rig.registrar.configureCalls == 1)
+    #expect(snapshot.state == .connecting)
+    #expect(snapshot.attention == nil)
+}
+
+@Test func aNewCredentialLeavesOtherFailuresAlone() async {
+    let rig = Rig()
+    rig.github.runnerResult = .success(nil)
+    rig.registrar.configureError = RegistrarError.configFailed("boom")
+    let supervisor = rig.supervisor()
+    _ = await supervisor.tick()
+    for delay in [60.0, 300] {
+        rig.clock.advance(delay)
+        _ = await supervisor.tick()
+    }
+    await supervisor.credentialChanged()
+    let snapshot = await supervisor.tick(forceRemote: true)
+    #expect(rig.registrar.configureCalls == 3) // no fourth attempt
+    #expect(snapshot.attention == .repairFailed)
+}
+
+@Test func aNewCredentialNeverRestartsAPausedOrRemovedRunner() async throws {
+    let rig = Rig()
+    let paused = rig.supervisor()
+    _ = await stuckOnARejectedCredential(rig, paused)
+    try await paused.stop()
+    rig.github.tokenResult = .success("REG")
+    rig.service.calls = []
+    await paused.credentialChanged()
+    #expect(await paused.tick(forceRemote: true).state == .stopped)
+    #expect(rig.registrar.configureCalls == 0)
+    #expect(!rig.service.calls.contains("load"))
+
+    let other = Rig()
+    let removed = other.supervisor()
+    _ = await stuckOnARejectedCredential(other, removed)
+    _ = try await removed.remove(deleteFolder: false)
+    other.github.tokenResult = .success("REG")
+    other.service.calls = []
+    await removed.credentialChanged()
+    #expect(await removed.tick(forceRemote: true).state == .stopped)
+    #expect(other.registrar.configureCalls == 0)
+    #expect(!other.service.calls.contains("load"))
+}
+
 @Test func overlappingTicksConfigureOnce() async throws {
     let rig = Rig()
     rig.github.runnerResult = .success(nil)

@@ -450,6 +450,19 @@ public actor Supervisor {
         attentionKind = nil
     }
 
+    /// The user signed in again. A repair given up because GitHub rejected the credential may
+    /// try again: the next tick looks afresh and, if the registration is still gone, repairs it.
+    /// Waits for a running operation. Starts nothing itself, so a paused or removed runner
+    /// stays as it is.
+    public func credentialChanged() async {
+        guard !removed else { return }
+        await acquire()
+        defer { release() }
+        guard attentionKind == .credentialRejected else { return }
+        resetRetries()
+        lastRemoteCheck = nil
+    }
+
     // MARK: User actions
 
     /// Waits for a running tick to finish, then installs and loads the agent.
