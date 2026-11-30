@@ -395,6 +395,19 @@ public actor Supervisor {
     }
 
     private func reRegister(at current: Date, log: LogSnapshot) async -> RunnerState {
+        // Re-register Now on an idle runner GitHub still lists. config.sh will not take a name
+        // GitHub lists, so Helmr's own runner (the id in `.runner`) is deleted there first. A
+        // runner with this name that is not provably Helmr's is left alone, and so is everything here.
+        var ownListedID: Int?
+        if case .runner(let listed) = remote {
+            guard listed.id == registrar.registeredAgentID(config) else {
+                let message = "Another runner named \(config.runnerName) is registered on GitHub. Remove it in the repository's runner settings, or give this runner another name."
+                attention = message
+                attentionKind = .repairFailed
+                return .needsAttention(message)
+            }
+            ownListedID = listed.id
+        }
         if lostAt == nil {
             lostAt = current
             attemptTimes = []
@@ -403,6 +416,11 @@ public actor Supervisor {
         attempts += 1
         attemptTimes.append(current)
         do {
+            if let ownListedID {
+                // First, so a failure here changes nothing on this Mac.
+                try await github.deleteRunner(id: ownListedID)
+                guard !abandoned else { return await resolvedState(log: log, at: current) }
+            }
             try await service.unload(config)
             guard !abandoned else { return await resolvedState(log: log, at: current) }
             // The server record is gone, so `config.sh remove` has nothing to remove.

@@ -451,6 +451,8 @@ private func until(_ condition: () async -> Bool) async {
 
 @Test func reRegisterNowReRegistersAnIdleRunner() async {
     let rig = Rig()
+    rig.registrar.configured = true
+    rig.registrar.agentID = 9 // the runner GitHub lists is the one this folder registered
     let snapshot = await rig.supervisor().reRegisterNow()
     #expect(rig.registrar.configureCalls == 1)
     #expect(snapshot.state == .connecting)
@@ -703,4 +705,54 @@ private func until(_ condition: () async -> Bool) async {
     _ = await supervisor.tick() // well inside five minutes, GitHub is asked and the repair starts
     #expect(rig.github.runnerCalls == 2)
     #expect(rig.registrar.configureCalls == 1)
+}
+
+// MARK: - Re-register Now touches only Helmr's own runner (Task 2)
+
+@Test func reRegisterNowReplacesHelmrsOwnRunnerOnGitHub() async {
+    let rig = Rig()
+    rig.github.runnerResult = .success(RemoteRunner(id: 9, name: "Mac-widget", isOnline: false, busy: false))
+    rig.registrar.configured = true
+    rig.registrar.agentID = 9
+    let snapshot = await rig.supervisor().reRegisterNow()
+    #expect(rig.github.deleted == [9]) // so config.sh, without --replace, can take the name
+    #expect(rig.registrar.clearCalls == 1)
+    #expect(rig.registrar.configureCalls == 1)
+    #expect(rig.service.calls == ["unload", "install", "load"])
+    #expect(snapshot.state == .connecting)
+    #expect(snapshot.events.contains { if case .reRegistered = $0 { true } else { false } })
+}
+
+@Test func reRegisterNowLeavesAnotherRunnerWithTheNameAlone() async {
+    let message = "Another runner named Mac-widget is registered on GitHub. Remove it in the repository's runner settings, or give this runner another name."
+    for localID in [5, nil] as [Int?] { // another id, or no registration in the folder
+        let rig = Rig()
+        rig.github.runnerResult = .success(RemoteRunner(id: 9, name: "Mac-widget", isOnline: false, busy: false))
+        rig.registrar.configured = localID != nil
+        rig.registrar.agentID = localID
+        let snapshot = await rig.supervisor().reRegisterNow()
+        #expect(rig.github.deleted.isEmpty)
+        #expect(rig.service.calls.isEmpty) // nothing unloaded
+        #expect(rig.registrar.clearCalls == 0)
+        #expect(rig.registrar.configureCalls == 0)
+        #expect(rig.github.tokenCalls == 0)
+        #expect(rig.registrar.configured == (localID != nil))
+        #expect(snapshot.state == .needsAttention(message))
+        #expect(snapshot.attention == .repairFailed)
+    }
+}
+
+@Test func aPauseWhileGitHubDeletesStopsTheReRegistration() async {
+    let rig = Rig()
+    rig.github.runnerResult = .success(RemoteRunner(id: 9, name: "Mac-widget", isOnline: false, busy: false))
+    rig.registrar.configured = true
+    rig.registrar.agentID = 9
+    let supervisor = rig.supervisor()
+    rig.github.duringDelete = { try? await supervisor.stop() }
+    _ = await supervisor.reRegisterNow()
+    #expect(rig.github.deleted == [9])
+    #expect(rig.registrar.clearCalls == 0)
+    #expect(rig.registrar.configureCalls == 0)
+    #expect(rig.service.calls == ["uninstall"]) // only the pause's own; nothing is loaded
+    #expect(rig.service.current == .notLoaded)
 }

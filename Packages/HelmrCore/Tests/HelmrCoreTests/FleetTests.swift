@@ -236,11 +236,14 @@ private func exitedPid() throws -> Int {
 @Test func aRequestedReRegistrationIsRecordedAndAnnounced() async {
     let rig = FleetRig()
     rig.widgetHub.runnerResult = .success(RemoteRunner(id: 9, name: "Mac-widget", isOnline: false, busy: false))
+    rig.registrar.configured = true
+    rig.registrar.agentID = 9 // the runner GitHub lists is the one this folder registered
     let fleet = rig.fleet()
     await fleet.add(rig.widget, paused: false, watchQueue: false)
     let updates = fleet.updates()
 
     await fleet.reRegister(rig.widget.serviceLabel)
+    #expect(rig.widgetHub.deleted == [9])
 
     var iterator = updates.makeAsyncIterator()
     let update = await iterator.next()

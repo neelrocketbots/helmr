@@ -41,6 +41,8 @@ final class FakeGitHub: GitHubAPI, @unchecked Sendable {
     var deleted: [Int] = []
     /// When set, `deleteRunner` throws this and GitHub keeps the runner.
     var deleteError: GitHubError?
+    /// Runs inside `deleteRunner` before it answers. Lets a test interleave a call.
+    var duringDelete: (@Sendable () async -> Void)?
     var currentJobResult: JobLink?
     var currentJobCalls = 0
 
@@ -57,6 +59,7 @@ final class FakeGitHub: GitHubAPI, @unchecked Sendable {
     }
     /// GitHub forgets a deleted runner, so a later lookup by name finds nothing.
     func deleteRunner(id: Int) async throws {
+        await duringDelete?()
         if let deleteError { throw deleteError }
         deleted.append(id)
         if case .success(let runner?) = runnerResult, runner.id == id { runnerResult = .success(nil) }
