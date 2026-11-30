@@ -58,3 +58,25 @@ public actor CredentialProvider {
         cached = nil
     }
 }
+
+/// The credential currently in use. One transport reads through it for the app's whole life,
+/// so switching between the GitHub CLI and a pasted token needs no new clients.
+public actor CredentialSwitch {
+    private var provider: CredentialProvider?
+
+    public init(_ provider: CredentialProvider? = nil) {
+        self.provider = provider
+    }
+
+    public func use(_ provider: CredentialProvider?) {
+        self.provider = provider
+    }
+
+    public func token() async -> String? {
+        await provider?.token()
+    }
+
+    public func invalidate() async {
+        await provider?.invalidate()
+    }
+}
