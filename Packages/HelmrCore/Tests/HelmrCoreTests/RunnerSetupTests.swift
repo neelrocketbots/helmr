@@ -17,7 +17,10 @@ private struct SetupRig {
         var all: [RunnerSetup.Step] { lock.withLock { seen } }
     }
 
-    init() { service.current = .notLoaded }
+    init() {
+        service.current = .notLoaded
+        service.installed = false
+    }
 
     func run(_ config: RunnerConfig? = nil) async throws {
         let setup = RunnerSetup(paths: HelmrPaths(home: URL(fileURLWithPath: "/h")), github: github,
@@ -84,8 +87,31 @@ private struct SetupRig {
     rig.github.runnerResult = .success(RemoteRunner(id: 9, name: "Mac-widget", isOnline: false, busy: false))
     await #expect(throws: RunnerSetup.Failure.notSeenByGitHub) { try await rig.run() }
     #expect(rig.github.runnerCalls == 12)
-    #expect(rig.service.calls == ["install", "load", "unload"])
+    #expect(rig.service.calls == ["install", "load", "uninstall"])
     #expect(rig.service.current == .notLoaded)
+    #expect(!rig.service.installed) // no plist for launchd to load at the next login
+}
+
+@Test func aServiceThatDoesNotStartLeavesNoPlist() async {
+    let rig = SetupRig()
+    rig.service.loadError = ServiceError.launchctl("Bootstrap failed: 5: Input/output error")
+    await #expect(throws: RunnerSetup.Failure.start("Bootstrap failed: 5: Input/output error")) { try await rig.run() }
+    #expect(rig.service.calls == ["install", "load", "uninstall"])
+    #expect(!rig.service.installed)
+}
+
+/// The user cancels while setup waits for GitHub. Cleaning up must still work in a cancelled task.
+@Test func aCancelledSetupLeavesNoPlist() async {
+    let rig = SetupRig()
+    rig.github.runnerResult = .success(RemoteRunner(id: 9, name: "Mac-widget", isOnline: false, busy: false))
+    let setup = RunnerSetup(paths: HelmrPaths(home: URL(fileURLWithPath: "/h")), github: rig.github,
+                            installer: rig.installer, registrar: rig.registrar, service: rig.service,
+                            pause: { _ in withUnsafeCurrentTask { $0?.cancel() } })
+    await #expect(throws: CancellationError.self) { try await setup.run(rig.config) { _ in } }
+    #expect(rig.github.runnerCalls < RunnerSetup.confirmTries) // it stops asking at once
+    #expect(rig.service.calls == ["install", "load", "uninstall"])
+    #expect(rig.service.current == .notLoaded)
+    #expect(!rig.service.installed)
 }
 
 @Test func everyFailureExplainsItself() {

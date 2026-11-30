@@ -41,7 +41,11 @@ final class FakeGitHub: GitHubAPI, @unchecked Sendable {
         tokenCalls += 1
         return try tokenResult.get()
     }
-    func deleteRunner(id: Int) async throws { deleted.append(id) }
+    /// GitHub forgets a deleted runner, so a later lookup by name finds nothing.
+    func deleteRunner(id: Int) async throws {
+        deleted.append(id)
+        if case .success(let runner?) = runnerResult, runner.id == id { runnerResult = .success(nil) }
+    }
     func currentJob(runnerName: String) async throws -> JobLink? {
         currentJobCalls += 1
         return currentJobResult
@@ -54,16 +58,31 @@ final class FakeGitHub: GitHubAPI, @unchecked Sendable {
 
 final class FakeService: ServiceControlling, @unchecked Sendable {
     var current = ServiceStatus(loaded: true, pid: 100)
+    /// The plist is on disk. A loaded agent was installed first.
+    var installed = true
     var sessionCreatePresent = false
     var calls: [String] = []
     /// When set, `load` records the call and throws this, leaving the agent as it was.
     var loadError: (any Error)?
     /// When set, `unload` records the call and throws this, leaving the agent loaded.
     var unloadError: (any Error)?
+    /// When set, `uninstall` records the call and throws this, leaving the agent and plist as they were.
+    var uninstallError: (any Error)?
+    /// Runs inside `load`, while launchctl would be working. Lets a test interleave a call.
+    var duringLoad: (@Sendable () async -> Void)?
 
-    func install(_ config: RunnerConfig) throws { calls.append("install") }
+    func install(_ config: RunnerConfig) throws {
+        calls.append("install")
+        installed = true
+    }
+    func isInstalled(_ config: RunnerConfig) -> Bool { installed }
+    /// A logout and login: every agent goes away, then launchd loads each plist on disk.
+    func simulateLogin() {
+        current = installed ? ServiceStatus(loaded: true, pid: 100) : .notLoaded
+    }
     func load(_ config: RunnerConfig) async throws {
         calls.append("load")
+        await duringLoad?()
         if let loadError { throw loadError }
         current = ServiceStatus(loaded: true, pid: 100)
     }
@@ -80,9 +99,13 @@ final class FakeService: ServiceControlling, @unchecked Sendable {
         defer { sessionCreatePresent = false }
         return sessionCreatePresent
     }
+    /// Throws in a cancelled task, as the real one can while it waits for launchd.
     func uninstall(_ config: RunnerConfig) async throws {
         calls.append("uninstall")
+        try Task.checkCancellation()
+        if let uninstallError { throw uninstallError }
         current = .notLoaded
+        installed = false
     }
 }
 
@@ -93,15 +116,23 @@ final class FakeRegistrar: Registering, @unchecked Sendable {
     var configureDelay: Duration = .zero
     /// Runs inside `configure`, while config.sh would be working. Lets a test interleave a call.
     var duringConfigure: (@Sendable () async -> Void)?
+    /// Runs when `configure` succeeds, as GitHub would then list the runner.
+    var afterConfigure: (@Sendable () -> Void)?
+    /// The runner folder holds a registration (`.runner`).
+    var configured = false
 
     func configure(_ config: RunnerConfig, registrationToken: String) async throws {
         configureCalls += 1
         await duringConfigure?()
         if configureDelay > .zero { try await Task.sleep(for: configureDelay) }
         if let configureError { throw configureError }
+        configured = true
+        afterConfigure?()
     }
-    func clearLocalRegistration(_ config: RunnerConfig) throws { clearCalls += 1 }
-    var configured = false
+    func clearLocalRegistration(_ config: RunnerConfig) throws {
+        clearCalls += 1
+        configured = false
+    }
     func isConfigured(_ config: RunnerConfig) -> Bool { configured }
 }
 

@@ -20,6 +20,9 @@ public struct Snapshot: Equatable, Sendable {
 /// An actor lets other calls in at every `await`, so the user's intent (`userStopped`, `removed`)
 /// can change in the middle of a tick. Every step that would start the runner checks it again
 /// after each `await`, and the user's Stop or Remove wins.
+///
+/// A stopped runner has no plist on disk: launchd loads every plist in `~/Library/LaunchAgents`
+/// at login, so an unload alone would last only until then. Start writes the plist again.
 public actor Supervisor {
     /// How often GitHub is asked while something is wrong or still settling.
     public static let activeInterval: TimeInterval = 60
@@ -170,6 +173,8 @@ public actor Supervisor {
         var state: RunnerState
         if blockedPublic {
             state = await keepPublicRunnerStopped()
+        } else if userStopped {
+            state = await keepPausedRunnerStopped()
         } else if reRegisterRequested, mayReRegisterOnRequest(log: log) {
             resetRetries()
             state = await reRegister(at: current, log: log)
@@ -246,11 +251,11 @@ public actor Supervisor {
         }
     }
 
-    /// Unloads the agent of a public repository on every tick while it is still loaded.
+    /// Uninstalls the agent of a public repository on every tick while it is loaded or its
+    /// plist is on disk.
     private func keepPublicRunnerStopped() async -> RunnerState {
-        guard await service.status(config).loaded else { return .blockedPublicRepo }
         do {
-            try await service.unload(config)
+            try await uninstallIfPresent()
             return .blockedPublicRepo
         } catch {
             return .needsAttention("Helmr could not stop the runner of this public repository: "
@@ -258,12 +263,28 @@ public actor Supervisor {
         }
     }
 
-    /// Loads the agent unless the user paused or removed the runner, and unloads it again if
+    /// Uninstalls the agent of a paused runner on every tick while it is loaded or its plist is
+    /// on disk, so a Stop that failed, or a load at login, does not leave it running.
+    private func keepPausedRunnerStopped() async -> RunnerState {
+        do {
+            try await uninstallIfPresent()
+            return .stopped
+        } catch {
+            return .needsAttention("Helmr could not stop this paused runner: " + Self.describe(error))
+        }
+    }
+
+    private func uninstallIfPresent() async throws {
+        let loaded = await service.status(config).loaded
+        if loaded || service.isInstalled(config) { try await service.uninstall(config) }
+    }
+
+    /// Loads the agent unless the user paused or removed the runner, and uninstalls it again if
     /// they did so while the load was under way.
     private func loadHonoringIntent() async throws {
         guard !abandoned else { return }
         try await service.load(config)
-        if abandoned { try await service.unload(config) }
+        if abandoned { try await service.uninstall(config) }
     }
 
     /// Finishes the reload owed after removing `SessionCreate`. It stays owed until it succeeds.
@@ -361,11 +382,12 @@ public actor Supervisor {
     }
 
     /// Takes effect at once, even during a tick: that tick sees `userStopped` after its next
-    /// `await` and loads nothing.
+    /// `await` and loads nothing. Unloads the agent and deletes its plist, so the runner stays
+    /// stopped across a login. When that fails, every later tick tries again.
     public func stop() async throws {
         userStopped = true
         stopCount += 1
-        try await service.unload(config)
+        try await service.uninstall(config)
         reloadOwed = false
         unloadedForReload = false
     }

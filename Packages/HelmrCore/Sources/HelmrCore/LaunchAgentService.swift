@@ -19,6 +19,8 @@ public enum ServiceError: Error, Equatable {
 public protocol ServiceControlling: Sendable {
     /// Writes the plist and creates the log folder. Does not load anything.
     func install(_ config: RunnerConfig) throws
+    /// Whether the plist is on disk. launchd loads every plist there at the next login.
+    func isInstalled(_ config: RunnerConfig) -> Bool
     func load(_ config: RunnerConfig) async throws
     func unload(_ config: RunnerConfig) async throws
     func status(_ config: RunnerConfig) async -> ServiceStatus
@@ -52,6 +54,10 @@ public struct LaunchAgentService: ServiceControlling {
             at: plistURL.deletingLastPathComponent(), withIntermediateDirectories: true)
         try FileManager.default.createDirectory(at: paths.logDir(config), withIntermediateDirectories: true)
         try LaunchAgentPlist.data(config: config, paths: paths).write(to: plistURL, options: .atomic)
+    }
+
+    public func isInstalled(_ config: RunnerConfig) -> Bool {
+        FileManager.default.fileExists(atPath: paths.plistURL(config).path)
     }
 
     public func load(_ config: RunnerConfig) async throws {

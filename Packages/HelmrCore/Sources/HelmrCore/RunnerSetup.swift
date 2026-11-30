@@ -87,22 +87,37 @@ public struct RunnerSetup: Sendable {
             throw Failure.register(Self.detail(error))
         }
 
-        progress(.starting)
         do {
-            try service.install(config)
-            try await service.load(config)
+            try Task.checkCancellation()
+            progress(.starting)
+            do {
+                try service.install(config)
+                try await service.load(config)
+            } catch {
+                throw Failure.start(Self.detail(error))
+            }
+            progress(.confirming)
+            try await waitUntilGitHubSeesIt(config)
         } catch {
-            try? await service.unload(config)
-            throw Failure.start(Self.detail(error))
+            await undoStart(config)
+            throw error
         }
+    }
 
-        progress(.confirming)
+    /// Throws `CancellationError` when the user cancels while it waits.
+    private func waitUntilGitHubSeesIt(_ config: RunnerConfig) async throws {
         for attempt in 0..<Self.confirmTries {
             if attempt > 0 { await pause(Self.confirmPause) }
+            try Task.checkCancellation()
             if let runner = try? await github.runner(named: config.runnerName), runner.isOnline { return }
         }
-        try? await service.unload(config) // a failed setup leaves nothing loaded
         throw Failure.notSeenByGitHub
+    }
+
+    /// A failed or cancelled setup leaves nothing loaded and no plist, which launchd would load
+    /// at the next login. Runs in its own task, so a cancelled setup still cleans up.
+    private func undoStart(_ config: RunnerConfig) async {
+        await Task { [service] in try? await service.uninstall(config) }.value
     }
 
     private static func detail(_ error: any Error) -> String {

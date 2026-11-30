@@ -270,7 +270,7 @@ private func until(_ condition: () async -> Bool) async {
     rig.registrar.duringConfigure = { try? await supervisor.stop() }
 
     let snapshot = await supervisor.tick()
-    #expect(rig.service.calls == ["unload", "unload"]) // the repair's unload, then Stop's
+    #expect(rig.service.calls == ["unload", "uninstall"]) // the repair's unload, then Stop's uninstall
     #expect(rig.service.current == .notLoaded)
     #expect(snapshot.state == .stopped)
     #expect(snapshot.events.isEmpty)
@@ -412,11 +412,11 @@ private func until(_ condition: () async -> Bool) async {
 @Test func aFailedStopOfAPublicRepositorysRunnerIsRetriedEveryTick() async {
     let rig = Rig()
     rig.github.repo = .success(RepoInfo(isPrivate: false))
-    rig.service.unloadError = ServiceError.launchctl("Operation not permitted")
+    rig.service.uninstallError = ServiceError.launchctl("Operation not permitted")
     let supervisor = rig.supervisor()
 
     let first = await supervisor.tick()
-    #expect(rig.service.calls == ["unload"])
+    #expect(rig.service.calls == ["uninstall"])
     #expect(first.events == [.repositoryBecamePublic])
     // Still running, so the menu must not claim it was stopped for safety.
     guard case .needsAttention(let reason) = first.state else {
@@ -427,16 +427,16 @@ private func until(_ condition: () async -> Bool) async {
 
     rig.clock.advance(1)
     _ = await supervisor.tick()
-    #expect(rig.service.calls == ["unload", "unload"])
+    #expect(rig.service.calls == ["uninstall", "uninstall"])
 
-    rig.service.unloadError = nil
+    rig.service.uninstallError = nil
     rig.clock.advance(1)
     #expect(await supervisor.tick().state == .blockedPublicRepo)
     #expect(rig.service.current == .notLoaded)
 
     rig.clock.advance(1)
     _ = await supervisor.tick()
-    #expect(rig.service.calls == ["unload", "unload", "unload"]) // stopped; no more attempts
+    #expect(rig.service.calls == ["uninstall", "uninstall", "uninstall"]) // stopped; no more attempts
 }
 
 // MARK: - Needs attention clears itself (fix round 1)
@@ -500,4 +500,105 @@ private func until(_ condition: () async -> Bool) async {
     #expect(rig.service.current == ServiceStatus(loaded: true, pid: 100))
     #expect(Array(rig.service.calls.suffix(2)) == ["install", "load"])
     #expect(await supervisor.tick().state == .online)
+}
+
+// MARK: - A stopped runner stays stopped across a login (final review C1)
+
+@Test func aPausedRunnerStaysStoppedAcrossALogin() async throws {
+    let rig = Rig()
+    let supervisor = rig.supervisor()
+    _ = await supervisor.tick()
+    try await supervisor.stop()
+    #expect(!rig.service.installed) // no plist left for launchd to load
+
+    rig.service.simulateLogin()
+    #expect(rig.service.current == .notLoaded)
+    rig.clock.advance(60)
+    #expect(await supervisor.tick().state == .stopped)
+
+    try await supervisor.start() // Resume writes the plist again before loading it
+    #expect(rig.service.installed)
+    #expect(rig.service.current == ServiceStatus(loaded: true, pid: 100))
+}
+
+@Test func aPublicRepositorysRunnerStaysStoppedAcrossALogin() async {
+    let rig = Rig()
+    rig.github.repo = .success(RepoInfo(isPrivate: false))
+    let supervisor = rig.supervisor()
+    #expect(await supervisor.tick().state == .blockedPublicRepo)
+    #expect(!rig.service.installed)
+
+    rig.service.simulateLogin()
+    #expect(rig.service.current == .notLoaded)
+}
+
+/// A plist left on disk while the agent is not loaded would start the runner at the next login.
+@Test func aPublicRepositorysLeftoverPlistIsDeleted() async {
+    let rig = Rig()
+    rig.github.repo = .success(RepoInfo(isPrivate: false))
+    rig.service.current = .notLoaded
+    #expect(await rig.supervisor().tick().state == .blockedPublicRepo)
+    #expect(rig.service.calls == ["uninstall"])
+    #expect(!rig.service.installed)
+}
+
+/// Helmr starts with the runner paused, but launchd loaded it at login from an old plist.
+@Test func aPausedRunnerThatCameBackIsStoppedAgain() async {
+    let rig = Rig()
+    let supervisor = rig.supervisor(userStopped: true)
+    #expect(await supervisor.tick().state == .stopped)
+    #expect(rig.service.calls == ["uninstall"])
+    #expect(rig.service.current == .notLoaded)
+    #expect(!rig.service.installed)
+
+    rig.clock.advance(60)
+    _ = await supervisor.tick()
+    #expect(rig.service.calls == ["uninstall"]) // already stopped: nothing more to do
+}
+
+@Test func aFailedStopIsRetriedOnTheNextTick() async throws {
+    let rig = Rig()
+    let supervisor = rig.supervisor()
+    _ = await supervisor.tick()
+    rig.service.uninstallError = ServiceError.launchctl("Operation not permitted")
+    await #expect(throws: ServiceError.self) { try await supervisor.stop() }
+
+    rig.clock.advance(1)
+    let failed = await supervisor.tick()
+    #expect(rig.service.calls == ["uninstall", "uninstall"])
+    // Still running, so the panel must not claim it is paused.
+    guard case .needsAttention(let reason) = failed.state else {
+        Issue.record("expected needsAttention, got \(failed.state)")
+        return
+    }
+    #expect(reason.contains("paused"))
+
+    rig.service.uninstallError = nil
+    rig.clock.advance(1)
+    #expect(await supervisor.tick().state == .stopped)
+    #expect(rig.service.current == .notLoaded)
+    #expect(!rig.service.installed)
+}
+
+/// Stop lands while Start's load is under way, and the second removal fails: a later tick
+/// finishes it, so the runner does not keep running or keep a plist.
+@Test func aFailedRemovalAfterAStopDuringLoadIsRetried() async throws {
+    let rig = Rig()
+    let supervisor = rig.supervisor(userStopped: true)
+    rig.service.current = .notLoaded
+    rig.service.installed = false
+    rig.service.duringLoad = { [service = rig.service] in
+        try? await supervisor.stop()
+        service.uninstallError = ServiceError.launchctl("Operation not permitted")
+    }
+    await #expect(throws: ServiceError.self) { try await supervisor.start() }
+    rig.service.duringLoad = nil
+    #expect(rig.service.current.loaded) // the load went through after Stop's removal
+    #expect(rig.service.calls == ["install", "load", "uninstall", "uninstall"])
+
+    rig.service.uninstallError = nil
+    rig.clock.advance(1)
+    #expect(await supervisor.tick().state == .stopped)
+    #expect(rig.service.current == .notLoaded)
+    #expect(!rig.service.installed)
 }
