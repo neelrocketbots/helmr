@@ -86,6 +86,8 @@ private let gadget = RunnerConfig(owner: "acme", repo: "gadget", runnerName: "Ma
 func keychainTokenStore() throws {
     let service = "app.helmr.token.tests-\(UUID().uuidString)"
     let store = KeychainTokenStore(service: service)
+    // Deleted even when a step below fails, so a failed run leaves no item behind.
+    defer { try? store.delete(account: "github") }
     func itemCount() -> Int {
         let query: [String: Any] = [kSecClass as String: kSecClassGenericPassword,
                                     kSecAttrService as String: service,

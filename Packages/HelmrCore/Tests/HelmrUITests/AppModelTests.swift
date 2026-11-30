@@ -65,20 +65,22 @@ import HelmrCore
     #expect(model.actionError == nil)
 }
 
-@MainActor @Test func aSecondActionWhileOneRunsIsIgnored() async {
+@MainActor @Test(.timeLimit(.minutes(1))) func aSecondActionWhileOneRunsIsIgnored() async {
     let rig = ModelRig()
     let model = rig.model()
     await model.added(rig.widget)
     let id = rig.widget.serviceLabel
     await model.pause(id)
     rig.service.calls = []
-    rig.service.duringLoad = { try? await Task.sleep(for: .milliseconds(250)) }
+    let gate = Gate()
+    rig.service.duringLoad = { try? await gate.pass() }
 
     async let first: Void = model.resume(id)
-    try? await Task.sleep(for: .milliseconds(60))
+    await gate.reached()
     #expect(model.busyActions == [id])
     await model.resume(id) // ignored while the first is still loading
     await model.pause(id)  // so is a different action on the same runner
+    gate.open()
     await first
 
     #expect(rig.service.calls.filter { $0 == "load" }.count == 1)

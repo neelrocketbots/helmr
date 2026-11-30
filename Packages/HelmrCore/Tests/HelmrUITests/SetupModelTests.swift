@@ -35,7 +35,8 @@ private struct CandidateAccount: GitHubAccountAPI {
     var hasCLI = true
     var setupCalls: [RunnerConfig] = []
     var setupError: (any Error)?
-    var setupDelay: Duration = .zero
+    /// When set, setup waits at it after its first step, so a test can act while it works.
+    var setupGate: Gate?
     var added: [RunnerConfig] = []
     var signedIn = 0
     let candidates = TokenLog()
@@ -65,7 +66,7 @@ private struct CandidateAccount: GitHubAccountAPI {
                 guard let self else { return }
                 self.setupCalls.append(config)
                 progress(.installing)
-                if self.setupDelay > .zero { try await Task.sleep(for: self.setupDelay) }
+                if let gate = self.setupGate { try await gate.pass() }
                 if let error = self.setupError { throw error }
             },
             onAdded: { [weak self] in self?.added.append($0) },
@@ -94,15 +95,17 @@ private struct CandidateAccount: GitHubAccountAPI {
     #expect(rig.signedIn == 1) // the app is told, so the fleet looks again
 }
 
-@MainActor @Test func aSecondConnectDuringTheFirstIsIgnored() async {
+@MainActor @Test(.timeLimit(.minutes(1))) func aSecondConnectDuringTheFirstIsIgnored() async {
     let rig = SetupRig()
-    rig.account.delay = .milliseconds(300)
+    let gate = Gate()
+    rig.account.gate = gate
     let model = rig.model()
     async let first: Void = model.connect()
-    try? await Task.sleep(for: .milliseconds(100))
+    await gate.reached()
     #expect(model.isConnecting)
     await model.connect() // returns at once
     #expect(model.stage == .connect) // the first has not finished
+    gate.open()
     await first
     #expect(model.stage == .choose)
     #expect(rig.signedIn == 1) // signed in once, not twice
@@ -274,27 +277,30 @@ private struct CandidateAccount: GitHubAccountAPI {
     #expect(model.stage == .choose)
 }
 
-@MainActor @Test func addRunnerCannotRunTwice() async {
+@MainActor @Test(.timeLimit(.minutes(1))) func addRunnerCannotRunTwice() async {
     let rig = SetupRig()
-    rig.setupDelay = .milliseconds(250)
+    let gate = Gate()
+    rig.setupGate = gate
     let model = rig.model()
     await model.connect()
     async let first: Void = model.addRunner()
-    try? await Task.sleep(for: .milliseconds(60))
+    await gate.reached()
     #expect(model.stage == .working)
     await model.addRunner() // a second click while it works
+    gate.open()
     await first
     #expect(rig.setupCalls.count == 1)
     #expect(model.stage == .done)
 }
 
-@MainActor @Test func cancelReturnsToChoosing() async {
+@MainActor @Test(.timeLimit(.minutes(1))) func cancelReturnsToChoosing() async {
     let rig = SetupRig()
-    rig.setupDelay = .seconds(30)
+    let gate = Gate() // never opened: only the cancel lets setup go on
+    rig.setupGate = gate
     let model = rig.model()
     await model.connect()
     async let running: Void = model.addRunner()
-    try? await Task.sleep(for: .milliseconds(60))
+    await gate.reached()
     model.cancel()
     await running
     #expect(model.stage == .choose)
@@ -330,7 +336,7 @@ private struct CandidateAccount: GitHubAccountAPI {
     #expect(last.last == StepRow(title: "Waiting for GitHub to see it…", state: .current))
 }
 
-@MainActor @Test func tryAgainRunsTheSameSetupAgain() async {
+@MainActor @Test(.timeLimit(.minutes(1))) func tryAgainRunsTheSameSetupAgain() async {
     let rig = SetupRig()
     rig.setupError = RunnerSetup.Failure.notSeenByGitHub(nil)
     let model = rig.model()
@@ -346,11 +352,13 @@ private struct CandidateAccount: GitHubAccountAPI {
     model.labelsText = "slow"
     model.selectedID = "acme/gadget"
     rig.setupError = nil
-    rig.setupDelay = .milliseconds(250)
+    let gate = Gate()
+    rig.setupGate = gate
     async let retry: Void = model.tryAgain()
-    try? await Task.sleep(for: .milliseconds(60))
+    await gate.reached()
     #expect(model.stage == .working)
     await model.tryAgain() // a second press while it works
+    gate.open()
     await retry
     #expect(rig.setupCalls.count == 2)
     #expect(rig.setupCalls[1] == rig.setupCalls[0])
