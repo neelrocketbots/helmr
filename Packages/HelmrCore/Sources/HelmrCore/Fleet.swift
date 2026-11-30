@@ -1,0 +1,356 @@
+import Foundation
+
+public struct RunnerStatus: Sendable, Equatable {
+    public var config: RunnerConfig
+    public var state: RunnerState
+    /// The job running right now, with its page on GitHub.
+    public var job: JobLink?
+    public var queuedMatchingJobs: Int
+    public var checkedAt: Date
+}
+
+public struct RunnerEvent: Sendable, Equatable {
+    public var config: RunnerConfig
+    public var event: SupervisorEvent
+}
+
+public struct FleetUpdate: Sendable, Equatable {
+    public var statuses: [RunnerStatus]
+    /// Things that just happened. Each is delivered once.
+    public var events: [RunnerEvent]
+}
+
+public struct FleetEnvironment: Sendable {
+    public var paths: HelmrPaths
+    public var service: any ServiceControlling
+    public var registrar: any Registering
+    public var history: HistoryStore
+    public var makeGitHub: @Sendable (RunnerConfig) -> any GitHubAPI
+    public var now: @Sendable () -> Date
+    /// False in unit tests that drive `refresh` by hand.
+    public var watchEvents: Bool
+
+    public init(paths: HelmrPaths, service: any ServiceControlling, registrar: any Registering,
+                history: HistoryStore, makeGitHub: @escaping @Sendable (RunnerConfig) -> any GitHubAPI,
+                now: @escaping @Sendable () -> Date = { Date() }, watchEvents: Bool = true) {
+        self.paths = paths
+        self.service = service
+        self.registrar = registrar
+        self.history = history
+        self.makeGitHub = makeGitHub
+        self.now = now
+        self.watchEvents = watchEvents
+    }
+}
+
+/// Owns one supervisor per runner, reacts to process and log events, and publishes statuses.
+///
+/// Refreshes of one runner run one at a time: an actor lets other calls in at every `await`,
+/// and a process exit, a log change and the timer can all ask at once. Pause and Remove do not
+/// wait their turn, so the user's intent reaches the supervisor at once.
+public actor Fleet {
+    /// The supervisor reads the log through this; the fleet's tailer writes it before each tick.
+    private final class LogBox: @unchecked Sendable {
+        private let lock = NSLock()
+        private var snapshot = LogSnapshot.empty
+        var value: LogSnapshot {
+            get { lock.withLock { snapshot } }
+            set { lock.withLock { snapshot = newValue } }
+        }
+    }
+
+    /// What a refresh asks of the supervisor.
+    private enum Check {
+        case tick(forceRemote: Bool)
+        /// The menu's "Re-register Now". Its snapshot carries the repair's events.
+        case reRegister
+    }
+
+    /// Only ever touched on the actor.
+    private final class Entry {
+        let config: RunnerConfig
+        let github: any GitHubAPI
+        let supervisor: Supervisor
+        let tailer: LogTailer
+        let logBox: LogBox
+        let processWatcher = ProcessWatcher()
+        var folderWatcher: FileWatcher?
+        var fileWatcher: FileWatcher?
+        var watchedFile: URL?
+        var watchedPid: Int?
+        var logRefreshPending = false
+        /// A refresh of this runner is running; others wait in `turnWaiters`.
+        var refreshing = false
+        var turnWaiters: [CheckedContinuation<Void, Never>] = []
+        var status: RunnerStatus
+
+        init(config: RunnerConfig, github: any GitHubAPI, supervisor: Supervisor, tailer: LogTailer,
+             logBox: LogBox, status: RunnerStatus) {
+            self.config = config
+            self.github = github
+            self.supervisor = supervisor
+            self.tailer = tailer
+            self.logBox = logBox
+            self.status = status
+        }
+
+        func cancelWatchers() {
+            processWatcher.cancel()
+            folderWatcher?.cancel()
+            fileWatcher?.cancel()
+        }
+    }
+
+    private let environment: FleetEnvironment
+    private var entries: [String: Entry] = [:]
+    private var order: [String] = []
+    private var subscribers: [UUID: AsyncStream<FleetUpdate>.Continuation] = [:]
+    private var sleeper: Task<Void, Never>?
+    private var currentWait: TimeInterval = 0
+
+    public init(_ environment: FleetEnvironment) {
+        self.environment = environment
+    }
+
+    // MARK: Runners
+
+    public func add(_ config: RunnerConfig, paused: Bool, watchQueue: Bool) {
+        let label = config.serviceLabel
+        guard entries[label] == nil else { return }
+        let github = environment.makeGitHub(config)
+        let logBox = LogBox()
+        let supervisor = Supervisor(
+            config: config, paths: environment.paths, github: github, service: environment.service,
+            registrar: environment.registrar, userStopped: paused, watchQueue: watchQueue,
+            readLog: { _ in logBox.value }, now: environment.now)
+        entries[label] = Entry(
+            config: config, github: github, supervisor: supervisor,
+            tailer: LogTailer(diagDir: environment.paths.diagDir(config)), logBox: logBox,
+            status: RunnerStatus(config: config, state: paused ? .stopped : .connecting, job: nil,
+                                 queuedMatchingJobs: 0, checkedAt: environment.now()))
+        order.append(label)
+    }
+
+    public func statuses() -> [RunnerStatus] {
+        order.compactMap { entries[$0]?.status }
+    }
+
+    public func setWatchQueue(_ value: Bool) async {
+        for entry in entries.values { await entry.supervisor.setWatchQueue(value) }
+    }
+
+    // MARK: Refreshing
+
+    public func refreshAll(forceRemote: Bool = false) async {
+        for label in order { await refresh(label, forceRemote: forceRemote) }
+    }
+
+    public func refresh(_ label: String, forceRemote: Bool = false) async {
+        await check(label, .tick(forceRemote: forceRemote))
+    }
+
+    private func check(_ label: String, _ check: Check) async {
+        guard let entry = entries[label] else { return }
+        await acquireTurn(entry)
+        defer { releaseTurn(entry) }
+        guard entries[label] === entry else { return } // removed while it waited
+        await process(entry, reading: entry.tailer.poll(), check: check)
+    }
+
+    private func acquireTurn(_ entry: Entry) async {
+        while entry.refreshing {
+            await withCheckedContinuation { entry.turnWaiters.append($0) }
+        }
+        entry.refreshing = true
+    }
+
+    private func releaseTurn(_ entry: Entry) {
+        entry.refreshing = false
+        let waiters = entry.turnWaiters
+        entry.turnWaiters = []
+        for waiter in waiters { waiter.resume() }
+    }
+
+    /// Runs only while holding the entry's turn.
+    private func process(_ entry: Entry, reading: (snapshot: LogSnapshot, events: [RunnerLogEvent]),
+                         check: Check) async {
+        let label = entry.config.serviceLabel
+        entry.logBox.value = reading.snapshot
+
+        for event in reading.events {
+            switch event {
+            case .jobStarted:
+                entry.status.job = (try? await entry.github.currentJob(runnerName: entry.config.runnerName)) ?? nil
+            case .jobCompleted(let name, let result):
+                let succeeded = result == "Succeeded"
+                environment.history.append(HistoryEntry(
+                    date: environment.now(), kind: succeeded ? .jobSucceeded : .jobFailed,
+                    text: "\(name) \(result.lowercased())", url: entry.status.job?.url), for: label)
+                entry.status.job = nil
+            default:
+                break
+            }
+        }
+
+        let snapshot = switch check {
+        case .tick(let forceRemote): await entry.supervisor.tick(forceRemote: forceRemote)
+        case .reRegister: await entry.supervisor.reRegisterNow()
+        }
+        guard entries[label] === entry else { return } // removed while we were waiting
+
+        var job = entry.status.job
+        if snapshot.state.isBusy, job == nil {
+            // GitHub can assign the job a moment after the log line appears.
+            job = (try? await entry.github.currentJob(runnerName: entry.config.runnerName)) ?? nil
+            guard entries[label] === entry else { return }
+        } else if !snapshot.state.isBusy, reading.snapshot.currentJob == nil {
+            job = nil
+        }
+
+        for event in snapshot.events {
+            environment.history.append(Self.historyEntry(for: event, at: environment.now()), for: label)
+        }
+        entry.status = RunnerStatus(config: entry.config, state: snapshot.state, job: job,
+                                    queuedMatchingJobs: snapshot.queuedMatchingJobs, checkedAt: snapshot.checkedAt)
+
+        if environment.watchEvents { await armWatchers(entry) }
+        publish(snapshot.events.map { RunnerEvent(config: entry.config, event: $0) })
+
+        // A runner just turned unhealthy: do not sleep through its 60-second checks.
+        if Self.interval(for: statuses().map(\.state)) < currentWait { sleeper?.cancel() }
+    }
+
+    static func historyEntry(for event: SupervisorEvent, at date: Date) -> HistoryEntry {
+        switch event {
+        case .reRegistered:
+            HistoryEntry(date: date, kind: .repaired, text: "Re-registered by Helmr")
+        case .sessionCreateRemoved:
+            HistoryEntry(date: date, kind: .repaired, text: "Removed SessionCreate from the service")
+        case .reRegistrationFailed(let message):
+            HistoryEntry(date: date, kind: .problem, text: "Could not re-register: \(message)")
+        case .repositoryBecamePublic:
+            HistoryEntry(date: date, kind: .problem, text: "Stopped: the repository became public")
+        }
+    }
+
+    // MARK: Events
+
+    private func armWatchers(_ entry: Entry) async {
+        let label = entry.config.serviceLabel
+        let logChanged: @Sendable () -> Void = { [weak self] in Task { await self?.logChanged(label) } }
+        let processExited: @Sendable () -> Void = { [weak self] in Task { await self?.refresh(label) } }
+
+        if entry.folderWatcher == nil {
+            entry.folderWatcher = FileWatcher(url: environment.paths.diagDir(entry.config), onChange: logChanged)
+        }
+        if entry.tailer.currentFile != entry.watchedFile {
+            entry.fileWatcher?.cancel()
+            entry.watchedFile = entry.tailer.currentFile
+            entry.fileWatcher = entry.watchedFile.flatMap { FileWatcher(url: $0, onChange: logChanged) }
+        }
+        let pid = await environment.service.status(entry.config).pid
+        guard entries[label] === entry else { return } // removed while we asked
+        // Re-arm only for a new pid: a pid that is already gone reports its exit at once.
+        if pid != entry.watchedPid {
+            entry.watchedPid = pid
+            if let pid {
+                entry.processWatcher.watch(pid: pid, onExit: processExited)
+            } else {
+                entry.processWatcher.cancel()
+            }
+        }
+    }
+
+    /// The listener writes many lines Helmr ignores. Wait for the burst to end, then look once.
+    private func logChanged(_ label: String) async {
+        guard let entry = entries[label], !entry.logRefreshPending else { return }
+        entry.logRefreshPending = true
+        try? await Task.sleep(for: .milliseconds(500))
+        entry.logRefreshPending = false
+        guard entries[label] === entry else { return }
+        await acquireTurn(entry)
+        defer { releaseTurn(entry) }
+        guard entries[label] === entry else { return }
+        let reading = entry.tailer.poll()
+        if reading.events.isEmpty, entry.tailer.currentFile == entry.watchedFile { return } // nothing Helmr knows
+        await process(entry, reading: reading, check: .tick(forceRemote: false))
+    }
+
+    // MARK: Subscribers
+
+    public func updates() -> AsyncStream<FleetUpdate> {
+        let id = UUID()
+        let (stream, continuation) = AsyncStream<FleetUpdate>.makeStream()
+        subscribers[id] = continuation
+        continuation.onTermination = { [weak self] _ in Task { await self?.unsubscribe(id) } }
+        return stream
+    }
+
+    private func unsubscribe(_ id: UUID) {
+        subscribers[id] = nil
+    }
+
+    private func publish(_ events: [RunnerEvent]) {
+        let update = FleetUpdate(statuses: statuses(), events: events)
+        for subscriber in subscribers.values { subscriber.yield(update) }
+    }
+
+    // MARK: Controls
+
+    public func pause(_ label: String) async throws {
+        guard let entry = entries[label] else { return }
+        try await entry.supervisor.stop()
+        await refresh(label)
+    }
+
+    public func resume(_ label: String) async throws {
+        guard let entry = entries[label] else { return }
+        try await entry.supervisor.start()
+        await refresh(label, forceRemote: true)
+    }
+
+    /// Waits for a refresh in progress, so the request is not refused for it.
+    public func reRegister(_ label: String) async {
+        await check(label, .reRegister)
+    }
+
+    /// Returns true when GitHub confirmed the runner was deregistered.
+    public func remove(_ label: String, deleteFolder: Bool) async throws -> Bool {
+        guard let entry = entries[label] else { return false }
+        let deregistered = try await entry.supervisor.remove(deleteFolder: deleteFolder)
+        entry.cancelWatchers()
+        entries[label] = nil
+        order.removeAll { $0 == label }
+        environment.history.forget(label)
+        publish([])
+        return deregistered
+    }
+
+    // MARK: The one timer
+
+    /// 300 seconds while every runner is healthy, 60 while any is not.
+    public static func interval(for states: [RunnerState]) -> TimeInterval {
+        states.map { Supervisor.interval(after: $0) }.min() ?? Supervisor.healthyInterval
+    }
+
+    /// Runs until the surrounding task is cancelled.
+    public func run() async {
+        await refreshAll(forceRemote: true)
+        while !Task.isCancelled {
+            let wait = Self.interval(for: statuses().map(\.state))
+            currentWait = wait
+            let sleeper = Task {
+                // The tolerance lets macOS batch this wake-up with others.
+                _ = try? await Task.sleep(for: .seconds(wait), tolerance: .seconds(wait / 10))
+            }
+            self.sleeper = sleeper
+            await withTaskCancellationHandler {
+                await sleeper.value
+            } onCancel: {
+                sleeper.cancel()
+            }
+            if Task.isCancelled { break }
+            await refreshAll()
+        }
+    }
+}

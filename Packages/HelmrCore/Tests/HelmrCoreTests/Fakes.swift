@@ -73,7 +73,10 @@ final class FakeService: ServiceControlling, @unchecked Sendable {
         current = .notLoaded
     }
     func status(_ config: RunnerConfig) async -> ServiceStatus { current }
+    /// The supervisor asks this once per tick that runs, so it counts ticks.
+    var repairChecks = 0
     func repairSessionCreate(_ config: RunnerConfig) throws -> Bool {
+        repairChecks += 1
         defer { sessionCreatePresent = false }
         return sessionCreatePresent
     }
