@@ -95,7 +95,8 @@ public actor Supervisor {
     /// Counts calls to `stop()`. A `start()` that waited for its turn gives up if a Stop came
     /// in meanwhile, so the user's last action wins.
     private var stopCount = 0
-    /// Set by `remove()` and never cleared: a removed runner is never touched again.
+    /// Set by `remove()`: a removed runner is never touched again. Cleared only when the removal
+    /// fails before GitHub was asked, which leaves the runner paused instead.
     private var removed = false
     private var watchQueue: Bool
     private var remote: RemoteResult = .notAsked
@@ -519,21 +520,42 @@ public actor Supervisor {
 
     /// Unloads the agent, deregisters on GitHub when it can, and clears the local registration.
     /// Returns false when GitHub could not be told; the runner then stays listed there as offline.
-    /// After this the supervisor never touches the runner again.
+    /// Only Helmr's own runner is deleted there: the one whose id `.runner` records. A runner
+    /// with this name that is not provably Helmr's is left alone, and false is returned.
+    /// After this the supervisor never touches the runner again. When it throws before GitHub
+    /// was asked, the runner is paused instead, so it never starts by itself and Remove can be
+    /// tried again.
     public func remove(deleteFolder: Bool) async throws -> Bool {
         removed = true
-        try await service.uninstall(config)
+        stopCount += 1 // a Start waiting for its turn gives up, even if this removal fails
+        do {
+            try await service.uninstall(config)
+        } catch {
+            removalFailed()
+            throw error
+        }
         // A tick in the middle of config.sh may have registered the runner again; let it end
         // (it loads nothing now) so the registration it made is deregistered below.
         await acquire()
         defer { release() }
-        if await service.status(config).loaded { try await service.uninstall(config) }
+        do {
+            if await service.status(config).loaded { try await service.uninstall(config) }
+        } catch {
+            removalFailed()
+            throw error
+        }
+        // Read before the local registration is cleared: it is what makes a runner Helmr's.
+        let ownID = registrar.registeredAgentID(config)
         var deregistered = false
         do {
             if let runner = try await github.runner(named: config.runnerName) {
-                try await github.deleteRunner(id: runner.id)
+                if let ownID, runner.id == ownID {
+                    try await github.deleteRunner(id: runner.id)
+                    deregistered = true
+                }
+            } else {
+                deregistered = true
             }
-            deregistered = true
         } catch {
             deregistered = false
         }
@@ -542,5 +564,13 @@ public actor Supervisor {
             try? FileManager.default.removeItem(at: paths.runnerRoot(config))
         }
         return deregistered
+    }
+
+    /// A removal that failed before GitHub was asked: the runner stays, paused.
+    private func removalFailed() {
+        removed = false
+        userStopped = true
+        reloadOwed = false
+        unloadedForReload = false
     }
 }

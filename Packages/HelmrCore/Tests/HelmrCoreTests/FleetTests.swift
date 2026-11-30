@@ -274,6 +274,8 @@ private func exitedPid() throws -> Int {
     #expect(await fleet.statuses().first?.state != .stopped)
 
     rig.history.append(HistoryEntry(date: rig.clock.date, kind: .repaired, text: "x"), for: rig.widget.serviceLabel)
+    rig.registrar.configured = true
+    rig.registrar.agentID = 9 // the runner GitHub lists is the one this folder registered
     #expect(try await fleet.remove(rig.widget.serviceLabel, deleteFolder: false) == true)
     #expect(await fleet.statuses().map(\.config) == [rig.gadget])
     #expect(rig.widgetHub.deleted == [9])

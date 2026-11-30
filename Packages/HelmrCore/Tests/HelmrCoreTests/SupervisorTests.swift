@@ -310,6 +310,8 @@ private func stuckOnARejectedCredential(_ rig: Rig, _ supervisor: Supervisor) as
 
 @Test func removeDeregistersAndReportsWhetherGitHubConfirmed() async throws {
     let rig = Rig()
+    rig.registrar.configured = true
+    rig.registrar.agentID = 9 // the runner GitHub lists is the one this folder registered
     #expect(try await rig.supervisor().remove(deleteFolder: false) == true)
     #expect(rig.github.deleted == [9])
     #expect(rig.service.calls == ["uninstall"])
@@ -354,12 +356,13 @@ private func until(_ condition: () async -> Bool) async {
 @Test func aRemoveDuringReRegistrationLeavesNothingBehind() async throws {
     let rig = Rig()
     rig.github.runnerResult = .success(nil)
+    rig.registrar.nextAgentID = 12
     let supervisor = rig.supervisor()
     let removal = Box<Task<Bool, any Error>>()
     rig.registrar.duringConfigure = { [github = rig.github, service = rig.service] in
         removal.value = Task { try await supervisor.remove(deleteFolder: false) }
         await until { service.calls.contains("uninstall") }
-        // config.sh finishes: GitHub now lists a fresh registration.
+        // config.sh finishes: GitHub now lists a fresh registration, and `.runner` records it.
         github.runnerResult = .success(RemoteRunner(id: 12, name: "Mac-widget", isOnline: false, busy: false))
     }
 
@@ -755,4 +758,78 @@ private func until(_ condition: () async -> Bool) async {
     #expect(rig.registrar.configureCalls == 0)
     #expect(rig.service.calls == ["uninstall"]) // only the pause's own; nothing is loaded
     #expect(rig.service.current == .notLoaded)
+}
+
+// MARK: - Remove (Task 3)
+
+@Test func removeLeavesAnotherRunnerWithTheNameAlone() async throws {
+    for localID in [5, nil] as [Int?] { // another id, or no registration in the folder
+        let rig = Rig()
+        rig.registrar.configured = localID != nil
+        rig.registrar.agentID = localID
+        #expect(try await rig.supervisor().remove(deleteFolder: false) == false) // GitHub could not be told
+        #expect(rig.github.deleted.isEmpty)
+        #expect(rig.service.calls == ["uninstall"])
+        #expect(rig.registrar.clearCalls == 1) // this Mac's side is still removed
+    }
+}
+
+@Test func removeDeletesHelmrsOwnRunnerOnGitHub() async throws {
+    let rig = Rig()
+    rig.registrar.configured = true
+    rig.registrar.agentID = 9
+    rig.github.runnerResult = .success(RemoteRunner(id: 9, name: "Mac-widget", isOnline: false, busy: false))
+    #expect(try await rig.supervisor().remove(deleteFolder: false) == true)
+    #expect(rig.github.deleted == [9])
+    #expect(rig.registrar.clearCalls == 1)
+}
+
+@Test func aFailedRemoveLeavesTheRunnerPaused() async throws {
+    let rig = Rig()
+    rig.registrar.configured = true
+    rig.registrar.agentID = 9
+    let supervisor = rig.supervisor()
+    #expect(await supervisor.tick().state == .online)
+
+    rig.service.uninstallError = ServiceError.launchctl("Operation not permitted")
+    await #expect(throws: ServiceError.self) { try await supervisor.remove(deleteFolder: false) }
+    #expect(rig.github.deleted.isEmpty)
+    #expect(rig.registrar.clearCalls == 0)
+
+    rig.service.uninstallError = nil
+    rig.clock.advance(3600)
+    let snapshot = await supervisor.tick(forceRemote: true)
+    #expect(snapshot.state == .stopped) // paused, not removed: its tick still runs
+    #expect(rig.service.current == .notLoaded)
+    #expect(!rig.service.calls.contains("load"))
+    rig.clock.advance(3600)
+    #expect(await supervisor.tick(forceRemote: true).state == .stopped) // it never starts by itself
+
+    #expect(try await supervisor.remove(deleteFolder: false) == true) // Remove can be pressed again
+    #expect(rig.github.deleted == [9])
+    #expect(rig.registrar.clearCalls == 1)
+}
+
+@Test func aStartQueuedBeforeAFailedRemoveGivesUp() async throws {
+    let rig = Rig()
+    rig.github.runnerResult = .success(nil)
+    let supervisor = rig.supervisor()
+    let starting = Box<Task<Void, any Error>>()
+    let removal = Box<Task<Bool, any Error>>()
+    rig.registrar.duringConfigure = { [service = rig.service] in
+        starting.value = Task { try await supervisor.start() }
+        await until { await supervisor.queuedOperationCount == 1 } // Start waits for this tick
+        service.uninstallError = ServiceError.launchctl("Operation not permitted")
+        removal.value = Task { try await supervisor.remove(deleteFolder: false) }
+        await until { service.calls.contains("uninstall") }
+    }
+
+    _ = await supervisor.tick()
+    rig.registrar.duringConfigure = nil
+    await #expect(throws: ServiceError.self) { try await removal.value?.value }
+    try await starting.value?.value
+    #expect(!rig.service.calls.contains("install")) // the later Remove wins over the queued Start
+    #expect(!rig.service.calls.contains("load"))
+    rig.service.uninstallError = nil
+    #expect(await supervisor.tick(forceRemote: true).state == .stopped)
 }

@@ -275,6 +275,8 @@ import HelmrCore
 
 @MainActor @Test func removeForgetsTheRunnerAndWarnsWhenGitHubWasNotTold() async {
     let rig = ModelRig()
+    rig.registrar.configured = true
+    rig.registrar.agentID = 9 // the runner GitHub lists is the one this folder registered
     let model = rig.model()
     await model.added(rig.widget)
     await model.remove(rig.widget.serviceLabel, deleteFolder: false)
@@ -366,4 +368,32 @@ import HelmrCore
     model.revealRunnerLog(runner)
     model.revealServiceLog(runner)
     #expect(rig.revealed == [[rig.paths.diagDir(rig.widget)], [rig.paths.logDir(rig.widget)]])
+}
+
+@MainActor @Test func aFailedRemoveKeepsTheRunnerPaused() async {
+    let rig = ModelRig()
+    rig.registrar.configured = true
+    rig.registrar.agentID = 9
+    let model = rig.model()
+    await model.added(rig.widget)
+    let id = rig.widget.serviceLabel
+
+    rig.service.uninstallError = ServiceError.launchctl("Operation not permitted")
+    await model.remove(id, deleteFolder: false)
+    #expect(model.actionError?.contains("Operation not permitted") == true)
+    #expect(model.runners.map(\.id) == [id]) // still listed
+    #expect(rig.settings.runners == [rig.widget]) // still remembered
+    #expect(rig.settings.pausedRunners == [id]) // and paused, also after a relaunch
+    #expect(rig.github.deleted.isEmpty)
+
+    rig.service.uninstallError = nil
+    await model.refresh(forceRemote: true)
+    #expect(model.runners.first?.answer.headline == "No, paused")
+    #expect(!rig.service.calls.contains("load"))
+
+    await model.remove(id, deleteFolder: false) // Remove can be pressed again
+    #expect(model.runners.isEmpty)
+    #expect(rig.settings.runners.isEmpty)
+    #expect(rig.github.deleted == [9])
+    #expect(model.actionError == nil)
 }

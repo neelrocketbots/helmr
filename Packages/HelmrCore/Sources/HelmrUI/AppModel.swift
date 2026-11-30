@@ -268,6 +268,9 @@ public final class AppModel {
         guard let config = config(id) else { return }
         var toldGitHub = true
         await act(on: id) {
+            // Paused first: a removal that fails leaves the runner listed and paused, also
+            // after a relaunch, and Remove can be pressed again.
+            services.settings.setPaused(true, config)
             toldGitHub = try await services.fleet.remove(id, deleteFolder: deleteFolder)
             services.settings.remove(config)
         }
