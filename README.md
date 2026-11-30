@@ -1,0 +1,110 @@
+# Helmr
+
+Helmr is a macOS menu bar app that turns your Mac into a GitHub Actions self-hosted runner
+for your private repositories, and keeps it working. It answers one question from the menu
+bar: **will my next job run?**
+
+Helmr sets up and supervises GitHub's official [actions/runner](https://github.com/actions/runner).
+It does not modify or replace it.
+
+> **Status: in development.** There is no release yet. You can build it from source (below).
+> A signed, notarized download will follow.
+
+## Why
+
+A self-hosted runner on a Mac fails quietly:
+
+- GitHub deletes a runner's registration when it has not connected for a while. The runner
+  then exits at every start, and queued jobs wait until GitHub cancels them after 24 hours.
+- GitHub's service template sets `SessionCreate`, which starts the runner without your login
+  keychain, so code signing in a job fails with `errSecInternalComponent`.
+- A sleeping Mac cannot see new jobs.
+
+Helmr notices each of these and repairs or explains it.
+
+## What it does
+
+- **Guided setup.** Connect GitHub, choose a repository, and Helmr downloads the runner,
+  checks its SHA-256, registers it and starts it. No Terminal.
+- **Several runners.** One per repository, running jobs at the same time. The runner is
+  downloaded once and shared.
+- **A plain answer.** The menu bar panel says "Yes", "No" or "Not yet" for each runner, with
+  the reason, one button that fixes it, links to the running job on GitHub, a short history
+  and technical details on request.
+- **Automatic repair.** When GitHub drops a runner's registration, Helmr registers it again
+  and tells you.
+- **Code signing that works.** Helmr's launch agent leaves out `SessionCreate`, so jobs can
+  use your login keychain.
+- **Optional keep-awake** while jobs are queued or running.
+- **Public repositories are refused.** A pull request from a fork could otherwise run any code
+  on your Mac as you.
+- **Light on your Mac.** Helmr reacts to events instead of polling, and asks GitHub every five
+  minutes while everything is healthy.
+
+## Requirements
+
+- macOS 14 or later on Apple silicon.
+- Admin access to the private repositories you want to run jobs for.
+- Either the [GitHub CLI](https://cli.github.com), signed in with `gh auth login`, or a
+  fine-grained personal access token with these permissions on those repositories:
+  Administration (read and write), Actions (read) and Metadata (read).
+
+## Try it
+
+Until the first release, build it from source. You need Xcode with Swift 6.2 or later (Xcode 26
+or later) and [XcodeGen](https://github.com/yonaskolb/XcodeGen).
+
+```sh
+brew install xcodegen
+git clone https://github.com/neelrocketbots/helmr.git
+cd helmr
+xcodegen generate
+xcodebuild -project Helmr.xcodeproj -scheme Helmr -configuration Debug \
+  -derivedDataPath build CODE_SIGN_IDENTITY=- build
+open build/Build/Products/Debug/Helmr.app
+```
+
+Helmr opens the setup window on its first launch. Afterwards, use the plus in the menu bar
+panel to add another runner.
+
+Then point a workflow at your Mac, using the label Helmr shows when setup finishes:
+
+```yaml
+jobs:
+  build:
+    runs-on: [self-hosted, your-repo-name]
+```
+
+## Where it keeps things
+
+| What | Where |
+|---|---|
+| Runners | `~/.helmr/<owner>-<repo>/` |
+| Downloaded runner releases | `~/.helmr/_cache/` |
+| Launch agents | `~/Library/LaunchAgents/actions.runner.<owner>-<repo>.<name>.plist` |
+| Service logs | `~/Library/Logs/actions.runner.<owner>-<repo>.<name>/` |
+| History | `~/Library/Application Support/Helmr/history.json` |
+| A pasted token | Your login keychain. Never in a file or in settings. |
+
+Helmr only touches runners it set up itself. A runner you installed with `svc.sh` keeps
+running untouched; setup refuses to reuse its service name.
+
+## Removing a runner or Helmr
+
+Remove a runner with the trash icon on its page in the panel. Helmr stops it, removes its
+registration from GitHub and, if you choose, deletes its folder.
+
+To remove Helmr, remove each runner first, then quit Helmr from Settings, About, and delete
+the app. Quitting Helmr alone leaves your runners running.
+
+## Contributing
+
+See [DEVELOPMENT.md](DEVELOPMENT.md) for building, running the tests and the project layout.
+
+## License
+
+Helmr is released under the [MIT License](LICENSE).
+
+Helmr downloads and runs GitHub's [actions/runner](https://github.com/actions/runner), which is
+also MIT licensed and is not distributed with Helmr. GitHub and GitHub Actions are trademarks of
+GitHub, Inc.; Helmr is not affiliated with or endorsed by GitHub.
