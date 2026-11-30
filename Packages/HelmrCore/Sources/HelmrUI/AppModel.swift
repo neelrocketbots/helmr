@@ -158,7 +158,7 @@ public final class AppModel {
     /// after the next runner.
     private func openAtLoginOnce() {
         guard !services.settings.loginItemRegistered else { return }
-        if !services.loginItem.isEnabled, !setOpenAtLogin(true) { return }
+        if !services.loginItem.isEnabled, !applyOpenAtLogin(true) { return }
         services.settings.loginItemRegistered = true
     }
 
@@ -329,9 +329,16 @@ public final class AppModel {
         }
     }
 
+    /// The Settings switch. The user's choice is final: Helmr never turns it on by itself
+    /// afterwards, even if its own first try was refused.
+    public func setOpenAtLogin(_ enabled: Bool) {
+        services.settings.loginItemRegistered = true
+        applyOpenAtLogin(enabled)
+    }
+
     /// Returns false when macOS refused the change.
     @discardableResult
-    public func setOpenAtLogin(_ enabled: Bool) -> Bool {
+    private func applyOpenAtLogin(_ enabled: Bool) -> Bool {
         defer { openAtLogin = services.loginItem.isEnabled }
         do {
             try services.loginItem.setEnabled(enabled)

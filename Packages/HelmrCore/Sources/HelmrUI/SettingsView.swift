@@ -5,11 +5,49 @@ import SwiftUI
 /// Who Helmr is connected as. The app fills it in; the settings window shows it.
 @MainActor @Observable
 public final class AccountInfo {
+    /// Why the last lookup of the login failed.
+    public enum Problem: Equatable, Sendable {
+        /// GitHub rejected the credential, or there was none to send.
+        case rejected
+        /// GitHub did not answer: the network, its rate limit or a server error.
+        case unreachable
+    }
+
     public var login: String?
     public var source: CredentialSource?
-    /// The last lookup of the login failed, so `login` is unknown rather than absent.
-    public var lookupFailed = false
+    public private(set) var problem: Problem?
     public init() {}
+
+    public func noCredential() {
+        login = nil
+        problem = nil
+    }
+
+    public func lookupSucceeded(_ login: String) {
+        self.login = login
+        problem = nil
+    }
+
+    public func lookupFailed(_ error: any Error) {
+        login = nil
+        problem = switch error as? GitHubError {
+        case .unauthorized: .rejected
+        case .transport, .rateLimited: .unreachable
+        case .http(let code) where code >= 500: .unreachable
+        default: nil
+        }
+    }
+
+    /// The Account line in Settings.
+    public var line: String {
+        if let login { return login }
+        switch problem {
+        case .rejected: return "Not signed in (GitHub rejected the sign-in)"
+        // A credential is in use; GitHub just did not say whose it is.
+        case .unreachable where source != nil: return "Connected (GitHub could not be reached)"
+        default: return "Not connected"
+        }
+    }
 }
 
 public struct SettingsView: View {
@@ -69,18 +107,11 @@ public struct SettingsView: View {
 
     private var gitHub: some View {
         Form {
-            LabeledContent("Account", value: accountText)
+            LabeledContent("Account", value: account.line)
             LabeledContent("Connected with", value: sourceText)
             Button("Sign In Again…", action: onSignIn)
         }
         .formStyle(.grouped)
-    }
-
-    private var accountText: String {
-        if let login = account.login { return login }
-        // A credential is in use; GitHub just did not say whose it is.
-        if account.source != nil, account.lookupFailed { return "Connected (GitHub could not be reached)" }
-        return "Not connected"
     }
 
     private var sourceText: String {

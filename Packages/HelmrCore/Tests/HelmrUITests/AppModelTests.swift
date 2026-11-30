@@ -511,3 +511,19 @@ import HelmrCore
     model.revealServiceLogs()
     #expect(rig.revealed.last == [rig.paths.logDir(rig.widget), rig.paths.logDir(rig.gadget)])
 }
+
+// MARK: - Fix round 1
+
+@MainActor @Test func theSettingsSwitchIsFinalEvenAfterARefusedFirstTry() async {
+    let rig = ModelRig()
+    let model = rig.model()
+    rig.loginItem.error = ServiceError.launchctl("not allowed")
+    await model.added(rig.widget) // the automatic try is refused
+    rig.loginItem.error = nil
+    model.setOpenAtLogin(true)    // the user turns it on in Settings
+    model.setOpenAtLogin(false)   // and off again
+    await model.added(rig.gadget)
+    #expect(rig.loginItem.changes == [true, true, false]) // never turned back on by Helmr
+    #expect(!model.openAtLogin)
+    #expect(rig.settings.loginItemRegistered)
+}

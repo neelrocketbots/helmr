@@ -151,16 +151,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         accountInfo.source = settings.credentialSource
         // With no credential there is no one to ask about.
         guard accountInfo.source != nil else {
-            accountInfo.login = nil
-            accountInfo.lookupFailed = false
+            accountInfo.noCredential()
             return
         }
         do {
-            accountInfo.login = try await account.currentLogin()
-            accountInfo.lookupFailed = false
+            accountInfo.lookupSucceeded(try await account.currentLogin())
         } catch {
-            accountInfo.login = nil
-            accountInfo.lookupFailed = true
+            accountInfo.lookupFailed(error)
         }
     }
 
