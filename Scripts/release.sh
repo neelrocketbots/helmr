@@ -8,16 +8,23 @@
 # with the archive and the build logs beside them, then prints the commands that publish them.
 # It never tags, pushes or publishes anything itself.
 #
-# Needs (not with --dry-run): a "Developer ID Application" identity in the keychain, and a
+# Needs (not with --dry-run): a "Developer ID Application" identity in your keychains, and a
 # notarytool profile named "helmr" (xcrun notarytool store-credentials helmr ...).
 #
 # Environment:
-#   HELMR_KEYCHAIN  keychain holding the identity and the notary profile; defaults to the
-#                   login keychain. It must also be on the user's keychain search list, because
-#                   xcodebuild -exportArchive looks for the identity there.
+#   HELMR_KEYCHAIN  one keychain to take the identity and the notary profile from, as CI does.
+#                   Unset, codesign and notarytool search as they normally do. It must also be on
+#                   the user's keychain search list, because xcodebuild -exportArchive looks for
+#                   the identity there.
 #
-# --dry-run signs ad hoc and skips notarization, so its files must not be published. It also
-# reports, without requiring, the branch, the identity and the notary profile.
+# The keychain must be unlocked, and its key must let codesign use it, before the script runs:
+# otherwise macOS shows a dialog (or notarytool asks for the password on the terminal) and the
+# run waits, or, with no one to answer, fails. CI unlocks its keychain and sets the key's
+# partition list (security set-key-partition-list) first.
+#
+# --dry-run signs ad hoc, skips notarization, and writes to build/release/dry-run/ so it never
+# replaces real release files; its files must not be published. It also reports, without
+# requiring, the branch, the identity and the notary profile.
 
 set -euo pipefail
 
@@ -61,12 +68,17 @@ done
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 cd "$ROOT"
 
-# Nothing this script runs may wait for an answer: a locked keychain fails instead of prompting.
+# No tool reads answers from stdin. This does not stop a macOS keychain dialog, or a password
+# prompt on the terminal, for a locked keychain: unlock it first (see the top of this file).
 exec </dev/null
 
 trap 'printf "\nrelease: failed at line %s: %s\n" "$LINENO" "$BASH_COMMAND" >&2' ERR
 
-OUT="$ROOT/build/release"
+if (( DRY_RUN )); then
+    OUT="$ROOT/build/release/dry-run"
+else
+    OUT="$ROOT/build/release"
+fi
 LOGS="$OUT/logs"
 APP="$OUT/$APP_NAME.app"
 ARCHIVE="$OUT/$APP_NAME.xcarchive"
@@ -81,8 +93,8 @@ cleanup() {
 }
 trap cleanup EXIT
 
-# Runs a command with its output in build/release/logs/<name>.log, and shows the end of that
-# log if it fails.
+# Runs a command with its output in logs/<name>.log in the output folder, and shows the end of
+# that log if it fails.
 run_logged() {
     local name="$1"
     shift
@@ -93,7 +105,8 @@ run_logged() {
     fi
 }
 
-# True if HEAD is on main or a release/* branch, or, when detached (as in CI), is contained in one.
+# True if HEAD is on main or a release/* branch, or, when detached (as in CI), is contained in
+# one of those, locally or on origin.
 on_release_branch() {
     local branch ref
     branch="$(git symbolic-ref --quiet --short HEAD || true)"
@@ -103,7 +116,7 @@ on_release_branch() {
     fi
     while IFS= read -r ref; do
         case "$ref" in
-            heads/main | heads/release/* | remotes/*/main | remotes/*/release/*) return 0 ;;
+            heads/main | heads/release/* | remotes/origin/main | remotes/origin/release/*) return 0 ;;
         esac
     done < <(git for-each-ref --contains HEAD --format='%(refname)' refs/heads refs/remotes |
         sed 's#^refs/##')
@@ -115,23 +128,37 @@ on_release_branch() {
 notarize() {
     local file="$1" label="$2"
     local result="$TMP/notary-$label.json"
-    local status id
+    local log="$LOGS/notary-$label.json"
+    local status id issues
     note "submitting $(basename "$file") (this usually takes a few minutes)"
     if ! xcrun notarytool submit "$file" --keychain-profile "$NOTARY_PROFILE" \
-        --keychain "$KEYCHAIN" --wait --timeout 1h --output-format json >"$result" 2>"$LOGS/notary-$label.err"; then
+        ${keychain_opt[@]+"${keychain_opt[@]}"} --wait --timeout 1h --output-format json \
+        >"$result" 2>"$LOGS/notary-$label.err"; then
         cat "$LOGS/notary-$label.err" >&2
     fi
     status="$(plutil -extract status raw -o - "$result" 2>/dev/null || true)"
     id="$(plutil -extract id raw -o - "$result" 2>/dev/null || true)"
-    if [[ "$status" != "Accepted" ]]; then
-        if [[ -n "$id" ]]; then
-            xcrun notarytool log "$id" "$LOGS/notary-$label.json" --keychain-profile "$NOTARY_PROFILE" \
-                --keychain "$KEYCHAIN" >/dev/null 2>&1 || true
-            die "notarization of $(basename "$file") ended as \"${status:-unknown}\" (submission $id); see $LOGS/notary-$label.json"
-        fi
-        die "notarization of $(basename "$file") did not complete; see $LOGS/notary-$label.err"
+    [[ "$status" != "Accepted" ]] || { note "accepted (submission $id)"; return; }
+
+    if [[ -z "$id" ]]; then
+        cat "$result" >&2 2>/dev/null || true
+        die "notarization of $(basename "$file") did not complete (no submission id); notarytool's error is above and in $LOGS/notary-$label.err"
     fi
-    note "accepted (submission $id)"
+    printf '\nrelease: notarization of %s ended as "%s" (submission %s)\n' \
+        "$(basename "$file")" "${status:-unknown}" "$id" >&2
+    if ! xcrun notarytool log "$id" "$log" --keychain-profile "$NOTARY_PROFILE" \
+        ${keychain_opt[@]+"${keychain_opt[@]}"} >/dev/null 2>"$LOGS/notary-$label-log.err"; then
+        cat "$LOGS/notary-$label-log.err" >&2
+        die "the notary log for submission $id could not be fetched (notarytool's error is above); try: xcrun notarytool log $id --keychain-profile $NOTARY_PROFILE${KEYCHAIN:+ --keychain $KEYCHAIN}"
+    fi
+    # The log's "issues" say what to fix; print the whole log if it has none or cannot be read.
+    if issues="$(plutil -extract issues json -r -o - "$log" 2>/dev/null)"; then
+        printf 'The notary service reported these issues:\n%s\n' "$issues" >&2
+    else
+        printf 'The notary log:\n' >&2
+        cat "$log" >&2
+    fi
+    die "notarization of $(basename "$file") failed; the log is saved at $log"
 }
 
 # --- 1. Preflight -----------------------------------------------------------------------------
@@ -164,28 +191,37 @@ else
     die "release from main or a release/* branch"
 fi
 
+# With HELMR_KEYCHAIN set, codesign and notarytool look only in that keychain; otherwise they
+# search as they normally do (the search list, and for notarytool also a profile saved with
+# --sync).
+missing=()
+keychain_opt=()
+KEYCHAIN=""
 if [[ -n "${HELMR_KEYCHAIN:-}" ]]; then
     KEYCHAIN="$HELMR_KEYCHAIN"
-else
-    KEYCHAIN="$(security login-keychain | sed -e 's/^[[:space:]]*"//' -e 's/"[[:space:]]*$//')"
+    keychain_opt=(--keychain "$KEYCHAIN")
+    [[ "$KEYCHAIN" != *[[:space:]]* ]] || die "the keychain path must not contain spaces: $KEYCHAIN"
 fi
-[[ "$KEYCHAIN" != *[[:space:]]* ]] || die "the keychain path must not contain spaces: $KEYCHAIN"
 
-missing=()
 SIGN_HASH=""
 SIGN_NAME=""
 TEAM_ID=""
-if [[ ! -f "$KEYCHAIN" ]]; then
+if [[ -n "$KEYCHAIN" && ! -f "$KEYCHAIN" ]]; then
     missing+=("the keychain $KEYCHAIN does not exist")
 else
-    note "keychain: $KEYCHAIN"
-    search_list="$(security list-keychains -d user)"
-    if [[ -n "${HELMR_KEYCHAIN:-}" && "$search_list" != *"\"$KEYCHAIN\""* ]]; then
-        missing+=("HELMR_KEYCHAIN is not on the keychain search list (security list-keychains -d user -s ...)")
+    if [[ -n "$KEYCHAIN" ]]; then
+        note "keychain: $KEYCHAIN"
+        search_list="$(security list-keychains -d user)"
+        if [[ "$search_list" != *"\"$KEYCHAIN\""* ]]; then
+            missing+=("HELMR_KEYCHAIN is not on the keychain search list (security list-keychains -d user -s ...)")
+        fi
+    else
+        note "keychain: the search list (set HELMR_KEYCHAIN to use one keychain)"
     fi
-    identities="$(security find-identity -v -p codesigning "$KEYCHAIN" | grep '"Developer ID Application: ' || true)"
+    identities="$(security find-identity -v -p codesigning ${KEYCHAIN:+"$KEYCHAIN"} |
+        grep '"Developer ID Application: ' || true)"
     if [[ -z "$identities" ]]; then
-        missing+=("no valid \"Developer ID Application\" identity in $KEYCHAIN")
+        missing+=("no valid \"Developer ID Application\" identity in ${KEYCHAIN:-the keychain search list}")
     else
         first="$(head -n 1 <<<"$identities")"
         SIGN_HASH="$(awk '{ print $2 }' <<<"$first")"
@@ -196,11 +232,12 @@ else
         count="$(wc -l <<<"$identities" | tr -d ' ')"
         (( count == 1 )) || note "found $count Developer ID identities; using the first"
     fi
-    if xcrun notarytool history --keychain-profile "$NOTARY_PROFILE" --keychain "$KEYCHAIN" \
-        --output-format json >/dev/null 2>&1; then
+    # The output (the submission history) is shown only if the call fails, to say why.
+    if notary_error="$(xcrun notarytool history --keychain-profile "$NOTARY_PROFILE" \
+        ${keychain_opt[@]+"${keychain_opt[@]}"} --output-format json 2>&1)"; then
         note "notary profile \"$NOTARY_PROFILE\" works"
     else
-        missing+=("the notary profile \"$NOTARY_PROFILE\" is missing or cannot sign in (xcrun notarytool store-credentials $NOTARY_PROFILE)")
+        missing+=("the notary profile \"$NOTARY_PROFILE\" does not work (create it with xcrun notarytool store-credentials $NOTARY_PROFILE); notarytool said: $(tr '\n' ' ' <<<"$notary_error")")
     fi
 fi
 
@@ -235,7 +272,7 @@ if (( DRY_RUN )); then
         "OTHER_CODE_SIGN_FLAGS=--timestamp=none")
 else
     signing=(CODE_SIGN_STYLE=Manual "CODE_SIGN_IDENTITY=$SIGN_HASH" "DEVELOPMENT_TEAM=$TEAM_ID"
-        "OTHER_CODE_SIGN_FLAGS=--timestamp --keychain $KEYCHAIN")
+        "OTHER_CODE_SIGN_FLAGS=--timestamp${KEYCHAIN:+ --keychain $KEYCHAIN}")
 fi
 
 run_logged xcodebuild-archive xcodebuild archive \
@@ -284,7 +321,8 @@ note "codesign --verify --deep --strict: valid"
 details="$(codesign --display --verbose=4 "$APP" 2>&1)"
 grep -Eq '^CodeDirectory .*flags=0x[0-9a-f]*\(.*runtime' <<<"$details" ||
     die "the app is not signed with the hardened runtime"
-entitlements="$(codesign --display --entitlements - --xml "$APP" 2>/dev/null || true)"
+entitlements="$(codesign --display --entitlements - --xml "$APP" 2>"$LOGS/entitlements.err")" ||
+    die "codesign could not read the app's entitlements: $(cat "$LOGS/entitlements.err")"
 [[ "$entitlements" != *get-task-allow* ]] ||
     die "the app carries the get-task-allow entitlement, which notarization rejects"
 if (( ! DRY_RUN )); then
@@ -347,7 +385,8 @@ done
 
 if (( ! DRY_RUN )); then
     # Sign and notarize the disk image too, so Gatekeeper accepts it offline when it is opened.
-    run_logged codesign-dmg codesign --sign "$SIGN_HASH" --timestamp --keychain "$KEYCHAIN" "$DMG"
+    run_logged codesign-dmg codesign --sign "$SIGN_HASH" --timestamp \
+        ${keychain_opt[@]+"${keychain_opt[@]}"} "$DMG"
     notarize "$DMG" dmg
     run_logged staple-dmg xcrun stapler staple "$DMG"
     run_logged spctl-dmg spctl --assess --type open --context context:primary-signature --verbose=2 "$DMG"
@@ -355,7 +394,7 @@ fi
 note "${DMG#"$ROOT"/}"
 
 (cd "$OUT" && shasum -a 256 "$(basename "$ZIP")" "$(basename "$DMG")" >SHA256SUMS)
-note "build/release/SHA256SUMS"
+note "${OUT#"$ROOT"/}/SHA256SUMS"
 sed 's/^/      /' "$OUT/SHA256SUMS"
 
 # --- 6. Next steps ----------------------------------------------------------------------------

@@ -58,7 +58,8 @@ It writes to `build/release/`, emptied at each run: `Helmr.app`, `Helmr-<version
 and the tool logs in `logs/`. The version must look like `1.2.3`; the build number is the
 commit count (`git rev-list --count HEAD`), so a shallow clone is refused. The script never
 tags, pushes or publishes; it ends by printing the `git tag`, `git push` and `gh release create`
-commands to run yourself. Files from a dry run are not notarized; do not publish them.
+commands to run yourself. A dry run writes the same files to `build/release/dry-run/` instead,
+so it never replaces real release files; they are not notarized, so do not publish them.
 
 A real run needs, once per Mac:
 
@@ -71,9 +72,15 @@ A real run needs, once per Mac:
 
       xcrun notarytool store-credentials helmr --apple-id <your Apple ID> --team-id <team id>
 
-The script finds both in the login keychain. To use another keychain, as CI does, set
-`HELMR_KEYCHAIN` to its path; that keychain must be unlocked and on the search list
+By default `codesign` and `notarytool` find both where they normally look (your keychain
+search list, and for `notarytool` also a profile saved with `--sync`). To use one keychain, as
+CI does, set `HELMR_KEYCHAIN` to its path; that keychain must also be on the search list
 (`security list-keychains -d user -s ...`), because `xcodebuild -exportArchive` looks there.
-The script reads stdin from `/dev/null`, so a locked keychain makes it fail instead of wait.
-The first real run may show a macOS dialog asking to let `codesign` use the key; choose
-Always Allow.
+
+The keychain must be unlocked before the script runs. A locked keychain, or a key that does
+not yet allow `codesign`, makes macOS show a dialog (or `notarytool` ask for the keychain
+password on the terminal), and the run waits for an answer; with no one to answer, as in CI,
+signing fails. On your Mac, the first real run may ask to let `codesign` use the key; choose
+Always Allow. CI must unlock its keychain (`security unlock-keychain`) and set the key's
+partition list (`security set-key-partition-list -S apple-tool:,apple:,codesign: ...`) before
+running the script.
