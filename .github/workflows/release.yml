@@ -37,8 +37,9 @@ jobs:
     name: Build, notarize and publish
     runs-on: macos-26
     timeout-minutes: 150
-    # Store the secrets in this environment and limit it to v*.*.* tags (DEVELOPMENT.md), so no
-    # other workflow run can read them.
+    # The secrets live in this environment, limited to v*.*.* tags (DEVELOPMENT.md). Any run
+    # started by such a tag can read them, so anyone who can push one can: a tag ruleset lets
+    # only the owner create or update v* tags.
     environment: release
     permissions:
       contents: write # create the release and upload its files
@@ -81,6 +82,29 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
+
+      # Before any secret is touched: release.sh would refuse the first, and gh release create
+      # the second, but only after the signing and notarizing.
+      - name: Check the tagged commit and the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          branches="$(git branch -r --contains HEAD --list 'origin/main' 'origin/release/*')"
+          if [[ -z "$branches" ]]; then
+            echo "::error::The tag $GITHUB_REF_NAME is on a commit that is not on main or a release/* branch; no release was made."
+            exit 1
+          fi
+          printf 'The tagged commit is on:\n%s\n' "$branches"
+          if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --json tagName >/dev/null 2>"$RUNNER_TEMP/release-view.err"; then
+            echo "::error::A GitHub release for $GITHUB_REF_NAME already exists; no release was made. Delete it first to make it again."
+            exit 1
+          fi
+          if ! grep -q 'release not found' "$RUNNER_TEMP/release-view.err"; then
+            cat "$RUNNER_TEMP/release-view.err"
+            echo "::error::Could not check whether a release for $GITHUB_REF_NAME exists; no release was made."
+            exit 1
+          fi
+          echo "No release for $GITHUB_REF_NAME yet."
 
       - name: Select Xcode 26
         run: |
@@ -134,8 +158,12 @@ jobs:
             echo "::error::HELMR_DEVELOPER_ID_P12 is not a base64-encoded .p12 file."
             exit 1
           fi
-          if ! sec import "$(q "$p12")" -k "$(q "$keychain")" -f pkcs12 \
-            -P "$(q "$HELMR_DEVELOPER_ID_PASSWORD")" -T /usr/bin/codesign -T /usr/bin/security; then
+          # -x asks for a non-exportable private key. What keeps later processes in the job (such
+          # as Homebrew's) from exporting it is the access list: only codesign, here and through
+          # the partition list below. Anything else, `security export` included, needs a
+          # confirmation that no one is here to give.
+          if ! sec import "$(q "$p12")" -k "$(q "$keychain")" -f pkcs12 -x \
+            -P "$(q "$HELMR_DEVELOPER_ID_PASSWORD")" -T /usr/bin/codesign; then
             echo "::error::Could not import HELMR_DEVELOPER_ID_P12; check HELMR_DEVELOPER_ID_PASSWORD."
             exit 1
           fi

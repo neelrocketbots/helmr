@@ -65,7 +65,9 @@ Push a version tag; `.github/workflows/release.yml` does the rest:
 
 The tagged commit must be on `main` or a `release/*` branch. The workflow first checks that
 every secret below is set, and stops before building anything, naming each one that is missing.
-It then imports the certificate into a keychain that exists only for that job, stores the
+It also stops there if the tagged commit is not on `main` or a `release/*` branch, or if a
+GitHub release for the tag already exists. It then imports the certificate (its private key
+marked non-exportable) into a keychain that exists only for that job, stores the
 notary profile in it, runs `Scripts/release.sh 0.1.0` with `HELMR_KEYCHAIN` set to it, deletes
 the keychain (also when a step failed), and creates the GitHub release for the tag with
 `Helmr-0.1.0.dmg`, `Helmr-0.1.0.zip` and `SHA256SUMS` attached, its notes listing the commits
@@ -76,8 +78,13 @@ the job from the Actions tab; if the fix needs a new commit, delete the tag
 ### Release secrets
 
 Create an environment named `release` (Settings, Environments), and under "Deployment branches
-and tags" allow only the tag pattern `v*.*.*`, so no other workflow run can read its secrets.
-Store these five secrets in it. `gh secret set` reads the value from its standard input, or
+and tags" allow only the tag pattern `v*.*.*`. Then only a run started by such a tag can read
+its secrets, but any such run can, so anyone who can push a `v*.*.*` tag can. Close that with
+a tag ruleset (Settings, Rules, Rulesets, New tag ruleset): target tags matching `v*`, turn on
+"Restrict creations", "Restrict updates" and "Restrict deletions", and add only yourself (the
+repository admin role) to the bypass list, so only you can create or move a version tag.
+
+Store these five secrets in the environment. `gh secret set` reads the value from its standard input, or
 asks for it, so no secret is typed on a command line:
 
 | Secret | What it is |
