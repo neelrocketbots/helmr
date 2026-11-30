@@ -43,19 +43,23 @@ private func notLoadedCommands() -> FakeCommands {
     #expect(commands.calls.isEmpty) // nothing was asked of launchctl, so nothing was booted out
 }
 
-/// A plist Helmr cannot read a folder from may not be Helmr's either.
-@Test func uninstallRefusesAPlistThatNamesNoFolder() async throws {
+/// Only a plist that names another folder is refused. A damaged one is most likely Helmr's own,
+/// and refusing it would leave Helmr unable to stop or remove its runner.
+@Test func uninstallRemovesAPlistThatNamesNoFolder() async throws {
     let paths = try tempHome()
     defer { try? FileManager.default.removeItem(at: paths.home) }
     let plistURL = paths.plistURL(config)
     try FileManager.default.createDirectory(at: plistURL.deletingLastPathComponent(), withIntermediateDirectories: true)
-    try Data("junk".utf8).write(to: plistURL)
+    let service = LaunchAgentService(paths: paths, commands: notLoadedCommands(), uid: 501)
 
-    let commands = FakeCommands()
-    let service = LaunchAgentService(paths: paths, commands: commands, uid: 501)
-    await #expect(throws: ServiceError.self) { try await service.uninstall(config) }
-    #expect(FileManager.default.fileExists(atPath: plistURL.path))
-    #expect(commands.calls.isEmpty)
+    try Data("junk".utf8).write(to: plistURL) // not a property list
+    try await service.uninstall(config)
+    #expect(!FileManager.default.fileExists(atPath: plistURL.path))
+
+    let folderless: [String: Any] = ["Label": config.serviceLabel]
+    try PropertyListSerialization.data(fromPropertyList: folderless, format: .xml, options: 0).write(to: plistURL)
+    try await service.uninstall(config)
+    #expect(!FileManager.default.fileExists(atPath: plistURL.path))
 }
 
 @Test func uninstallRemovesHelmrsOwnPlist() async throws {

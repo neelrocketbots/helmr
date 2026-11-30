@@ -43,6 +43,26 @@ private final class FactsRig: @unchecked Sendable {
     #expect(status.attention == nil)
 }
 
+/// The runner updates itself while `runsvc.sh`, the process launchd knows, keeps running.
+@Test func aSelfUpdateShowsTheNewVersionThoughThePidStaysTheSame() async throws {
+    let rig = FactsRig()
+    rig.service.current = ServiceStatus(loaded: true, pid: Int(ProcessInfo.processInfo.processIdentifier))
+    let root = rig.paths.runnerRoot(rig.config)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    RunnerVersionReader.record("2.338.2", root: root)
+
+    let fleet = rig.fleet()
+    await fleet.add(rig.config, paused: false, watchQueue: false)
+    await fleet.refresh(rig.config.serviceLabel)
+    #expect(await fleet.statuses().first?.runnerVersion == "2.338.2")
+
+    try FileManager.default.createDirectory(at: root.appendingPathComponent("bin.2.340.0"), withIntermediateDirectories: true)
+    try FileManager.default.createSymbolicLink(atPath: root.appendingPathComponent("bin").path,
+                                               withDestinationPath: "bin.2.340.0")
+    await fleet.refresh(rig.config.serviceLabel)
+    #expect(await fleet.statuses().first?.runnerVersion == "2.340.0")
+}
+
 @Test func attentionReachesTheStatus() async throws {
     let rig = FactsRig()
     let fleet = rig.fleet()

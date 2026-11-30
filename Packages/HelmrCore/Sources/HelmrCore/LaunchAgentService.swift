@@ -108,12 +108,15 @@ public struct LaunchAgentService: ServiceControlling {
         return true
     }
 
-    /// Refuses, touching nothing, when the plist on disk is not Helmr's. A plist that vanished
-    /// meanwhile is fine: another uninstall got there first.
+    /// Refuses, touching nothing, only when the plist on disk names another folder. A damaged
+    /// plist is most likely Helmr's own, so it is removed: refusing it would leave Helmr unable to
+    /// stop its runner. A plist that vanished meanwhile is fine: another uninstall got there first.
     public func uninstall(_ config: RunnerConfig) async throws {
         let plistURL = paths.plistURL(config)
         // Never unload or delete a launch agent that points somewhere else: it is not Helmr's.
-        if let folder = try agentFolder(config), folder != paths.runnerRoot(config).path {
+        if let data = try? Data(contentsOf: plistURL),
+           let folder = LaunchAgentPlist.workingDirectory(of: data),
+           folder != paths.runnerRoot(config).path {
             throw ServiceError.launchctl(
                 "A launch agent named \(config.serviceLabel) exists but runs in \(folder), so Helmr left it alone.")
         }
@@ -123,26 +126,6 @@ public struct LaunchAgentService: ServiceControlling {
         } catch let error as CocoaError where error.code == .fileNoSuchFile {
             // Already gone: another uninstall got there first.
         }
-    }
-
-    /// The `WorkingDirectory` of the plist on disk, or nil when there is no plist. Throws when a
-    /// plist is there but Helmr cannot tell which folder it runs in: it may not be Helmr's.
-    private func agentFolder(_ config: RunnerConfig) throws -> String? {
-        let plistURL = paths.plistURL(config)
-        let data: Data
-        do {
-            data = try Data(contentsOf: plistURL)
-        } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
-            return nil
-        } catch {
-            throw ServiceError.launchctl(
-                "Helmr could not read the launch agent \(plistURL.path), so it left it alone: \(error.localizedDescription)")
-        }
-        guard let folder = LaunchAgentPlist.workingDirectory(of: data) else {
-            throw ServiceError.launchctl(
-                "A launch agent named \(config.serviceLabel) exists but names no folder Helmr made, so Helmr left it alone.")
-        }
-        return folder
     }
 
     /// Reads `pid = N` and `last exit code = N` from `launchctl print` output.

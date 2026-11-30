@@ -118,10 +118,9 @@ public actor Fleet {
         var refreshing = false
         var turnWaiters: [CheckedContinuation<Void, Never>] = []
         var status: RunnerStatus
-        /// The pid the runner facts below were read for. They are read again only when it changes.
+        /// The pid `processStartedAt` was read for. It is read again only when the pid changes.
         var factsPid: Int?
         var factsRead = false
-        var runnerVersion: String?
         var processStartedAt: Date?
 
         init(config: RunnerConfig, github: any GitHubAPI, supervisor: Supervisor, tailer: LogTailer,
@@ -267,13 +266,14 @@ public actor Fleet {
             entry.factsRead = true
             entry.factsPid = pid
             entry.processStartedAt = pid.flatMap { ProcessStart.date(pid: $0) }
-            entry.runnerVersion = RunnerVersionReader.version(root: environment.paths.runnerRoot(entry.config))
         }
+        // Read every time: the runner updates itself while `runsvc.sh`, and so the pid, stays.
+        let runnerVersion = RunnerVersionReader.version(root: environment.paths.runnerRoot(entry.config))
         entry.status = RunnerStatus(
             config: entry.config, state: snapshot.state, job: job, jobStartedAt: jobStartedAt,
             queuedMatchingJobs: snapshot.queuedMatchingJobs, checkedAt: snapshot.checkedAt,
             attention: snapshot.attention, details: snapshot.details,
-            runnerVersion: entry.runnerVersion, processStartedAt: entry.processStartedAt)
+            runnerVersion: runnerVersion, processStartedAt: entry.processStartedAt)
 
         if environment.watchEvents { armWatchers(entry, pid: pid) }
         publish(snapshot.events.map { RunnerEvent(config: entry.config, event: $0) })
