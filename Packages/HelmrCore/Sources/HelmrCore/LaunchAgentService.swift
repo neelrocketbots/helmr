@@ -21,6 +21,8 @@ public protocol ServiceControlling: Sendable {
     func install(_ config: RunnerConfig) throws
     /// Whether the plist is on disk. launchd loads every plist there at the next login.
     func isInstalled(_ config: RunnerConfig) -> Bool
+    /// Loads the agent and leaves its process running. An agent that is loaded but whose process
+    /// exited is started again: without `KeepAlive`, launchd keeps such a job until asked.
     func load(_ config: RunnerConfig) async throws
     func unload(_ config: RunnerConfig) async throws
     func status(_ config: RunnerConfig) async -> ServiceStatus
@@ -61,9 +63,21 @@ public struct LaunchAgentService: ServiceControlling {
     }
 
     public func load(_ config: RunnerConfig) async throws {
-        if await status(config).loaded { return }
+        let current = await status(config)
+        if current.loaded {
+            if current.pid == nil { try await kickstart(config) }
+            return
+        }
         let result = try await launchctl(["bootstrap", "gui/\(uid)", paths.plistURL(config).path])
         if result.exitCode != 0, await !status(config).loaded {
+            throw ServiceError.launchctl(result.stderr.trimmingCharacters(in: .whitespacesAndNewlines))
+        }
+    }
+
+    /// Starts the process of a loaded agent. Does nothing to a process that is running.
+    private func kickstart(_ config: RunnerConfig) async throws {
+        let result = try await launchctl(["kickstart", target(config)])
+        if result.exitCode != 0 {
             throw ServiceError.launchctl(result.stderr.trimmingCharacters(in: .whitespacesAndNewlines))
         }
     }

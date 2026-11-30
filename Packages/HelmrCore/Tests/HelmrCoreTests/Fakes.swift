@@ -11,12 +11,15 @@ final class FakeCommands: CommandRunning, @unchecked Sendable {
     }
     var calls: [Call] = []
     var result = CommandResult(exitCode: 0)
+    /// When set, answers each call instead of `result`.
+    var respond: ((Call) -> CommandResult)?
 
     func run(_ executable: URL, _ arguments: [String], environment: [String: String],
              cwd: URL?, timeout: TimeInterval) async throws -> CommandResult {
-        calls.append(Call(executable: executable.path, arguments: arguments,
-                          environment: environment, cwd: cwd?.path))
-        return result
+        let call = Call(executable: executable.path, arguments: arguments,
+                        environment: environment, cwd: cwd?.path)
+        calls.append(call)
+        return respond?(call) ?? result
     }
 }
 
