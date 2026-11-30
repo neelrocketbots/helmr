@@ -58,9 +58,12 @@ public struct AnswerContext: Sendable {
     public var formatTime: @Sendable (Date) -> String
     /// Why the runner needs the user, when it does. Decides the fix for `needsAttention`.
     public var attention: AttentionKind?
+    /// The runner's service has a running process. Start cannot help an offline runner then.
+    public var processRunning: Bool
 
     public init(job: JobLink?, repairedAt: Date?, now: Date, onACPower: Bool, keepsAwakeOnBattery: Bool,
-                formatTime: @escaping @Sendable (Date) -> String, attention: AttentionKind? = nil) {
+                formatTime: @escaping @Sendable (Date) -> String, attention: AttentionKind? = nil,
+                processRunning: Bool = false) {
         self.job = job
         self.repairedAt = repairedAt
         self.now = now
@@ -68,6 +71,7 @@ public struct AnswerContext: Sendable {
         self.keepsAwakeOnBattery = keepsAwakeOnBattery
         self.formatTime = formatTime
         self.attention = attention
+        self.processRunning = processRunning
     }
 }
 
@@ -109,7 +113,9 @@ public enum AnswerBuilder {
             }
             return Answer(tone: .bad, headline: "No", reason: message, fix: fix)
         case .offline:
-            return Answer(tone: .bad, headline: "No", reason: "The runner is not connected to GitHub.", fix: .start)
+            // Start Runner only when there is nothing running to start; otherwise look again.
+            return Answer(tone: .bad, headline: "No", reason: "The runner is not connected to GitHub.",
+                          fix: context.processRunning ? .checkAgain : .start)
         case .stopped:
             return Answer(tone: .paused, headline: "No, paused", reason: "You paused this runner.", fix: .resume)
         case .unknown(let message):

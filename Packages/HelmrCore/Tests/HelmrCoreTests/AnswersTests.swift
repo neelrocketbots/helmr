@@ -92,3 +92,12 @@ private func answer(_ state: RunnerState, _ context: AnswerContext = context()) 
 
     #expect(AnswerBuilder.overall([("a", broken), ("b", answer(.offline))]).headline == "No, on neither runner")
 }
+
+@Test func offlineOffersStartOnlyWhenNoProcessRuns() {
+    var running = context()
+    running.processRunning = true
+    #expect(answer(.offline, running) == Answer(tone: .bad, headline: "No",
+                                                reason: "The runner is not connected to GitHub.", fix: .checkAgain))
+    #expect(answer(.offline).fix == .start) // nothing runs: Start Runner can help
+    #expect(context().processRunning == false) // the default
+}

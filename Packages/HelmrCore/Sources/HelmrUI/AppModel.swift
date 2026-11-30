@@ -204,7 +204,7 @@ public final class AppModel {
             let context = AnswerContext(
                 job: status.job, repairedAt: repairedAt[id], now: now, onACPower: onACPower,
                 keepsAwakeOnBattery: keepAwake && allowOnBattery, formatTime: services.formatTime,
-                attention: status.attention)
+                attention: status.attention, processRunning: status.details.pid != nil)
             return Runner(status: status, answer: AnswerBuilder.answer(for: status.state, context: context),
                           history: services.history.entries(for: id))
         }

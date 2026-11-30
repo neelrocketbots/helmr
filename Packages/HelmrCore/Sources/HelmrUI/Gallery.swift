@@ -30,7 +30,8 @@ public enum GalleryData {
             attention: attention, details: details ?? healthy, runnerVersion: "2.338.2",
             processStartedAt: now.addingTimeInterval(-11_520))
         let context = AnswerContext(job: job, repairedAt: repairedAt, now: now, onACPower: onACPower,
-                                    keepsAwakeOnBattery: false, formatTime: { _ in "14:43" }, attention: attention)
+                                    keepsAwakeOnBattery: false, formatTime: { _ in "14:43" }, attention: attention,
+                                    processRunning: status.details.pid != nil)
         return AppModel.Runner(status: status, answer: AnswerBuilder.answer(for: state, context: context),
                                history: history)
     }
