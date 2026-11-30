@@ -10,6 +10,44 @@ It does not modify or replace it.
 > **Status: in development.** There is no release yet. You can build it from source (below).
 > A signed, notarized download will follow.
 
+## Screenshots
+
+The panel in the menu bar: one answer for all runners, then a row for each.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/panel-dark.png">
+  <img src=".github/images/panel-light.png" alt="The Helmr menu bar panel. It asks "Will my next jobs run?", answers "Yes, on all 3 runners", and lists three runners: widget running a job, gadget idle, and docs-site idle." width="320">
+</picture>
+
+One runner while a job runs, with its recent history and details open, and a runner that needs you, with the button that fixes it.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/runner-running-dark.png">
+  <img src=".github/images/runner-running-light.png" alt="A runner's page while a job runs. It says "Yes, one is running" with links to the job and run on GitHub, then the repository, the runner name, recent jobs and technical details." width="320">
+</picture>
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/runner-needs-you-dark.png">
+  <img src=".github/images/runner-needs-you-light.png" alt="A runner's page that needs you. It says "No", explains that GitHub rejected the sign-in, and offers a Sign In to GitHub Again button, with details open below." width="320">
+</picture>
+
+Setup: choose a repository, then paste one line into your workflow.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/setup-choose-dark.png">
+  <img src=".github/images/setup-choose-light.png" alt="The setup window's repository step. Private repositories acme/widget, acme/gadget and acme/docs-site can be chosen; the public acme/website is greyed out as not allowed. An Add Runner button is at the bottom." width="440">
+</picture>
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/setup-done-dark.png">
+  <img src=".github/images/setup-done-light.png" alt="The setup window when it is done. It says the next widget job will run on this Mac and shows the line runs-on: [self-hosted, widget] with a Copy button." width="440">
+</picture>
+
+Settings:
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/settings-general-dark.png">
+  <img src=".github/images/settings-general-light.png" alt="The General settings: open Helmr at login, notify me when a runner needs me, keep this Mac awake for jobs, and also on battery." width="400">
+</picture>
+
 ## Why
 
 A self-hosted runner on a Mac fails quietly:

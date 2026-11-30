@@ -91,7 +91,9 @@ public struct SettingsView: View {
         .toggleStyle(.switch)
     }
 
-    private var general: some View {
+    /// The General tab's form. Internal so the README screenshot can draw it without the tab bar,
+    /// which AppKit does not capture offscreen.
+    var general: some View {
         Form {
             setting("Open Helmr at login", "So your runners are watched after a restart.",
                     isOn: Binding(get: { model.openAtLogin }, set: { model.setOpenAtLogin($0) }))
