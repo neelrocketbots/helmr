@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 @testable import HelmrCore
+@testable import HelmrTestSupport
 
 private struct SetupRig {
     let github = FakeGitHub()

@@ -4,9 +4,16 @@ import PackageDescription
 let package = Package(
     name: "HelmrCore",
     platforms: [.macOS(.v14)],
-    products: [.library(name: "HelmrCore", targets: ["HelmrCore"])],
+    products: [
+        .library(name: "HelmrCore", targets: ["HelmrCore"]),
+        .library(name: "HelmrUI", targets: ["HelmrUI"]),
+    ],
     targets: [
         .target(name: "HelmrCore"),
-        .testTarget(name: "HelmrCoreTests", dependencies: ["HelmrCore"]),
+        .target(name: "HelmrUI", dependencies: ["HelmrCore"]),
+        // Fakes shared by both test targets. Not part of any product, so the app never links it.
+        .target(name: "HelmrTestSupport", dependencies: ["HelmrCore"]),
+        .testTarget(name: "HelmrCoreTests", dependencies: ["HelmrCore", "HelmrTestSupport"]),
+        .testTarget(name: "HelmrUITests", dependencies: ["HelmrUI", "HelmrCore", "HelmrTestSupport"]),
     ]
 )

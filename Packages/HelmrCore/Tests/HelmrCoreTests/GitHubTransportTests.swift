@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 @testable import HelmrCore
+@testable import HelmrTestSupport
 
 extension GitHubStubTests {
     @Suite struct GitHubTransportTests {
@@ -83,11 +84,4 @@ extension GitHubStubTests {
             ])
         }
     }
-}
-
-final class Counter: @unchecked Sendable {
-    private let lock = NSLock()
-    private var count = 0
-    func increment() { lock.withLock { count += 1 } }
-    var value: Int { lock.withLock { count } }
 }

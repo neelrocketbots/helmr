@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 @testable import HelmrCore
+@testable import HelmrTestSupport
 
 @Test func parsesLaunchctlPrint() {
     let running = """

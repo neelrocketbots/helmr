@@ -16,6 +16,9 @@ targets:
     sources: [App]
     dependencies:
       - package: HelmrCore
+        product: HelmrCore
+      - package: HelmrCore
+        product: HelmrUI
     info:
       path: App/Info.plist
       properties:

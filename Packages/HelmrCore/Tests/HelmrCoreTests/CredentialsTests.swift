@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 @testable import HelmrCore
+@testable import HelmrTestSupport
 
 @Test func locatesTheFirstExecutableCandidate() {
     let found = GHCLI.locate(candidates: ["/nope/gh", "/opt/homebrew/bin/gh", "/usr/local/bin/gh"],

@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 @testable import HelmrCore
+@testable import HelmrTestSupport
 
 private let listening = "[x INFO Terminal] WRITE LINE: 2026-11-29 00:30:01Z: Listening for Jobs\n"
 private let started = "[x INFO Terminal] WRITE LINE: 2026-11-29 00:32:35Z: Running job: build and test\n"

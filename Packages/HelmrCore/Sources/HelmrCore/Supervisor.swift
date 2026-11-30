@@ -13,6 +13,13 @@ public struct Snapshot: Equatable, Sendable {
     public var events: [SupervisorEvent]
     public var queuedMatchingJobs: Int
     public var checkedAt: Date
+
+    public init(state: RunnerState, events: [SupervisorEvent], queuedMatchingJobs: Int, checkedAt: Date) {
+        self.state = state
+        self.events = events
+        self.queuedMatchingJobs = queuedMatchingJobs
+        self.checkedAt = checkedAt
+    }
 }
 
 /// Watches one runner and repairs it. All decisions live here; the app only shows them.

@@ -10,17 +10,37 @@ public struct RunnerStatus: Sendable, Equatable {
     public var jobStartedAt: Date?
     public var queuedMatchingJobs: Int
     public var checkedAt: Date
+
+    public init(config: RunnerConfig, state: RunnerState, job: JobLink? = nil, jobStartedAt: Date? = nil,
+                queuedMatchingJobs: Int = 0, checkedAt: Date) {
+        self.config = config
+        self.state = state
+        self.job = job
+        self.jobStartedAt = jobStartedAt
+        self.queuedMatchingJobs = queuedMatchingJobs
+        self.checkedAt = checkedAt
+    }
 }
 
 public struct RunnerEvent: Sendable, Equatable {
     public var config: RunnerConfig
     public var event: SupervisorEvent
+
+    public init(config: RunnerConfig, event: SupervisorEvent) {
+        self.config = config
+        self.event = event
+    }
 }
 
 public struct FleetUpdate: Sendable, Equatable {
     public var statuses: [RunnerStatus]
     /// Things that just happened. Each is delivered once.
     public var events: [RunnerEvent]
+
+    public init(statuses: [RunnerStatus], events: [RunnerEvent]) {
+        self.statuses = statuses
+        self.events = events
+    }
 }
 
 public struct FleetEnvironment: Sendable {

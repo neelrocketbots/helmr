@@ -1,5 +1,5 @@
 import Foundation
-@testable import HelmrCore
+import HelmrCore
 
 /// Records every command instead of running it.
 final class FakeCommands: CommandRunning, @unchecked Sendable {
@@ -151,4 +151,11 @@ final class FakeInstaller: RunnerInstalling, @unchecked Sendable {
 final class TestClock: @unchecked Sendable {
     var date = Date(timeIntervalSince1970: 1_800_000_000)
     func advance(_ seconds: TimeInterval) { date = date.addingTimeInterval(seconds) }
+}
+
+final class Counter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var count = 0
+    func increment() { lock.withLock { count += 1 } }
+    var value: Int { lock.withLock { count } }
 }
