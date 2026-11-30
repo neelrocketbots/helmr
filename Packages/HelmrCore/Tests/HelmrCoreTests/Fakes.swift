@@ -98,7 +98,17 @@ final class FakeRegistrar: Registering, @unchecked Sendable {
         if let configureError { throw configureError }
     }
     func clearLocalRegistration(_ config: RunnerConfig) throws { clearCalls += 1 }
-    func isConfigured(_ config: RunnerConfig) -> Bool { true }
+    var configured = false
+    func isConfigured(_ config: RunnerConfig) -> Bool { configured }
+}
+
+final class FakeInstaller: RunnerInstalling, @unchecked Sendable {
+    var installed: [String] = []
+    var error: (any Error)?
+    func install(_ release: RunnerRelease, into root: URL) async throws {
+        if let error { throw error }
+        installed.append(root.lastPathComponent)
+    }
 }
 
 final class TestClock: @unchecked Sendable {
