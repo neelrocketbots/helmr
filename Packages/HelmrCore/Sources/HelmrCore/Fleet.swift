@@ -5,6 +5,9 @@ public struct RunnerStatus: Sendable, Equatable {
     public var state: RunnerState
     /// The job running right now, with its page on GitHub.
     public var job: JobLink?
+    /// When the fleet saw the running job start. Nil when no job runs, and when Helmr attached
+    /// to a log in which the job was already running.
+    public var jobStartedAt: Date?
     public var queuedMatchingJobs: Int
     public var checkedAt: Date
 }
@@ -106,7 +109,11 @@ public actor Fleet {
     private var order: [String] = []
     private var subscribers: [UUID: AsyncStream<FleetUpdate>.Continuation] = [:]
     private var sleeper: Task<Void, Never>?
+    /// The wait `run()` is sleeping out right now; 0 while it is not sleeping.
     private var currentWait: TimeInterval = 0
+
+    /// The wait `run()` is sleeping out, or nil. Lets tests see the timer settle.
+    var sleepingFor: TimeInterval? { currentWait > 0 ? currentWait : nil }
 
     public init(_ environment: FleetEnvironment) {
         self.environment = environment
@@ -127,7 +134,7 @@ public actor Fleet {
             config: config, github: github, supervisor: supervisor,
             tailer: LogTailer(diagDir: environment.paths.diagDir(config)), logBox: logBox,
             status: RunnerStatus(config: config, state: paused ? .stopped : .connecting, job: nil,
-                                 queuedMatchingJobs: 0, checkedAt: environment.now()))
+                                 jobStartedAt: nil, queuedMatchingJobs: 0, checkedAt: environment.now()))
         order.append(label)
     }
 
@@ -180,13 +187,17 @@ public actor Fleet {
         for event in reading.events {
             switch event {
             case .jobStarted:
+                entry.status.jobStartedAt = environment.now()
                 entry.status.job = (try? await entry.github.currentJob(runnerName: entry.config.runnerName)) ?? nil
             case .jobCompleted(let name, let result):
                 let succeeded = result == "Succeeded"
+                let finishedAt = environment.now()
                 environment.history.append(HistoryEntry(
-                    date: environment.now(), kind: succeeded ? .jobSucceeded : .jobFailed,
-                    text: "\(name) \(result.lowercased())", url: entry.status.job?.url), for: label)
+                    date: finishedAt, kind: succeeded ? .jobSucceeded : .jobFailed,
+                    text: "\(name) \(result.lowercased())", url: entry.status.job?.url,
+                    duration: entry.status.jobStartedAt.map { finishedAt.timeIntervalSince($0) }), for: label)
                 entry.status.job = nil
+                entry.status.jobStartedAt = nil
             default:
                 break
             }
@@ -199,19 +210,22 @@ public actor Fleet {
         guard entries[label] === entry else { return } // removed while we were waiting
 
         var job = entry.status.job
+        var jobStartedAt = entry.status.jobStartedAt
         if snapshot.state.isBusy, job == nil {
             // GitHub can assign the job a moment after the log line appears.
             job = (try? await entry.github.currentJob(runnerName: entry.config.runnerName)) ?? nil
             guard entries[label] === entry else { return }
         } else if !snapshot.state.isBusy, reading.snapshot.currentJob == nil {
             job = nil
+            jobStartedAt = nil
         }
 
         for event in snapshot.events {
             environment.history.append(Self.historyEntry(for: event, at: environment.now()), for: label)
         }
         entry.status = RunnerStatus(config: entry.config, state: snapshot.state, job: job,
-                                    queuedMatchingJobs: snapshot.queuedMatchingJobs, checkedAt: snapshot.checkedAt)
+                                    jobStartedAt: jobStartedAt, queuedMatchingJobs: snapshot.queuedMatchingJobs,
+                                    checkedAt: snapshot.checkedAt)
 
         if environment.watchEvents { await armWatchers(entry) }
         publish(snapshot.events.map { RunnerEvent(config: entry.config, event: $0) })
@@ -349,6 +363,7 @@ public actor Fleet {
             } onCancel: {
                 sleeper.cancel()
             }
+            currentWait = 0
             if Task.isCancelled { break }
             await refreshAll()
         }

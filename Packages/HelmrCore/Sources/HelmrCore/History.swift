@@ -12,12 +12,16 @@ public struct HistoryEntry: Codable, Sendable, Equatable {
     public var text: String
     /// The job's or run's page on GitHub, when there is one.
     public var url: URL?
+    /// How long a finished job ran, when Helmr saw it start. Files written before this field
+    /// existed decode with nil.
+    public var duration: TimeInterval?
 
-    public init(date: Date, kind: Kind, text: String, url: URL? = nil) {
+    public init(date: Date, kind: Kind, text: String, url: URL? = nil, duration: TimeInterval? = nil) {
         self.date = date
         self.kind = kind
         self.text = text
         self.url = url
+        self.duration = duration
     }
 }
 

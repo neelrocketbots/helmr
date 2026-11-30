@@ -52,3 +52,21 @@ private func entry(_ n: Int, _ kind: HistoryEntry.Kind = .jobSucceeded) -> Histo
     #expect(HelmrPaths(home: URL(fileURLWithPath: "/Users/someone")).historyFile.path
         == "/Users/someone/Library/Application Support/Helmr/history.json")
 }
+
+@Test func anEntryWrittenWithoutADurationStillDecodes() throws {
+    let url = tempFile()
+    defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent().deletingLastPathComponent()) }
+    try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+    try Data(#"{"a":[{"date":1800000000,"kind":"jobSucceeded","text":"entry 0"}]}"#.utf8).write(to: url)
+    let entries = HistoryStore(fileURL: url).entries(for: "a")
+    #expect(entries == [HistoryEntry(date: t0, kind: .jobSucceeded, text: "entry 0")])
+    #expect(entries.first?.duration == nil)
+}
+
+@Test func aDurationSurvivesARestart() {
+    let url = tempFile()
+    defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent().deletingLastPathComponent()) }
+    let timed = HistoryEntry(date: t0, kind: .jobFailed, text: "x", duration: 59)
+    HistoryStore(fileURL: url).append(timed, for: "a")
+    #expect(HistoryStore(fileURL: url).entries(for: "a") == [timed])
+}
