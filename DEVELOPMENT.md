@@ -41,3 +41,39 @@ The benchmark contacts no network, spawns no `launchctl`, and keeps its files in
 anything else stops it and nothing is deleted. Leave the Mac awake and otherwise idle while it runs.
 
 Run one test command at a time. Never point a test at a real runner folder.
+
+## Making a release
+
+`Scripts/release.sh <version>` builds the Release app, signs it with Developer ID (hardened
+runtime, secure timestamp), notarizes and staples it, and packages it. It runs from any folder.
+
+    # a rehearsal: signs ad hoc, skips notarization, needs no certificate or credentials
+    Scripts/release.sh 0.1.0 --dry-run
+
+    # the real thing, from a clean main or release/* branch
+    Scripts/release.sh 0.1.0
+
+It writes to `build/release/`, emptied at each run: `Helmr.app`, `Helmr-<version>.zip`,
+`Helmr-<version>.dmg` (with an Applications link), `SHA256SUMS`, the archive with its dSYMs,
+and the tool logs in `logs/`. The version must look like `1.2.3`; the build number is the
+commit count (`git rev-list --count HEAD`), so a shallow clone is refused. The script never
+tags, pushes or publishes; it ends by printing the `git tag`, `git push` and `gh release create`
+commands to run yourself. Files from a dry run are not notarized; do not publish them.
+
+A real run needs, once per Mac:
+
+- A **Developer ID Application** certificate with its private key in your keychain (Xcode,
+  Settings, Accounts, Manage Certificates, or the developer website). Only the account holder
+  of the team can create one.
+- A notarization profile named `helmr` in the same keychain. It prompts for an app-specific
+  password (appleid.apple.com, Sign-In and Security), so the password never appears on a
+  command line:
+
+      xcrun notarytool store-credentials helmr --apple-id <your Apple ID> --team-id <team id>
+
+The script finds both in the login keychain. To use another keychain, as CI does, set
+`HELMR_KEYCHAIN` to its path; that keychain must be unlocked and on the search list
+(`security list-keychains -d user -s ...`), because `xcodebuild -exportArchive` looks there.
+The script reads stdin from `/dev/null`, so a locked keychain makes it fail instead of wait.
+The first real run may show a macOS dialog asking to let `codesign` use the key; choose
+Always Allow.
