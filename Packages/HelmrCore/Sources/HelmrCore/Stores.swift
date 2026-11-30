@@ -1,0 +1,140 @@
+import Foundation
+import Security
+
+public protocol TokenStoring: Sendable {
+    func token(account: String) -> String?
+    func save(_ token: String, account: String) throws
+    func delete(account: String) throws
+}
+
+public enum KeychainError: Error, Equatable {
+    case status(Int32)
+}
+
+/// A pasted personal access token, as a generic password in the login keychain.
+public struct KeychainTokenStore: TokenStoring {
+    /// Helmr keeps one credential for the whole app.
+    public static let account = "github"
+    private let service: String
+
+    public init(service: String = "app.helmr.token") {
+        self.service = service
+    }
+
+    private func query(_ account: String) -> [String: Any] {
+        [kSecClass as String: kSecClassGenericPassword,
+         kSecAttrService as String: service,
+         kSecAttrAccount as String: account]
+    }
+
+    public func token(account: String) -> String? {
+        var query = query(account)
+        query[kSecReturnData as String] = true
+        query[kSecMatchLimit as String] = kSecMatchLimitOne
+        var item: CFTypeRef?
+        guard SecItemCopyMatching(query as CFDictionary, &item) == errSecSuccess,
+              let data = item as? Data else { return nil }
+        return String(data: data, encoding: .utf8)
+    }
+
+    public func save(_ token: String, account: String) throws {
+        try delete(account: account)
+        var attributes = query(account)
+        attributes[kSecValueData as String] = Data(token.utf8)
+        attributes[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        let status = SecItemAdd(attributes as CFDictionary, nil)
+        guard status == errSecSuccess else { throw KeychainError.status(status) }
+    }
+
+    public func delete(account: String) throws {
+        let status = SecItemDelete(query(account) as CFDictionary)
+        guard status == errSecSuccess || status == errSecItemNotFound else {
+            throw KeychainError.status(status)
+        }
+    }
+}
+
+public final class InMemoryTokenStore: TokenStoring, @unchecked Sendable {
+    private let lock = NSLock()
+    private var tokens: [String: String] = [:]
+
+    public init() {}
+    public func token(account: String) -> String? { lock.withLock { tokens[account] } }
+    public func save(_ token: String, account: String) throws { lock.withLock { tokens[account] = token } }
+    public func delete(account: String) throws { lock.withLock { tokens[account] = nil } }
+}
+
+/// Where Helmr gets its GitHub token from.
+public enum CredentialSource: String, Codable, Sendable {
+    case githubCLI
+    case pastedToken
+}
+
+/// Everything Helmr remembers apart from the token.
+public struct SettingsStore {
+    private let defaults: UserDefaults
+
+    public init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+    }
+
+    public var runners: [RunnerConfig] {
+        get {
+            defaults.data(forKey: "runners").flatMap { try? JSONDecoder().decode([RunnerConfig].self, from: $0) } ?? []
+        }
+        nonmutating set { defaults.set(try? JSONEncoder().encode(newValue), forKey: "runners") }
+    }
+
+    /// Service labels of the runners the user paused.
+    public var pausedRunners: Set<String> {
+        get { Set(defaults.stringArray(forKey: "pausedRunners") ?? []) }
+        nonmutating set { defaults.set(newValue.sorted(), forKey: "pausedRunners") }
+    }
+
+    public var credentialSource: CredentialSource? {
+        get { defaults.string(forKey: "credentialSource").flatMap(CredentialSource.init(rawValue:)) }
+        nonmutating set { defaults.set(newValue?.rawValue, forKey: "credentialSource") }
+    }
+
+    public var keepAwake: Bool {
+        get { defaults.bool(forKey: "keepAwake") }
+        nonmutating set { defaults.set(newValue, forKey: "keepAwake") }
+    }
+
+    public var allowOnBattery: Bool {
+        get { defaults.bool(forKey: "allowOnBattery") }
+        nonmutating set { defaults.set(newValue, forKey: "allowOnBattery") }
+    }
+
+    public var notify: Bool {
+        get { defaults.object(forKey: "notify") as? Bool ?? true }
+        nonmutating set { defaults.set(newValue, forKey: "notify") }
+    }
+
+    public var detailsOpen: Bool {
+        get { defaults.bool(forKey: "detailsOpen") }
+        nonmutating set { defaults.set(newValue, forKey: "detailsOpen") }
+    }
+
+    /// Adds a runner, or replaces the one for the same repository, keeping its position.
+    public func add(_ runner: RunnerConfig) {
+        var list = runners
+        if let index = list.firstIndex(where: { $0.slug == runner.slug }) {
+            list[index] = runner
+        } else {
+            list.append(runner)
+        }
+        runners = list
+    }
+
+    public func remove(_ runner: RunnerConfig) {
+        runners = runners.filter { $0.slug != runner.slug }
+        setPaused(false, runner)
+    }
+
+    public func setPaused(_ paused: Bool, _ runner: RunnerConfig) {
+        var set = pausedRunners
+        if paused { set.insert(runner.serviceLabel) } else { set.remove(runner.serviceLabel) }
+        pausedRunners = set
+    }
+}
