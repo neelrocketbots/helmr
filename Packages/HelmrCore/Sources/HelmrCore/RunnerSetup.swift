@@ -57,7 +57,7 @@ public struct RunnerSetup: Sendable {
             case .notSeenByGitHub(let error?):
                 "The runner started, but GitHub did not report it online within a minute. The last error while waiting: \(RunnerSetup.clause(error.explanation)). Check the network, then try again."
             case .incompleteCleanup(let original, let leftover):
-                "\(original) Helmr could not undo everything: \(leftover)."
+                "\(RunnerSetup.sentence(original)) Helmr could not undo everything: \(leftover)."
             }
         }
     }
@@ -149,10 +149,10 @@ public struct RunnerSetup: Sendable {
                 if let runner = try await github.runner(named: config.runnerName), runner.isOnline { return }
             } catch let error as GitHubError {
                 lastError = error
-            } catch {
-                // Anything else is a cancelled request, which the check above catches.
             }
         }
+        // A cancel during the last lookup reaches here as a transport error. It is still a cancel.
+        try Task.checkCancellation()
         throw Failure.notSeenByGitHub(lastError)
     }
 
@@ -170,9 +170,13 @@ public struct RunnerSetup: Sendable {
     }
 
     /// Undoes a setup that failed or was cancelled after it registered: unloads the agent and
-    /// deletes its plist (launchd would load it at the next login), deletes the registration on
-    /// GitHub (none had this name before setup) and the local one. Runs in its own task, so a
-    /// cancelled setup still cleans up. Returns what it could not undo, one phrase each.
+    /// deletes its plist (launchd would load it at the next login), deletes the runner on GitHub
+    /// and the local registration. Runs in its own task, so a cancelled setup still cleans up.
+    /// Returns what it could not undo, one phrase each.
+    ///
+    /// On GitHub it deletes only the runner this folder registered: the one GitHub lists under
+    /// the name whose id is the `agentId` in `.runner`. Another Mac may have taken the name since
+    /// setup checked it, and that runner is not Helmr's to delete.
     private func undoRegistration(_ config: RunnerConfig, agentInstalled: Bool) async -> [String] {
         let folder = paths.runnerRoot(config).path
         return await Task { [service, github, registrar] in
@@ -184,16 +188,18 @@ public struct RunnerSetup: Sendable {
                     leftover.append("the launch agent \(config.serviceLabel) could not be removed (\(Self.clause(error)))")
                 }
             }
-            do {
-                if let runner = try await github.runner(named: config.runnerName) {
-                    do {
-                        try await github.deleteRunner(id: runner.id)
-                    } catch {
-                        leftover.append("GitHub still lists the runner \(config.runnerName) (\(Self.clause(error)))")
+            if let agentID = registrar.registeredAgentID(config) {
+                do {
+                    if let runner = try await github.runner(named: config.runnerName), runner.id == agentID {
+                        do {
+                            try await github.deleteRunner(id: runner.id)
+                        } catch {
+                            leftover.append("GitHub still lists the runner \(config.runnerName) (\(Self.clause(error)))")
+                        }
                     }
+                } catch {
+                    leftover.append("GitHub may still list the runner \(config.runnerName) (\(Self.clause(error)))")
                 }
-            } catch {
-                leftover.append("GitHub may still list the runner \(config.runnerName) (\(Self.clause(error)))")
             }
             do {
                 try registrar.clearLocalRegistration(config)
@@ -213,6 +219,13 @@ public struct RunnerSetup: Sendable {
         var text = text.trimmingCharacters(in: .whitespacesAndNewlines)
         if text.hasSuffix(".") { text.removeLast() }
         return text
+    }
+
+    /// Text that ends a sentence, so another can follow: a full stop is added when it has no mark.
+    private static func sentence(_ text: String) -> String {
+        let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let last = text.last, !".!?".contains(last) else { return text }
+        return text + "."
     }
 
     private static func detail(_ error: any Error) -> String {

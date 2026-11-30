@@ -170,7 +170,8 @@ private struct CandidateAccount: GitHubAccountAPI {
     #expect(model.source == .pastedToken)
     await model.begin()
     #expect(model.stage == .connect)
-    #expect(model.connectError?.contains("cannot find the GitHub CLI") == true)
+    #expect(!model.hasCLI) // the Connect step says to install the CLI or paste a token
+    #expect(model.connectError == nil) // and says it once
 
     model.pastedToken = "github_pat_example"
     await model.connect()
@@ -325,8 +326,17 @@ private struct CandidateAccount: GitHubAccountAPI {
     #expect(model.stage == .failed(RunnerSetup.Failure.notSeenByGitHub(nil).explanation))
     #expect(!model.cleanupIncomplete)
 
+    // The form changes after the failure; Try Again still uses what failed.
+    model.runnerName = "Other-2"
+    model.labelsText = "slow"
+    model.selectedID = "acme/gadget"
     rig.setupError = nil
-    await model.tryAgain()
+    rig.setupDelay = .milliseconds(250)
+    async let retry: Void = model.tryAgain()
+    try? await Task.sleep(for: .milliseconds(60))
+    #expect(model.stage == .working)
+    await model.tryAgain() // a second press while it works
+    await retry
     #expect(rig.setupCalls.count == 2)
     #expect(rig.setupCalls[1] == rig.setupCalls[0])
     #expect(rig.setupCalls[0] == RunnerConfig(owner: "acme", repo: "widget", runnerName: "Custom-1", labels: ["fast", "mac"]))

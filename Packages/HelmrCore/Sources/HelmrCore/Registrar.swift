@@ -10,6 +10,8 @@ public protocol Registering: Sendable {
     /// Deletes the local registration so `config.sh` can run again. Keeps the runner itself.
     func clearLocalRegistration(_ config: RunnerConfig) throws
     func isConfigured(_ config: RunnerConfig) -> Bool
+    /// The id GitHub gave the runner this folder registered (`agentId` in `.runner`), if any.
+    func registeredAgentID(_ config: RunnerConfig) -> Int?
 }
 
 public struct Registrar: Registering {
@@ -56,5 +58,14 @@ public struct Registrar: Registering {
 
     public func isConfigured(_ config: RunnerConfig) -> Bool {
         FileManager.default.fileExists(atPath: paths.runnerRoot(config).appendingPathComponent(".runner").path)
+    }
+
+    public func registeredAgentID(_ config: RunnerConfig) -> Int? {
+        struct RunnerFile: Decodable { var agentId: Int }
+        let url = paths.runnerRoot(config).appendingPathComponent(".runner")
+        guard var data = try? Data(contentsOf: url) else { return nil }
+        // config.sh writes the file as UTF-8 with a byte-order mark.
+        if data.starts(with: [0xEF, 0xBB, 0xBF]) { data.removeFirst(3) }
+        return (try? JSONDecoder().decode(RunnerFile.self, from: data))?.agentId
     }
 }

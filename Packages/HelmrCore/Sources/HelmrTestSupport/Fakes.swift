@@ -34,6 +34,8 @@ final class FakeGitHub: GitHubAPI, @unchecked Sendable {
     var queued: [[String]] = []
     /// Answered one per lookup, in order, before `runnerResult` is used.
     var runnerAnswers: [Result<RemoteRunner?, GitHubError>] = []
+    /// Runs inside each lookup by name, after it is counted, before it answers.
+    var duringRunnerLookup: (@Sendable () -> Void)?
     var runnerCalls = 0
     var tokenCalls = 0
     var deleted: [Int] = []
@@ -45,6 +47,7 @@ final class FakeGitHub: GitHubAPI, @unchecked Sendable {
     func repoInfo() async throws -> RepoInfo { try repo.get() }
     func runner(named name: String) async throws -> RemoteRunner? {
         runnerCalls += 1
+        duringRunnerLookup?()
         if !runnerAnswers.isEmpty { return try runnerAnswers.removeFirst().get() }
         return try runnerResult.get()
     }
@@ -132,6 +135,12 @@ final class FakeRegistrar: Registering, @unchecked Sendable {
     var afterConfigure: (@Sendable () -> Void)?
     /// The runner folder holds a registration (`.runner`).
     var configured = false
+    /// The `agentId` in the folder's `.runner`, while it is configured.
+    var agentID: Int?
+    /// The id GitHub gives the runner when `configure` succeeds. FakeGitHub lists runner 9.
+    var nextAgentID = 9
+    /// When set, `clearLocalRegistration` records the call and throws this, keeping the registration.
+    var clearError: (any Error)?
 
     func configure(_ config: RunnerConfig, registrationToken: String) async throws {
         configureCalls += 1
@@ -139,13 +148,17 @@ final class FakeRegistrar: Registering, @unchecked Sendable {
         if configureDelay > .zero { try await Task.sleep(for: configureDelay) }
         if let configureError { throw configureError }
         configured = true
+        agentID = nextAgentID
         afterConfigure?()
     }
     func clearLocalRegistration(_ config: RunnerConfig) throws {
         clearCalls += 1
+        if let clearError { throw clearError }
         configured = false
+        agentID = nil
     }
     func isConfigured(_ config: RunnerConfig) -> Bool { configured }
+    func registeredAgentID(_ config: RunnerConfig) -> Int? { configured ? agentID : nil }
 }
 
 final class FakeInstaller: RunnerInstalling, @unchecked Sendable {

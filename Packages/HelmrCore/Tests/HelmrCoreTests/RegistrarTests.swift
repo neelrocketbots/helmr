@@ -58,3 +58,27 @@ private let config = RunnerConfig(owner: "acme", repo: "widget", runnerName: "Ma
     #expect(FileManager.default.fileExists(atPath: root.appendingPathComponent("config.sh").path))
     try registrar.clearLocalRegistration(config) // nothing left: still not an error
 }
+
+@Test func readsTheAgentIDTheRunnerFileRecords() throws {
+    let home = FileManager.default.temporaryDirectory.appendingPathComponent("helmr-reg-\(UUID().uuidString)")
+    defer { try? FileManager.default.removeItem(at: home) }
+    let paths = HelmrPaths(home: home)
+    let root = paths.runnerRoot(config)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    let registrar = Registrar(paths: paths, commands: FakeCommands())
+    let file = root.appendingPathComponent(".runner")
+    #expect(registrar.registeredAgentID(config) == nil) // no registration
+
+    // config.sh writes it as UTF-8 with a byte-order mark.
+    let json = #"{"agentId": 42, "agentName": "Mac-widget", "poolId": 1, "workFolder": "_work"}"#
+    try (Data([0xEF, 0xBB, 0xBF]) + Data(json.utf8)).write(to: file)
+    #expect(registrar.registeredAgentID(config) == 42)
+
+    try Data(json.utf8).write(to: file)
+    #expect(registrar.registeredAgentID(config) == 42)
+
+    try Data("{}".utf8).write(to: file)
+    #expect(registrar.registeredAgentID(config) == nil)
+    try Data("not json".utf8).write(to: file)
+    #expect(registrar.registeredAgentID(config) == nil)
+}

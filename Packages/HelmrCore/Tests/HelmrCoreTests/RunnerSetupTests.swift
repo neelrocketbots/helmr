@@ -225,7 +225,12 @@ private struct SetupRig {
     let failure = RunnerSetup.Failure.incompleteCleanup(original: "macOS did not start the runner service: x",
                                                         leftover: "the launch agent y could not be removed (z)")
     #expect(failure.explanation
-        == "macOS did not start the runner service: x Helmr could not undo everything: the launch agent y could not be removed (z).")
+        == "macOS did not start the runner service: x. Helmr could not undo everything: the launch agent y could not be removed (z).")
+    // A reason that already ends a sentence keeps its own mark.
+    #expect(RunnerSetup.Failure.incompleteCleanup(original: "Setup was cancelled.", leftover: "b").explanation
+        == "Setup was cancelled. Helmr could not undo everything: b.")
+    #expect(RunnerSetup.Failure.incompleteCleanup(original: "Is it? ", leftover: "b").explanation
+        == "Is it? Helmr could not undo everything: b.")
 }
 
 @Test func anUndoThatFailsSaysWhatItLeft() async {
@@ -277,6 +282,7 @@ private struct SetupRig {
     rig.registrar.duringConfigure = { [github = rig.github, registrar = rig.registrar] in
         github.runnerResult = .success(RemoteRunner(id: 9, name: "Mac-widget", isOnline: false, busy: false))
         registrar.configured = true
+        registrar.agentID = 9
     }
     rig.registrar.configureError = RegistrarError.configFailed("Failed to write the .credentials file")
     await #expect(throws: RunnerSetup.Failure.register("Failed to write the .credentials file")) { try await rig.run() }
@@ -297,5 +303,79 @@ private struct SetupRig {
     await #expect(throws: expected) { try await rig.run() }
     #expect(expected.explanation.contains("GitHub cannot be reached: The network connection was lost."))
     #expect(!RunnerSetup.Failure.notSeenByGitHub(nil).explanation.contains("cannot be reached"))
+    rig.expectFullyUndone()
+}
+
+/// Another Mac registered the name while this config.sh ran, and this one failed first.
+@Test func aConfigThatFailedBeforeRegisteringDeletesNothingOnGitHub() async {
+    let rig = SetupRig()
+    rig.registrar.duringConfigure = { [github = rig.github] in
+        github.runnerResult = .success(RemoteRunner(id: 31, name: "Mac-widget", isOnline: true, busy: false))
+    }
+    rig.registrar.configureError = RegistrarError.configFailed("Http response code: NotFound")
+    await #expect(throws: RunnerSetup.Failure.register("Http response code: NotFound")) { try await rig.run() }
+    #expect(rig.github.deleted.isEmpty)
+    #expect(rig.github.runnerResult == .success(RemoteRunner(id: 31, name: "Mac-widget", isOnline: true, busy: false)))
+}
+
+/// GitHub lists the name under another runner than the one this folder registered: not Helmr's.
+@Test func aSameNamedRunnerWithAnotherIDIsLeftAlone() async {
+    let rig = SetupRig()
+    rig.registrar.nextAgentID = 5 // this folder registered runner 5; GitHub lists runner 9 under the name
+    rig.service.loadError = ServiceError.launchctl("Bootstrap failed: 5: Input/output error")
+    await #expect(throws: RunnerSetup.Failure.start("Bootstrap failed: 5: Input/output error")) { try await rig.run() }
+    #expect(rig.github.deleted.isEmpty)
+    #expect(!rig.registrar.configured) // the local registration is still cleared
+    #expect(!rig.service.installed)
+}
+
+@Test func aLookupThatFailsDuringTheUndoIsReported() async {
+    let rig = SetupRig()
+    rig.service.loadError = ServiceError.launchctl("Bootstrap failed: 5: Input/output error")
+    rig.registrar.afterConfigure = { [github = rig.github] in
+        github.runnerAnswers = [.failure(.transport("offline"))] // the undo's lookup
+    }
+    await #expect(throws: RunnerSetup.Failure.incompleteCleanup(
+        original: RunnerSetup.Failure.start("Bootstrap failed: 5: Input/output error").explanation,
+        leftover: "GitHub may still list the runner Mac-widget (GitHub cannot be reached: offline)")) {
+        try await rig.run()
+    }
+    #expect(rig.github.deleted.isEmpty)
+    #expect(!rig.registrar.configured)
+}
+
+private struct DiskError: LocalizedError {
+    var errorDescription: String? { "You don’t have permission." }
+}
+
+@Test func aLocalRegistrationThatStaysIsReported() async {
+    let rig = SetupRig()
+    rig.registersAs(online: false)
+    rig.registrar.clearError = DiskError()
+    let folder = HelmrPaths(home: URL(fileURLWithPath: "/h")).runnerRoot(rig.config).path
+    await #expect(throws: RunnerSetup.Failure.incompleteCleanup(
+        original: RunnerSetup.Failure.notSeenByGitHub(nil).explanation,
+        leftover: "the registration in \(folder) could not be deleted (You don’t have permission)")) {
+        try await rig.run()
+    }
+    #expect(rig.github.deleted == [9])
+    #expect(!rig.service.installed)
+}
+
+/// The user cancels while the wait's last lookup is in flight. The transport reports that as a
+/// transport error; it is still a cancel, not "GitHub never saw it".
+@Test func aCancelDuringTheLastLookupIsACancel() async {
+    let rig = SetupRig()
+    let offline = RemoteRunner(id: 9, name: "Mac-widget", isOnline: false, busy: false)
+    rig.registrar.afterConfigure = { [github = rig.github] in
+        github.runnerAnswers = Array(repeating: .success(offline), count: RunnerSetup.confirmTries - 1)
+            + [.failure(.transport("cancelled"))]
+        github.runnerResult = .success(offline)
+        github.duringRunnerLookup = { [github] in
+            // The name check, then the confirmations: the last one is cancelled.
+            if github.runnerCalls == 1 + RunnerSetup.confirmTries { withUnsafeCurrentTask { $0?.cancel() } }
+        }
+    }
+    await #expect(throws: CancellationError.self) { try await rig.run() }
     rig.expectFullyUndone()
 }

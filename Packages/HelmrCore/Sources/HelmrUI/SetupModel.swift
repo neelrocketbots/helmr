@@ -151,10 +151,9 @@ public final class SetupModel {
     /// Otherwise it stays on Connect and looks up the GitHub CLI's account.
     public func begin() async {
         if startAtChoose {
-            if services.settings.credentialSource == .githubCLI, services.gh == nil {
-                connectError = "Helmr cannot find the GitHub CLI. Install it with “brew install gh”, or paste a token."
-                return
-            }
+            // Set up with the CLI, which has since gone: stay on Connect, which already says to
+            // install the CLI or paste a token.
+            if services.settings.credentialSource == .githubCLI, services.gh == nil { return }
             await connect()
             guard stage == .connect else { return }
         }
