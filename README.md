@@ -147,7 +147,11 @@ things behind, which you can remove yourself:
 
 - **The download cache**, the runner releases Helmr downloaded:
   `rm -r ~/.helmr/_cache` (and `rmdir ~/.helmr` once it is empty).
-- **The history file**: `rm -r ~/Library/Application\ Support/Helmr`.
+- **The history file**: `rm ~/Library/Application\ Support/Helmr/history.json` (and `rmdir` its
+  folder once it is empty).
+- **The runners' log folders**: `~/Library/Logs/actions.runner.<owner>-<repo>.<name>`, one for
+  each runner you set up.
+- **Helmr's preferences**: `defaults delete app.helmr.Helmr`.
 - **The Keychain item**, if you pasted a token: in Keychain Access, search for `app.helmr.token`
   and delete it, or run `security delete-generic-password -s app.helmr.token`.
 - **The login item**: turn off "Open at login" in Helmr's Settings before you delete the app, or
