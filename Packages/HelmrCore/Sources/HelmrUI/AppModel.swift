@@ -398,8 +398,4 @@ public final class AppModel {
         let folders = statuses.map { services.paths.logDir($0.config) }
         services.reveal(folders.isEmpty ? [services.paths.helmrDir] : folders)
     }
-    public func revealLogs(_ runner: Runner) {
-        let config = runner.status.config
-        services.reveal([services.paths.diagDir(config), services.paths.logDir(config)])
-    }
 }

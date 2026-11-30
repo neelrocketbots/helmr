@@ -14,7 +14,6 @@ public struct PanelActions {
     public var openJob: (AppModel.Runner) -> Void = { _ in }
     public var openRepository: (AppModel.Runner) -> Void = { _ in }
     public var openRunnerSettings: (AppModel.Runner) -> Void = { _ in }
-    public var revealLogs: (AppModel.Runner) -> Void = { _ in }
     public var revealRunnerLog: (AppModel.Runner) -> Void = { _ in }
     public var revealServiceLog: (AppModel.Runner) -> Void = { _ in }
     public var openEntry: (HistoryEntry) -> Void = { _ in }
@@ -212,7 +211,6 @@ public struct PanelView: View {
         actions.openJob = { model.openJob($0) }
         actions.openRepository = { model.openRepository($0) }
         actions.openRunnerSettings = { model.openRunnerSettings($0) }
-        actions.revealLogs = { model.revealLogs($0) }
         actions.revealRunnerLog = { model.revealRunnerLog($0) }
         actions.revealServiceLog = { model.revealServiceLog($0) }
         actions.openEntry = { model.open($0) }
