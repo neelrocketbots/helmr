@@ -34,8 +34,8 @@ public struct SettingsView: View {
             gitHub.tabItem { Label("GitHub", systemImage: "person.crop.circle") }
             about.tabItem { Label("About", systemImage: "info.circle") }
         }
-        .frame(width: 440)
         .padding(20)
+        .frame(width: 440)
     }
 
     private func setting(_ title: String, _ caption: String?, isOn: Binding<Bool>) -> some View {

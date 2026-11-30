@@ -158,9 +158,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func showSetup(startAtChoose: Bool) {
-        // Sign In always means the Connect step. An open window at another stage is closed
-        // first, as if the user had closed it, and opened again at Connect.
-        if !startAtChoose, setupWindow.isOpen, setupModel?.stage != .connect {
+        // Sign In means the Connect step. An open window at another stage is closed first, as if
+        // the user had closed it, and opened again at Connect; but a setup under way is never
+        // cancelled by it: that window only comes to the front.
+        if !startAtChoose, setupWindow.isOpen, setupModel?.stage != .connect, setupModel?.stage != .working {
             setupWindow.close()
         }
         if !setupWindow.isOpen {
