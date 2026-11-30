@@ -1,6 +1,6 @@
 # Developing Helmr
 
-Requirements: Xcode 16 or later, XcodeGen (`brew install xcodegen`), an Apple silicon Mac.
+Requirements: Xcode with Swift 6.2 or later (Xcode 26 or later), XcodeGen (`brew install xcodegen`), an Apple silicon Mac.
 
 One-time: create `Local.xcconfig` in the repo root with `DEVELOPMENT_TEAM = <your team id>`.
 It is untracked. Without it, add `CODE_SIGN_IDENTITY=-` to the `xcodebuild` command.
