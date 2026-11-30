@@ -53,6 +53,19 @@ public enum GitHubError: Error, Equatable, Sendable {
     }
 }
 
+public struct JobLink: Sendable, Equatable {
+    public var name: String
+    public var url: URL
+    public var runNumber: Int
+    public var branch: String?
+    public init(name: String, url: URL, runNumber: Int, branch: String?) {
+        self.name = name
+        self.url = url
+        self.runNumber = runNumber
+        self.branch = branch
+    }
+}
+
 public protocol GitHubAPI: Sendable {
     func repoInfo() async throws -> RepoInfo
     /// nil means GitHub has no runner with this name: the registration is gone.
@@ -62,71 +75,34 @@ public protocol GitHubAPI: Sendable {
     /// The `runs-on` labels of every queued job in the repository.
     func queuedJobLabels() async throws -> [[String]]
     func latestRunnerRelease() async throws -> RunnerRelease
+    /// The job this runner is running right now, with its page on GitHub. nil when idle.
+    func currentJob(runnerName: String) async throws -> JobLink?
 }
 
 public struct GitHubClient: GitHubAPI {
     private let owner: String
     private let repo: String
-    private let token: @Sendable () async -> String?
-    private let session: URLSession
-    private let base = URL(string: "https://api.github.com")!
+    private let transport: GitHubTransport
+
+    public init(owner: String, repo: String, transport: GitHubTransport) {
+        self.owner = owner
+        self.repo = repo
+        self.transport = transport
+    }
 
     public init(owner: String, repo: String, token: @escaping @Sendable () async -> String?,
                 session: URLSession = .shared) {
-        self.owner = owner
-        self.repo = repo
-        self.token = token
-        self.session = session
+        self.init(owner: owner, repo: repo, transport: GitHubTransport(token: token, session: session))
     }
 
     private var repoPath: String { "repos/\(owner)/\(repo)" }
 
-    private struct APIMessage: Decodable { let message: String? }
-
     private func send(_ method: String, _ path: String, query: [URLQueryItem] = []) async throws -> Data {
-        var components = URLComponents(url: base.appendingPathComponent(path), resolvingAgainstBaseURL: false)!
-        if !query.isEmpty { components.queryItems = query }
-        var request = URLRequest(url: components.url!)
-        request.httpMethod = method
-        request.timeoutInterval = 20
-        request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
-        request.setValue("2022-11-28", forHTTPHeaderField: "X-GitHub-Api-Version")
-        request.setValue("Helmr", forHTTPHeaderField: "User-Agent")
-        if let token = await token() {
-            request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
-        }
-        let data: Data
-        let response: URLResponse
-        do {
-            (data, response) = try await session.data(for: request)
-        } catch {
-            throw GitHubError.transport(error.localizedDescription)
-        }
-        guard let http = response as? HTTPURLResponse else { throw GitHubError.badResponse }
-        switch http.statusCode {
-        case 200..<300:
-            return data
-        case 401:
-            throw GitHubError.unauthorized
-        case 403, 429:
-            if http.statusCode == 429 || http.value(forHTTPHeaderField: "x-ratelimit-remaining") == "0" {
-                throw GitHubError.rateLimited
-            }
-            let detail = (try? JSONDecoder().decode(APIMessage.self, from: data))?.message
-            throw GitHubError.forbidden(detail ?? "GitHub refused the request.")
-        case 404:
-            throw GitHubError.notFound
-        default:
-            throw GitHubError.http(http.statusCode)
-        }
+        try await transport.send(method, path, query: query)
     }
 
     private func decode<T: Decodable>(_ type: T.Type, _ data: Data) throws -> T {
-        do {
-            return try JSONDecoder().decode(type, from: data)
-        } catch {
-            throw GitHubError.badResponse
-        }
+        try transport.decode(type, data)
     }
 
     public func repoInfo() async throws -> RepoInfo {
@@ -198,5 +174,29 @@ public struct GitHubClient: GitHubAPI {
         else { throw GitHubError.badResponse }
         return RunnerRelease(version: version, assetURL: asset.browser_download_url,
                              sha256: String(digest.dropFirst("sha256:".count)).lowercased())
+    }
+
+    public func currentJob(runnerName: String) async throws -> JobLink? {
+        struct Runs: Decodable {
+            struct Run: Decodable { let id: Int; let run_number: Int; let head_branch: String? }
+            let workflow_runs: [Run]
+        }
+        struct Jobs: Decodable {
+            struct Job: Decodable { let name: String; let status: String; let runner_name: String?; let html_url: URL }
+            let jobs: [Job]
+        }
+        let runsData = try await send("GET", "\(repoPath)/actions/runs", query: [
+            URLQueryItem(name: "status", value: "in_progress"), URLQueryItem(name: "per_page", value: "10"),
+        ])
+        for run in try decode(Runs.self, runsData).workflow_runs {
+            let jobsData = try await send("GET", "\(repoPath)/actions/runs/\(run.id)/jobs", query: [
+                URLQueryItem(name: "filter", value: "latest"), URLQueryItem(name: "per_page", value: "100"),
+            ])
+            if let job = try decode(Jobs.self, jobsData).jobs
+                .first(where: { $0.runner_name == runnerName && $0.status == "in_progress" }) {
+                return JobLink(name: job.name, url: job.html_url, runNumber: run.run_number, branch: run.head_branch)
+            }
+        }
+        return nil
     }
 }

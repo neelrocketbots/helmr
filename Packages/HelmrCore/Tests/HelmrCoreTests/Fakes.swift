@@ -29,6 +29,8 @@ final class FakeGitHub: GitHubAPI, @unchecked Sendable {
     var runnerCalls = 0
     var tokenCalls = 0
     var deleted: [Int] = []
+    var currentJobResult: JobLink?
+    var currentJobCalls = 0
 
     func repoInfo() async throws -> RepoInfo { try repo.get() }
     func runner(named name: String) async throws -> RemoteRunner? {
@@ -40,6 +42,10 @@ final class FakeGitHub: GitHubAPI, @unchecked Sendable {
         return try tokenResult.get()
     }
     func deleteRunner(id: Int) async throws { deleted.append(id) }
+    func currentJob(runnerName: String) async throws -> JobLink? {
+        currentJobCalls += 1
+        return currentJobResult
+    }
     func queuedJobLabels() async throws -> [[String]] { queued }
     func latestRunnerRelease() async throws -> RunnerRelease {
         RunnerRelease(version: "0", assetURL: URL(string: "https://example.test")!, sha256: "")
