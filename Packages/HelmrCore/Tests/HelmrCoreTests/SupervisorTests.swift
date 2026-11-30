@@ -602,3 +602,35 @@ private func until(_ condition: () async -> Bool) async {
     #expect(rig.service.current == .notLoaded)
     #expect(!rig.service.installed)
 }
+
+// MARK: - A dead runner is not reported healthy (final review I3)
+
+/// GitHub still says online for a while after the process died; the process is the truth.
+@Test func aRunnerWhoseProcessExitedIsNotReportedOnline() async {
+    let rig = Rig()
+    let supervisor = rig.supervisor()
+    #expect(await supervisor.tick().state == .online)
+
+    rig.service.current = ServiceStatus(loaded: true, pid: nil, lastExitCode: 1)
+    rig.clock.advance(5)
+    #expect(await supervisor.tick(forceRemote: true).state == .offline) // GitHub's answer is still "online"
+}
+
+/// The listener logs the deleted registration and exits while GitHub's last answer was "online".
+@Test func aStaleOnlineAnswerDoesNotHideALostRegistration() async {
+    let rig = Rig()
+    let supervisor = rig.supervisor()
+    _ = await supervisor.tick()
+
+    rig.service.current = ServiceStatus(loaded: true, pid: nil, lastExitCode: 1)
+    rig.log.snapshot = LogSnapshot(registrationDeleted: true)
+    rig.clock.advance(5)
+    #expect(await supervisor.tick().state == .registrationLost)
+    #expect(rig.registrar.configureCalls == 0) // the log line alone does not repair
+
+    rig.github.runnerResult = .success(nil)
+    rig.clock.advance(5)
+    _ = await supervisor.tick() // well inside five minutes, GitHub is asked and the repair starts
+    #expect(rig.github.runnerCalls == 2)
+    #expect(rig.registrar.configureCalls == 1)
+}

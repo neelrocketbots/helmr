@@ -42,6 +42,15 @@ private func resolve(remote: RemoteResult, userStopped: Bool = false, offlineFor
     #expect(resolve(.notLoaded, .empty, remote(online: false)) == .offline)
 }
 
+/// launchd keeps the agent loaded after its process exits, and GitHub's "online" lags that exit.
+@Test func gitHubsOnlineDoesNotHideAnExitedProcess() {
+    #expect(resolve(down, .empty, remote(online: true)) == .offline)
+    // Not loaded here (a repair unloaded it, or it runs by hand): GitHub's answer stands.
+    #expect(resolve(.notLoaded, .empty, remote(online: true)) == .online)
+    #expect(resolve(down, LogSnapshot(registrationDeleted: true), remote(online: true)) == .registrationLost)
+    #expect(resolve(ServiceStatus(loaded: true, pid: nil, lastExitCode: 3), .empty, remote(online: true)) == .updating)
+}
+
 @Test func updating() {
     #expect(resolve(up, LogSnapshot(updating: true), remote(online: false), offlineFor: 500) == .updating)
     #expect(resolve(ServiceStatus(loaded: true, pid: nil, lastExitCode: 3), .empty, remote(online: false)) == .updating)

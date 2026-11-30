@@ -39,7 +39,10 @@ public enum StatusResolver {
             return .registrationLost
         case .runner(let runner):
             if runner.busy { return .busy(job: log.currentJob) }
-            if runner.isOnline { return .online }
+            // launchd keeps the agent loaded after its process exits, and GitHub's "online" can
+            // lag that exit: the exited process is the truth.
+            let processExited = service.loaded && service.pid == nil
+            if runner.isOnline, !processExited { return .online }
             if log.registrationDeleted { return .registrationLost }
             if log.updating || service.lastExitCode == 3 { return .updating }
             if service.pid == nil { return .offline }
