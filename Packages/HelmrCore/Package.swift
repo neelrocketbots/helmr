@@ -15,5 +15,7 @@ let package = Package(
         .target(name: "HelmrTestSupport", dependencies: ["HelmrCore"]),
         .testTarget(name: "HelmrCoreTests", dependencies: ["HelmrCore", "HelmrTestSupport"]),
         .testTarget(name: "HelmrUITests", dependencies: ["HelmrUI", "HelmrCore", "HelmrTestSupport"]),
+        // Measures the idle budgets headless against in-process fakes. Not part of any product.
+        .executableTarget(name: "helmr-bench", dependencies: ["HelmrCore", "HelmrUI"]),
     ]
 )

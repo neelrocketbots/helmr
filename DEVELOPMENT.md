@@ -28,4 +28,15 @@ It is untracked. Without it, add `CODE_SIGN_IDENTITY=-` to the `xcodebuild` comm
     # the same gallery rendered to PNG files, light and dark, without launching the app
     HELMR_GALLERY_DIR="$PWD/.worktrees/_bench/gallery" swift test --package-path Packages/HelmrCore --filter rendersTheGallery
 
+    # idle benchmark: the real fleet and app model, headless, against in-process fakes of
+    # GitHub and launchd; reports CPU, memory, wake-ups and panel build time against the
+    # spec's budgets. Takes the given minutes plus a few seconds. Run it from the repo root.
+    swift run -c release --package-path Packages/HelmrCore helmr-bench --runners 3 --minutes 10 --out docs/perf/<date>-bench.md
+    # a quick check while developing
+    swift run --package-path Packages/HelmrCore helmr-bench --minutes 1
+
+The benchmark contacts no network, spawns no `launchctl`, and keeps its files in
+`.worktrees/_bench/bench-home` (emptied at each run) and its settings in the defaults domain
+`app.helmr.bench`. Leave the Mac awake and otherwise idle while it runs.
+
 Run one test command at a time. Never point a test at a real runner folder.
