@@ -27,20 +27,22 @@ private final class OffscreenWindow: NSWindow {
         .background(Color(nsColor: .windowBackgroundColor))
         .environment(\.colorScheme, dark ? .dark : .light)
         .environment(\.controlActiveState, .key)
+        .environment(\.locale, Locale(identifier: "en_US"))
+        .environment(\.timeZone, TimeZone(identifier: "UTC")!)
     let host = NSHostingView(rootView: framed)
     host.appearance = appearance
     let size = host.fittingSize
     let window = OffscreenWindow(contentRect: NSRect(origin: .zero, size: size), styleMask: [.borderless],
-                          backing: .buffered, defer: false)
+                                 backing: .buffered, defer: false)
     window.appearance = appearance
     window.isReleasedWhenClosed = false
     window.alphaValue = 0
     window.setFrameOrigin(NSPoint(x: -20_000, y: -20_000))
     window.contentView = host
     host.frame = NSRect(origin: .zero, size: size)
-    // Controls draw their active look only in a window the system counts as shown. This one is
-    // transparent and far off every display.
-    // The test process cannot become the active app, so the application says it is.
+    // Controls draw their active look only in a window the system counts as shown, and the test
+    // process cannot become the active app. So the window is transparent and far off every display,
+    // and the application says it is active.
     if !(NSApp is ActiveApplication) { object_setClass(NSApp, ActiveApplication.self) }
     window.makeKeyAndOrderFront(nil)
     defer { window.close() }
@@ -107,6 +109,17 @@ private func panelCard<Content: View>(@ViewBuilder _ content: () -> Content) -> 
 @MainActor @Test(.enabled(if: ProcessInfo.processInfo.environment["HELMR_SCREENSHOT_DIR"] != nil))
 func rendersTheReadmeScreenshots() async throws {
     let directory = URL(fileURLWithPath: try #require(ProcessInfo.processInfo.environment["HELMR_SCREENSHOT_DIR"]))
+    // Date.formatted reads the process time zone, not the environment's, so the images do not
+    // depend on the machine that renders them.
+    let savedZone = getenv("TZ").map { String(cString: $0) }
+    setenv("TZ", "UTC", 1)
+    tzset()
+    NSTimeZone.resetSystemTimeZone()
+    defer {
+        if let savedZone { setenv("TZ", savedZone, 1) } else { unsetenv("TZ") }
+        tzset()
+        NSTimeZone.resetSystemTimeZone()
+    }
     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
     let now = GalleryData.now
     let format: (Date) -> String = { _ in "14:43" }

@@ -16,18 +16,18 @@ The panel in the menu bar: one answer for all runners, then a row for each.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/panel-dark.png">
-  <img src=".github/images/panel-light.png" alt="The Helmr menu bar panel. It asks "Will my next jobs run?", answers "Yes, on all 3 runners", and lists three runners: widget running a job, gadget idle, and docs-site idle." width="320">
+  <img src=".github/images/panel-light.png" alt="The Helmr menu bar panel. It asks “Will my next jobs run?”, answers “Yes, on all 3 runners”, and lists three runners: widget running a job, gadget idle, and docs-site idle." width="320">
 </picture>
 
 One runner while a job runs, with its recent history and details open, and a runner that needs you, with the button that fixes it.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/runner-running-dark.png">
-  <img src=".github/images/runner-running-light.png" alt="A runner's page while a job runs. It says "Yes, one is running" with links to the job and run on GitHub, then the repository, the runner name, recent jobs and technical details." width="320">
+  <img src=".github/images/runner-running-light.png" alt="A runner's page while a job runs. It says “Yes, one is running” with links to the job and run on GitHub, then the repository, the runner name, recent jobs and technical details." width="320">
 </picture>
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/runner-needs-you-dark.png">
-  <img src=".github/images/runner-needs-you-light.png" alt="A runner's page that needs you. It says "No", explains that GitHub rejected the sign-in, and offers a Sign In to GitHub Again button, with details open below." width="320">
+  <img src=".github/images/runner-needs-you-light.png" alt="A runner's page that needs you. It says “No”, explains that GitHub rejected the sign-in, and offers a Sign In to GitHub Again button, with details open below." width="320">
 </picture>
 
 Setup: choose a repository, then paste one line into your workflow.
