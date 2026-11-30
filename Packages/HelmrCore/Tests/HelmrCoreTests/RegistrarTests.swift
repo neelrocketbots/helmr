@@ -15,8 +15,9 @@ private let config = RunnerConfig(owner: "acme", repo: "widget", runnerName: "Ma
     #expect(call.cwd == "/Users/someone/.helmr/acme-widget")
     #expect(call.arguments == [
         "--unattended", "--url", "https://github.com/acme/widget", "--name", "Mac-widget",
-        "--work", "_work", "--replace", "--labels", "widget,fast",
+        "--work", "_work", "--labels", "widget,fast",
     ])
+    #expect(!call.arguments.contains("--replace")) // never takes over a runner another Mac registered
     #expect(call.environment == ["ACTIONS_RUNNER_INPUT_TOKEN": "REG-TOKEN"])
     #expect(!call.arguments.contains { $0.contains("REG-TOKEN") })
 }

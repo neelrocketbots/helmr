@@ -28,8 +28,10 @@ public struct Registrar: Registering {
         let root = paths.runnerRoot(config)
         var arguments = [
             "--unattended", "--url", config.repoURL.absoluteString, "--name", config.runnerName,
-            "--work", "_work", "--replace",
+            "--work", "_work",
         ]
+        // No --replace: a name GitHub already lists belongs to someone else, perhaps another Mac,
+        // and config.sh must refuse it rather than take it over.
         if !config.labels.isEmpty {
             arguments += ["--labels", config.labels.joined(separator: ",")]
         }
