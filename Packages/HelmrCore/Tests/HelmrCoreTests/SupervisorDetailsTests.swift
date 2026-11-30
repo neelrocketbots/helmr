@@ -113,3 +113,52 @@ private struct DetailsRig {
     let again = await supervisor.tick(forceRemote: true)
     #expect(again.details.repairAttempts == [t0.addingTimeInterval(3660)])
 }
+
+// MARK: - A removed runner needs nothing (fix round 1)
+
+private final class Box<Value>: @unchecked Sendable { var value: Value? }
+
+/// Waits, up to about two seconds, until `condition` holds.
+private func until(_ condition: () async -> Bool) async {
+    for _ in 0..<2000 {
+        if await condition() { return }
+        try? await Task.sleep(for: .milliseconds(1))
+    }
+}
+
+@Test func aRemovedRunnerNoLongerNeedsAttention() async throws {
+    let rig = DetailsRig()
+    let supervisor = rig.supervisor()
+    rig.service.uninstallError = ServiceError.launchctl("Operation not permitted")
+    try? await supervisor.stop()
+    #expect(await supervisor.tick().attention == .cannotStopRunner)
+
+    rig.service.uninstallError = nil
+    _ = try await supervisor.remove(deleteFolder: false)
+    rig.clock.advance(60)
+    let snapshot = await supervisor.tick()
+
+    #expect(snapshot.state == .stopped)
+    #expect(snapshot.attention == nil)
+    #expect(snapshot.details.loaded == false)
+    #expect(snapshot.details.pid == nil)
+}
+
+@Test func aRemoveDuringATickShowsTheAgentUnloaded() async throws {
+    let rig = DetailsRig()
+    rig.github.runnerResult = .success(nil)
+    let supervisor = rig.supervisor()
+    let removal = Box<Task<Bool, any Error>>()
+    rig.registrar.duringConfigure = { [service = rig.service] in
+        removal.value = Task { try await supervisor.remove(deleteFolder: false) }
+        await until { service.calls.contains("uninstall") }
+    }
+
+    let snapshot = await supervisor.tick()
+    _ = try await removal.value?.value
+
+    #expect(snapshot.state == .stopped)
+    #expect(snapshot.attention == nil)
+    #expect(snapshot.details.loaded == false)
+    #expect(snapshot.details.pid == nil)
+}

@@ -179,7 +179,18 @@ public actor Supervisor {
         var snapshot = last ?? Snapshot(state: .connecting, events: [], queuedMatchingJobs: queuedMatching,
                                         checkedAt: now())
         snapshot.events = []
-        if removed { snapshot.state = .stopped }
+        return removed ? Self.asRemoved(snapshot) : snapshot
+    }
+
+    /// A removed runner is stopped with its agent unloaded, and needs nothing from the user.
+    /// GitHub's last answer and the repair attempts are kept as they were.
+    private static func asRemoved(_ snapshot: Snapshot) -> Snapshot {
+        var snapshot = snapshot
+        snapshot.state = .stopped
+        snapshot.attention = nil
+        snapshot.details.pid = nil
+        snapshot.details.lastExitCode = nil
+        snapshot.details.loaded = false
         return snapshot
     }
 
@@ -253,15 +264,15 @@ public actor Supervisor {
             await reloadForRepairedPlist()
         }
 
-        if removed { state = .stopped }
         var kind: AttentionKind?
         if case .needsAttention = state { kind = tickAttention ?? attentionKind ?? .repairFailed }
-        let snapshot = Snapshot(
+        var snapshot = Snapshot(
             state: state, events: events, queuedMatchingJobs: queuedMatching, checkedAt: current,
             attention: kind,
             details: RunnerDetails(pid: lastStatus.pid, lastExitCode: lastStatus.lastExitCode,
                                    loaded: lastStatus.loaded, remote: remote,
                                    remoteCheckedAt: remoteAnsweredAt, repairAttempts: attemptTimes))
+        if removed { snapshot = Self.asRemoved(snapshot) }
         events = []
         last = snapshot
         return snapshot
