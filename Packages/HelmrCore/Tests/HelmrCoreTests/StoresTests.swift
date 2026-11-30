@@ -1,4 +1,5 @@
 import Foundation
+import Security
 import Testing
 @testable import HelmrCore
 
@@ -83,12 +84,24 @@ private let gadget = RunnerConfig(owner: "acme", repo: "gadget", runnerName: "Ma
 /// Writes one throwaway item to the login keychain and deletes it.
 @Test(.enabled(if: ProcessInfo.processInfo.environment["HELMR_KEYCHAIN_TESTS"] == "1"))
 func keychainTokenStore() throws {
-    let store = KeychainTokenStore(service: "app.helmr.token.tests-\(UUID().uuidString)")
+    let service = "app.helmr.token.tests-\(UUID().uuidString)"
+    let store = KeychainTokenStore(service: service)
+    func itemCount() -> Int {
+        let query: [String: Any] = [kSecClass as String: kSecClassGenericPassword,
+                                    kSecAttrService as String: service,
+                                    kSecReturnAttributes as String: true,
+                                    kSecMatchLimit as String: kSecMatchLimitAll]
+        var found: CFTypeRef?
+        guard SecItemCopyMatching(query as CFDictionary, &found) == errSecSuccess else { return 0 }
+        return (found as? [[String: Any]])?.count ?? 0
+    }
     #expect(store.token(account: "github") == nil)
     try store.save("one", account: "github")
     try store.save("two", account: "github") // saving again replaces
     #expect(store.token(account: "github") == "two")
+    #expect(itemCount() == 1) // updated in place, not added again
     try store.delete(account: "github")
     try store.delete(account: "github") // deleting a missing item is not an error
     #expect(store.token(account: "github") == nil)
+    #expect(itemCount() == 0) // nothing left behind
 }

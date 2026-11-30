@@ -37,13 +37,23 @@ public struct KeychainTokenStore: TokenStoring {
         return String(data: data, encoding: .utf8)
     }
 
+    /// Updates the item when there is one and adds it only when there is none, so a failed save
+    /// leaves the old token in place rather than deleting it first.
     public func save(_ token: String, account: String) throws {
-        try delete(account: account)
-        var attributes = query(account)
-        attributes[kSecValueData as String] = Data(token.utf8)
-        attributes[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
-        let status = SecItemAdd(attributes as CFDictionary, nil)
-        guard status == errSecSuccess else { throw KeychainError.status(status) }
+        let data = Data(token.utf8)
+        let updated = SecItemUpdate(query(account) as CFDictionary, [kSecValueData as String: data] as CFDictionary)
+        switch updated {
+        case errSecSuccess:
+            return
+        case errSecItemNotFound:
+            var attributes = query(account)
+            attributes[kSecValueData as String] = data
+            attributes[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+            let status = SecItemAdd(attributes as CFDictionary, nil)
+            guard status == errSecSuccess else { throw KeychainError.status(status) }
+        default:
+            throw KeychainError.status(updated)
+        }
     }
 
     public func delete(account: String) throws {
