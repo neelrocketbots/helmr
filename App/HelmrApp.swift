@@ -31,6 +31,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let accountInfo = AccountInfo()
     private let setupWindow = HostedWindow(title: "Add Runner")
     private let settingsWindow = HostedWindow(title: "Helmr Settings")
+    private let galleryWindow = HostedWindow(title: "Helmr Gallery")
     private var setupModel: SetupModel?
     private var wakeObserver: (any NSObjectProtocol)?
     /// A launch check: build everything, then quit without touching the system.
@@ -38,6 +39,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         build()
+
+        if CommandLine.arguments.contains("--gallery"), !smoke {
+            // Every panel state from fixtures, side by side. Nothing else runs.
+            galleryWindow.show { ScrollView([.horizontal, .vertical]) { GalleryView() } }
+            return
+        }
 
         if smoke {
             // A launch check: no window, no permission prompt, no fleet activity.

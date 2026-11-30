@@ -202,7 +202,8 @@ public struct RunnerPageContent: View {
                     ForEach(DetailRows.rows(for: runner.status, now: now, formatTime: formatTime)) { item in
                         GridRow {
                             Text(item.label).foregroundStyle(.secondary)
-                            Text(item.value).font(.callout.monospaced()).textSelection(.enabled)
+                            Text(item.value).font(.caption.monospaced()).textSelection(.enabled)
+                                .frame(maxWidth: .infinity, alignment: .leading)
                                 .fixedSize(horizontal: false, vertical: true)
                         }
                     }
@@ -218,6 +219,7 @@ public struct RunnerPageContent: View {
                     }
                 }
                 .font(.callout)
+                .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, PanelMetrics.inset)
             }
             Spacer().frame(height: 8)
