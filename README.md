@@ -7,8 +7,7 @@ bar: **will my next job run?**
 Helmr sets up and supervises GitHub's official [actions/runner](https://github.com/actions/runner).
 It does not modify or replace it.
 
-> **Status: in development.** There is no release yet. You can build it from source (below).
-> A signed, notarized download will follow.
+> **Status: the first release is coming.** Until it is out, build Helmr from source (below).
 
 ## Screenshots
 
@@ -87,10 +86,18 @@ Helmr notices each of these and repairs or explains it.
   fine-grained personal access token with these permissions on those repositories:
   Administration (read and write), Actions (read) and Metadata (read).
 
-## Try it
+## Install
 
-Until the first release, build it from source. You need Xcode with Swift 6.2 or later (Xcode 26
-or later) and [XcodeGen](https://github.com/yonaskolb/XcodeGen).
+Download `Helmr-<version>.dmg` from the [Releases page](https://github.com/neelrocketbots/helmr/releases),
+open it and drag Helmr to Applications. Each release is signed with Developer ID and notarized
+by Apple, and lists the files' SHA-256 checksums in `SHA256SUMS`.
+
+The first release is coming; until it is out, build Helmr from source.
+
+### Build from source
+
+You need Xcode with Swift 6.2 or later (Xcode 26 or later) and
+[XcodeGen](https://github.com/yonaskolb/XcodeGen).
 
 ```sh
 brew install xcodegen
@@ -101,6 +108,8 @@ xcodebuild -project Helmr.xcodeproj -scheme Helmr -configuration Debug \
   -derivedDataPath build CODE_SIGN_IDENTITY=- build
 open build/Build/Products/Debug/Helmr.app
 ```
+
+## First run
 
 Helmr opens the setup window on its first launch. Afterwards, use the plus in the menu bar
 panel to add another runner.

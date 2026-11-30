@@ -16,6 +16,8 @@
 #                   Unset, codesign and notarytool search as they normally do. It must also be on
 #                   the user's keychain search list, because xcodebuild -exportArchive looks for
 #                   the identity there.
+#   GITHUB_ACTIONS  "true" in .github/workflows/release.yml, which publishes the files itself;
+#                   the script then ends without printing the publish commands.
 #
 # The keychain must be unlocked, and its key must let codesign use it, before the script runs:
 # otherwise macOS shows a dialog (or notarytool asks for the password on the terminal) and the
@@ -151,8 +153,10 @@ notarize() {
         cat "$LOGS/notary-$label-log.err" >&2
         die "the notary log for submission $id could not be fetched (notarytool's error is above); try: xcrun notarytool log $id --keychain-profile $NOTARY_PROFILE${KEYCHAIN:+ --keychain $KEYCHAIN}"
     fi
-    # The log's "issues" say what to fix; print the whole log if it has none or cannot be read.
-    if issues="$(plutil -extract issues json -r -o - "$log" 2>/dev/null)"; then
+    # The log's "issues" say what to fix; print the whole log if it has none (missing, null or
+    # an empty list) or cannot be read.
+    if issues="$(plutil -extract issues json -r -o - "$log" 2>/dev/null)" &&
+        [[ "$(tr -d '[:space:]' <<<"$issues")" != "[]" ]]; then
         printf 'The notary service reported these issues:\n%s\n' "$issues" >&2
     else
         printf 'The notary log:\n' >&2
@@ -405,6 +409,10 @@ if (( DRY_RUN )); then
     note "Run Scripts/release.sh $VERSION without --dry-run to make the release files."
 else
     step "Ready to publish $APP_NAME $VERSION"
+    if [[ "${GITHUB_ACTIONS:-}" == "true" ]]; then
+        note "The release workflow publishes these files next."
+        exit 0
+    fi
     note "Nothing has been tagged, pushed or published. To publish, run:"
     echo
     echo "    git tag -s v$VERSION $COMMIT -m \"$APP_NAME $VERSION\""

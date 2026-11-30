@@ -42,10 +42,77 @@ anything else stops it and nothing is deleted. Leave the Mac awake and otherwise
 
 Run one test command at a time. Never point a test at a real runner folder.
 
+## Continuous integration
+
+`.github/workflows/ci.yml` runs on every pull request and every push to `main`: the core tests
+(the gated launchd and Keychain tests stay off), the Debug app build signed ad hoc, and the
+`--smoke` launch check. A newer push to the same pull request or branch cancels the run it
+replaces.
+
+Both workflows run on GitHub-hosted `macos-26` runners, never on a self-hosted runner: the
+repository is public, and a pull request from a fork could run any code on one. They select
+Xcode by the path in `XCODE_APP` at the top of each workflow. When the runner image drops that
+version, pick another Xcode 26 from the image's list in
+[actions/runner-images](https://github.com/actions/runner-images/blob/main/images/macos/macos-26-arm64-Readme.md).
+
 ## Making a release
+
+Push a version tag; `.github/workflows/release.yml` does the rest:
+
+    git switch main && git pull
+    git tag -s v0.1.0 -m "Helmr 0.1.0"
+    git push origin v0.1.0
+
+The tagged commit must be on `main` or a `release/*` branch. The workflow first checks that
+every secret below is set, and stops before building anything, naming each one that is missing.
+It then imports the certificate into a keychain that exists only for that job, stores the
+notary profile in it, runs `Scripts/release.sh 0.1.0` with `HELMR_KEYCHAIN` set to it, deletes
+the keychain (also when a step failed), and creates the GitHub release for the tag with
+`Helmr-0.1.0.dmg`, `Helmr-0.1.0.zip` and `SHA256SUMS` attached, its notes listing the commits
+since the previous tag. If a run fails before the release is created, fix the cause and re-run
+the job from the Actions tab; if the fix needs a new commit, delete the tag
+(`git push origin :refs/tags/v0.1.0 && git tag -d v0.1.0`) and tag the new commit.
+
+### Release secrets
+
+Create an environment named `release` (Settings, Environments), and under "Deployment branches
+and tags" allow only the tag pattern `v*.*.*`, so no other workflow run can read its secrets.
+Store these five secrets in it. `gh secret set` reads the value from its standard input, or
+asks for it, so no secret is typed on a command line:
+
+| Secret | What it is |
+|---|---|
+| `HELMR_DEVELOPER_ID_P12` | The Developer ID Application certificate with its private key, as a base64-encoded `.p12` file. |
+| `HELMR_DEVELOPER_ID_PASSWORD` | The password of that `.p12` file. |
+| `HELMR_NOTARY_KEY_P8` | An App Store Connect API key with the Developer role, as a base64-encoded `.p8` file. |
+| `HELMR_NOTARY_KEY_ID` | That key's Key ID. |
+| `HELMR_NOTARY_ISSUER_ID` | The Issuer ID of your App Store Connect team. |
+
+The certificate: on a Mac that has the **Developer ID Application** certificate and its private
+key (see below), open Keychain Access, choose My Certificates, select "Developer ID Application:
+*name* (*team id*)", choose File, Export Items, and save it as a Personal Information Exchange
+(`.p12`) file with a strong password. Then:
+
+    base64 -i DeveloperID.p12 | gh secret set HELMR_DEVELOPER_ID_P12 --env release
+    gh secret set HELMR_DEVELOPER_ID_PASSWORD --env release     # asks for the password
+    rm DeveloperID.p12
+
+The notary key: in App Store Connect, open Users and Access, Integrations, App Store Connect
+API, Team Keys, and generate a key with the **Developer** role (only the Account Holder or an
+Admin can). Download `AuthKey_<key id>.p8`; it can be downloaded only once. The Key ID is in
+the list of keys and the Issuer ID above it. Then:
+
+    base64 -i AuthKey_<key id>.p8 | gh secret set HELMR_NOTARY_KEY_P8 --env release
+    gh secret set HELMR_NOTARY_KEY_ID --env release             # asks for the Key ID
+    gh secret set HELMR_NOTARY_ISSUER_ID --env release          # asks for the Issuer ID
+
+Keep the `.p8` file somewhere safe, or delete it and revoke the key when you replace it.
+
+### On your Mac
 
 `Scripts/release.sh <version>` builds the Release app, signs it with Developer ID (hardened
 runtime, secure timestamp), notarizes and staples it, and packages it. It runs from any folder.
+The release workflow runs the same script; you can also run it yourself.
 
     # a rehearsal: signs ad hoc, skips notarization, needs no certificate or credentials
     Scripts/release.sh 0.1.0 --dry-run
@@ -59,7 +126,8 @@ and the tool logs in `logs/`. The version must look like `1.2.3`; the build numb
 commit count (`git rev-list --count HEAD`), so a shallow clone is refused. The script never
 tags, pushes or publishes; it ends by printing the `git tag`, `git push` and `gh release create`
 commands to run yourself. A dry run writes the same files to `build/release/dry-run/` instead,
-so it never replaces real release files; they are not notarized, so do not publish them.
+so it never replaces real release files; they are not notarized, so do not publish them. A real
+run empties all of `build/release/`, so it also removes `build/release/dry-run/`.
 
 A real run needs, once per Mac:
 
