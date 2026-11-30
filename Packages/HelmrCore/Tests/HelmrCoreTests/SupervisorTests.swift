@@ -250,3 +250,212 @@ private struct Rig {
     #expect(try await offline.supervisor().remove(deleteFolder: false) == false)
     #expect(offline.registrar.clearCalls == 1) // local removal still happens
 }
+
+// MARK: - Paused and removed runners stay inert (fix round 1)
+
+private final class Box<Value>: @unchecked Sendable { var value: Value? }
+
+/// Waits, up to about two seconds, until `condition` holds.
+private func until(_ condition: () -> Bool) async {
+    for _ in 0..<2000 {
+        if condition() { return }
+        try? await Task.sleep(for: .milliseconds(1))
+    }
+}
+
+@Test func aStopDuringReRegistrationLeavesTheRunnerStopped() async {
+    let rig = Rig()
+    rig.github.runnerResult = .success(nil)
+    let supervisor = rig.supervisor()
+    rig.registrar.duringConfigure = { try? await supervisor.stop() }
+
+    let snapshot = await supervisor.tick()
+    #expect(rig.service.calls == ["unload", "unload"]) // the repair's unload, then Stop's
+    #expect(rig.service.current == .notLoaded)
+    #expect(snapshot.state == .stopped)
+    #expect(snapshot.events.isEmpty)
+
+    rig.clock.advance(3600)
+    _ = await supervisor.tick(forceRemote: true)
+    #expect(rig.registrar.configureCalls == 1)
+    #expect(!rig.service.calls.contains("load"))
+}
+
+@Test func aRemoveDuringReRegistrationLeavesNothingBehind() async throws {
+    let rig = Rig()
+    rig.github.runnerResult = .success(nil)
+    let supervisor = rig.supervisor()
+    let removal = Box<Task<Bool, any Error>>()
+    rig.registrar.duringConfigure = { [github = rig.github, service = rig.service] in
+        removal.value = Task { try await supervisor.remove(deleteFolder: false) }
+        await until { service.calls.contains("uninstall") }
+        // config.sh finishes: GitHub now lists a fresh registration.
+        github.runnerResult = .success(RemoteRunner(id: 12, name: "Mac-widget", isOnline: false, busy: false))
+    }
+
+    _ = await supervisor.tick()
+    #expect(try await removal.value?.value == true)
+    #expect(rig.service.calls == ["unload", "uninstall"]) // no install, no load after Remove
+    #expect(rig.github.deleted == [12]) // the registration config.sh just made is deleted too
+    #expect(rig.registrar.clearCalls == 2)
+}
+
+@Test func aRemovedRunnerStaysRemoved() async throws {
+    let rig = Rig()
+    let supervisor = rig.supervisor()
+    _ = try await supervisor.remove(deleteFolder: false)
+    rig.github.runnerResult = .success(nil)
+
+    rig.clock.advance(3600)
+    let snapshot = await supervisor.tick(forceRemote: true)
+    _ = await supervisor.reRegisterNow()
+    try await supervisor.start()
+    _ = await supervisor.tick(forceRemote: true)
+
+    #expect(snapshot.state == .stopped)
+    #expect(rig.registrar.configureCalls == 0)
+    #expect(rig.service.calls == ["uninstall"])
+}
+
+// MARK: - Events are delivered once (fix round 1)
+
+@Test func anOverlappingTickGetsNoEventsTwice() async {
+    let rig = Rig()
+    rig.service.sessionCreatePresent = true
+    let supervisor = rig.supervisor()
+    #expect(await supervisor.tick().events == [.sessionCreateRemoved])
+
+    rig.github.runnerResult = .success(nil)
+    let overlapping = Box<Snapshot>()
+    rig.registrar.duringConfigure = { overlapping.value = await supervisor.tick() }
+    let repairing = await supervisor.tick(forceRemote: true)
+
+    #expect(overlapping.value?.events == [])
+    #expect(repairing.events.count == 1)
+    #expect(repairing.events.first.map { if case .reRegistered = $0 { true } else { false } } == true)
+}
+
+// MARK: - Re-register Now asks GitHub first (fix round 1)
+
+@Test func reRegisterNowIsRefusedWhenGitHubCannotBeReached() async {
+    let rig = Rig()
+    let supervisor = rig.supervisor()
+    _ = await supervisor.tick()
+    rig.github.runnerResult = .failure(.transport("offline"))
+
+    let snapshot = await supervisor.reRegisterNow()
+    #expect(snapshot.state == .unknown(GitHubError.transport("offline").explanation))
+    #expect(rig.service.calls.isEmpty)
+    #expect(rig.registrar.clearCalls == 0)
+    #expect(rig.github.tokenCalls == 0)
+
+    rig.github.runnerResult = .success(RemoteRunner(id: 9, name: "Mac-widget", isOnline: true, busy: false))
+    rig.clock.advance(60)
+    _ = await supervisor.tick() // the refused request does not fire later
+    #expect(rig.registrar.configureCalls == 0)
+}
+
+@Test func reRegisterNowIsRefusedForAPublicRepository() async {
+    let rig = Rig()
+    rig.github.repo = .success(RepoInfo(isPrivate: false))
+    let supervisor = rig.supervisor()
+    #expect(await supervisor.reRegisterNow().state == .blockedPublicRepo)
+
+    rig.github.repo = .success(RepoInfo(isPrivate: true))
+    rig.clock.advance(300)
+    _ = await supervisor.tick() // nor once the repository is private again
+    #expect(rig.registrar.configureCalls == 0)
+    #expect(rig.github.tokenCalls == 0)
+}
+
+@Test func reRegisterNowIsRefusedWhileAJobRuns() async {
+    let rig = Rig()
+    rig.github.runnerResult = .success(RemoteRunner(id: 9, name: "Mac-widget", isOnline: true, busy: true))
+    rig.log.snapshot = LogSnapshot(currentJob: "build")
+    let supervisor = rig.supervisor()
+
+    #expect(await supervisor.reRegisterNow().state == .busy(job: "build"))
+    #expect(rig.service.calls.isEmpty)
+    #expect(rig.registrar.configureCalls == 0)
+}
+
+@Test func reRegisterNowReRegistersAnIdleRunner() async {
+    let rig = Rig()
+    let snapshot = await rig.supervisor().reRegisterNow()
+    #expect(rig.registrar.configureCalls == 1)
+    #expect(snapshot.state == .connecting)
+}
+
+// MARK: - Failures in the safety and repair paths are not swallowed (fix round 1)
+
+@Test func aFailedReloadAfterRemovingSessionCreateStaysOwed() async {
+    let rig = Rig()
+    rig.service.sessionCreatePresent = true
+    rig.service.loadError = ServiceError.launchctl("Bootstrap failed: 5: Input/output error")
+    let supervisor = rig.supervisor()
+
+    _ = await supervisor.tick()
+    #expect(rig.service.calls == ["unload", "load"])
+    #expect(rig.service.current == .notLoaded)
+
+    rig.service.loadError = nil
+    rig.clock.advance(1)
+    _ = await supervisor.tick()
+    #expect(rig.service.calls == ["unload", "load", "load"])
+    #expect(rig.service.current == ServiceStatus(loaded: true, pid: 100))
+
+    rig.clock.advance(1)
+    _ = await supervisor.tick()
+    #expect(rig.service.calls == ["unload", "load", "load"]) // repaired; nothing more is owed
+}
+
+@Test func aFailedStopOfAPublicRepositorysRunnerIsRetriedEveryTick() async {
+    let rig = Rig()
+    rig.github.repo = .success(RepoInfo(isPrivate: false))
+    rig.service.unloadError = ServiceError.launchctl("Operation not permitted")
+    let supervisor = rig.supervisor()
+
+    let first = await supervisor.tick()
+    #expect(rig.service.calls == ["unload"])
+    #expect(first.events == [.repositoryBecamePublic])
+    // Still running, so the menu must not claim it was stopped for safety.
+    guard case .needsAttention(let reason) = first.state else {
+        Issue.record("expected needsAttention, got \(first.state)")
+        return
+    }
+    #expect(reason.contains("public"))
+
+    rig.clock.advance(1)
+    _ = await supervisor.tick()
+    #expect(rig.service.calls == ["unload", "unload"])
+
+    rig.service.unloadError = nil
+    rig.clock.advance(1)
+    #expect(await supervisor.tick().state == .blockedPublicRepo)
+    #expect(rig.service.current == .notLoaded)
+
+    rig.clock.advance(1)
+    _ = await supervisor.tick()
+    #expect(rig.service.calls == ["unload", "unload", "unload"]) // stopped; no more attempts
+}
+
+// MARK: - Needs attention clears itself (fix round 1)
+
+@Test func needsAttentionClearsWhenGitHubListsTheRunnerAgain() async {
+    let rig = Rig()
+    rig.github.runnerResult = .success(nil)
+    rig.github.tokenResult = .failure(.unauthorized)
+    let supervisor = rig.supervisor()
+    var snapshot = await supervisor.tick()
+    for delay in [60.0, 300] {
+        rig.clock.advance(delay)
+        snapshot = await supervisor.tick()
+    }
+    #expect(snapshot.state == .needsAttention(GitHubError.unauthorized.explanation))
+
+    // Someone re-registered the runner by hand.
+    rig.github.runnerResult = .success(RemoteRunner(id: 9, name: "Mac-widget", isOnline: true, busy: false))
+    rig.clock.advance(60)
+    #expect(await supervisor.tick().state == .online)
+    #expect(rig.github.tokenCalls == 3)
+}

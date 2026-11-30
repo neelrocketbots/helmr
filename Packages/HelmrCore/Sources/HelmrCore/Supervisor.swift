@@ -16,6 +16,10 @@ public struct Snapshot: Equatable, Sendable {
 }
 
 /// Watches one runner and repairs it. All decisions live here; the app only shows them.
+///
+/// An actor lets other calls in at every `await`, so the user's intent (`userStopped`, `removed`)
+/// can change in the middle of a tick. Every step that would start the runner checks it again
+/// after each `await`, and the user's Stop or Remove wins.
 public actor Supervisor {
     /// How often GitHub is asked while something is wrong or still settling.
     public static let activeInterval: TimeInterval = 60
@@ -33,6 +37,8 @@ public actor Supervisor {
     private let now: @Sendable () -> Date
 
     private var userStopped: Bool
+    /// Set by `remove()` and never cleared: a removed runner is never touched again.
+    private var removed = false
     private var watchQueue: Bool
     private var remote: RemoteResult = .notAsked
     private var lastRemoteCheck: Date?
@@ -42,11 +48,15 @@ public actor Supervisor {
     private var nextAttemptAt: Date?
     private var attention: String?
     private var blockedPublic = false
+    /// `SessionCreate` was removed from the plist; the agent must be reloaded to drop it.
     private var reloadOwed = false
-    private var forceReRegistration = false
+    /// The owed reload has unloaded the agent and still has to load it.
+    private var unloadedForReload = false
     private var queuedMatching = 0
     private var events: [SupervisorEvent] = []
+    /// A tick, `start()` or `remove()` is running. Only one of them runs at a time.
     private var working = false
+    private var idleWaiters: [CheckedContinuation<Void, Never>] = []
     private var last: Snapshot?
     private var lastJob: String?
 
@@ -79,13 +89,54 @@ public actor Supervisor {
         if !value { queuedMatching = 0 }
     }
 
-    public func tick(forceRemote: Bool = false) async -> Snapshot {
-        // An actor lets a second call in at every `await`. One tick at a time.
-        if working {
-            return last ?? Snapshot(state: .connecting, events: [], queuedMatchingJobs: 0, checkedAt: now())
+    /// The user paused or removed the runner: nothing may start it.
+    private var abandoned: Bool { userStopped || removed }
+
+    // MARK: One operation at a time
+
+    /// Waits until no tick, start or removal is running, then claims the turn.
+    private func acquire() async {
+        while working {
+            await withCheckedContinuation { idleWaiters.append($0) }
         }
         working = true
-        defer { working = false }
+    }
+
+    private func release() {
+        working = false
+        let waiters = idleWaiters
+        idleWaiters = []
+        for waiter in waiters { waiter.resume() }
+    }
+
+    /// The last snapshot without its events, which were delivered with it already.
+    private func currentSnapshot() -> Snapshot {
+        var snapshot = last ?? Snapshot(state: .connecting, events: [], queuedMatchingJobs: queuedMatching,
+                                        checkedAt: now())
+        snapshot.events = []
+        if removed { snapshot.state = .stopped }
+        return snapshot
+    }
+
+    // MARK: Tick
+
+    public func tick(forceRemote: Bool = false) async -> Snapshot {
+        await run(forceRemote: forceRemote, reRegisterRequested: false)
+    }
+
+    /// The menu's "Re-register Now": asks GitHub, then forgets earlier failures and registers
+    /// again. Refused, returning the current snapshot, when GitHub cannot be reached, the
+    /// repository is public, a job is running, the runner is paused or removed, or another
+    /// operation is running. A refused request is not remembered.
+    public func reRegisterNow() async -> Snapshot {
+        await run(forceRemote: true, reRegisterRequested: true)
+    }
+
+    private func run(forceRemote: Bool, reRegisterRequested: Bool) async -> Snapshot {
+        // A second call arriving at an `await` of a running tick returns at once.
+        if working || removed { return currentSnapshot() }
+        working = true
+        defer { release() }
 
         if (try? service.repairSessionCreate(config)) == true {
             events.append(.sessionCreateRemoved)
@@ -112,35 +163,49 @@ public actor Supervisor {
 
         var state: RunnerState
         if blockedPublic {
-            state = .blockedPublicRepo
-        } else if forceReRegistration {
-            forceReRegistration = false
-            state = await reRegister(at: current)
+            state = await keepPublicRunnerStopped()
+        } else if reRegisterRequested, mayReRegisterOnRequest(log: log) {
+            resetRetries()
+            state = await reRegister(at: current, log: log)
         } else if let attention {
             state = .needsAttention(attention)
         } else {
-            state = StatusResolver.resolve(
-                service: await service.status(config), log: log, remote: remote,
-                userStopped: userStopped, offlineFor: offlineSince.map { current.timeIntervalSince($0) })
-            if state == .registrationLost, !userStopped {
+            state = await resolvedState(log: log, at: current)
+            if state == .registrationLost, !abandoned {
                 if remote == .missing {
-                    state = await reRegister(at: current)
+                    state = await reRegister(at: current, log: log)
                 } else {
                     lastRemoteCheck = nil // only the log says so: ask GitHub before touching anything
                 }
             }
         }
 
-        if reloadOwed, !state.isBusy, state != .blockedPublicRepo, await service.status(config).loaded {
-            try? await service.unload(config)
-            try? await service.load(config)
-            reloadOwed = false
+        if reloadOwed, !abandoned, !state.isBusy, !blockedPublic {
+            await reloadForRepairedPlist()
         }
 
+        if removed { state = .stopped }
         let snapshot = Snapshot(state: state, events: events, queuedMatchingJobs: queuedMatching, checkedAt: current)
         events = []
         last = snapshot
         return snapshot
+    }
+
+    private func resolvedState(log: LogSnapshot, at current: Date) async -> RunnerState {
+        if removed { return .stopped }
+        return StatusResolver.resolve(
+            service: await service.status(config), log: log, remote: remote,
+            userStopped: userStopped, offlineFor: offlineSince.map { current.timeIntervalSince($0) })
+    }
+
+    /// Re-register Now acts only on a fresh answer from GitHub, and never during a job.
+    private func mayReRegisterOnRequest(log: LogSnapshot) -> Bool {
+        guard !abandoned, log.currentJob == nil else { return false }
+        switch remote {
+        case .missing: return true
+        case .runner(let runner): return !runner.busy
+        case .failed, .notAsked: return false
+        }
     }
 
     private func refreshRemote() async {
@@ -150,12 +215,14 @@ public actor Supervisor {
                     blockedPublic = true
                     events.append(.repositoryBecamePublic)
                 }
-                try? await service.unload(config)
                 return
             }
             blockedPublic = false
             if let runner = try await github.runner(named: config.runnerName) {
                 remote = .runner(runner)
+                // GitHub lists the runner again, so any repair in progress or given up is moot.
+                lostAt = nil
+                resetRetries()
             } else {
                 remote = .missing
             }
@@ -173,25 +240,70 @@ public actor Supervisor {
         }
     }
 
-    private func reRegister(at current: Date) async -> RunnerState {
+    /// Unloads the agent of a public repository on every tick while it is still loaded.
+    private func keepPublicRunnerStopped() async -> RunnerState {
+        guard await service.status(config).loaded else { return .blockedPublicRepo }
+        do {
+            try await service.unload(config)
+            return .blockedPublicRepo
+        } catch {
+            return .needsAttention("Helmr could not stop the runner of this public repository: "
+                + Self.describe(error))
+        }
+    }
+
+    /// Loads the agent unless the user paused or removed the runner, and unloads it again if
+    /// they did so while the load was under way.
+    private func loadHonoringIntent() async throws {
+        guard !abandoned else { return }
+        try await service.load(config)
+        if abandoned { try await service.unload(config) }
+    }
+
+    /// Finishes the reload owed after removing `SessionCreate`. It stays owed until it succeeds.
+    private func reloadForRepairedPlist() async {
+        do {
+            if !unloadedForReload {
+                guard await service.status(config).loaded else {
+                    reloadOwed = false // not running: the next load reads the repaired plist
+                    return
+                }
+                try await service.unload(config)
+                unloadedForReload = true
+            }
+            try await loadHonoringIntent()
+            guard !abandoned else { return }
+            unloadedForReload = false
+            reloadOwed = false
+        } catch {
+            // Still owed: the next tick tries again.
+        }
+    }
+
+    private func reRegister(at current: Date, log: LogSnapshot) async -> RunnerState {
         if lostAt == nil { lostAt = current }
         if let nextAttemptAt, current < nextAttemptAt { return .registrationLost }
         attempts += 1
         do {
             try await service.unload(config)
+            guard !abandoned else { return await resolvedState(log: log, at: current) }
             // The server record is gone, so `config.sh remove` has nothing to remove.
             try registrar.clearLocalRegistration(config)
             let token = try await github.registrationToken()
+            guard !abandoned else { return await resolvedState(log: log, at: current) }
             try await registrar.configure(config, registrationToken: token)
+            guard !abandoned else { return await resolvedState(log: log, at: current) }
             try service.install(config)
-            try await service.load(config)
+            try await loadHonoringIntent()
+            guard !abandoned else { return await resolvedState(log: log, at: current) }
             events.append(.reRegistered(lostAt: lostAt ?? current, at: now()))
             lostAt = nil
-            attempts = 0
-            nextAttemptAt = nil
-            attention = nil
+            resetRetries()
             remote = .notAsked
             lastRemoteCheck = nil
+            // The fresh plist was just loaded, so no reload is owed any more.
+            reloadOwed = false
+            unloadedForReload = false
             return .connecting
         } catch {
             let message = Self.describe(error)
@@ -220,33 +332,46 @@ public actor Supervisor {
         attention = nil
     }
 
+    // MARK: User actions
+
+    /// Waits for a running tick to finish, then installs and loads the agent.
+    /// Does nothing while the repository is public or after `remove()`.
     public func start() async throws {
+        guard !removed else { return }
+        await acquire()
+        defer { release() }
+        guard !removed else { return }
         userStopped = false
         resetRetries()
         lastRemoteCheck = nil
         guard !blockedPublic else { return }
         try service.install(config)
-        try await service.load(config)
+        try await loadHonoringIntent()
+        guard !abandoned else { return }
+        reloadOwed = false
+        unloadedForReload = false
     }
 
+    /// Takes effect at once, even during a tick: that tick sees `userStopped` after its next
+    /// `await` and loads nothing.
     public func stop() async throws {
         userStopped = true
         try await service.unload(config)
-    }
-
-    /// The menu's "Re-register Now": forgets earlier failures and registers again.
-    public func reRegisterNow() async -> Snapshot {
-        if !working {
-            resetRetries()
-            forceReRegistration = true
-        }
-        return await tick(forceRemote: true)
+        reloadOwed = false
+        unloadedForReload = false
     }
 
     /// Unloads the agent, deregisters on GitHub when it can, and clears the local registration.
     /// Returns false when GitHub could not be told; the runner then stays listed there as offline.
+    /// After this the supervisor never touches the runner again.
     public func remove(deleteFolder: Bool) async throws -> Bool {
+        removed = true
         try await service.uninstall(config)
+        // A tick in the middle of config.sh may have registered the runner again; let it end
+        // (it loads nothing now) so the registration it made is deregistered below.
+        await acquire()
+        defer { release() }
+        if await service.status(config).loaded { try await service.uninstall(config) }
         var deregistered = false
         do {
             if let runner = try await github.runner(named: config.runnerName) {

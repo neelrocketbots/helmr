@@ -50,14 +50,20 @@ final class FakeService: ServiceControlling, @unchecked Sendable {
     var current = ServiceStatus(loaded: true, pid: 100)
     var sessionCreatePresent = false
     var calls: [String] = []
+    /// When set, `load` records the call and throws this, leaving the agent as it was.
+    var loadError: (any Error)?
+    /// When set, `unload` records the call and throws this, leaving the agent loaded.
+    var unloadError: (any Error)?
 
     func install(_ config: RunnerConfig) throws { calls.append("install") }
     func load(_ config: RunnerConfig) async throws {
         calls.append("load")
+        if let loadError { throw loadError }
         current = ServiceStatus(loaded: true, pid: 100)
     }
     func unload(_ config: RunnerConfig) async throws {
         calls.append("unload")
+        if let unloadError { throw unloadError }
         current = .notLoaded
     }
     func status(_ config: RunnerConfig) async -> ServiceStatus { current }
@@ -76,9 +82,12 @@ final class FakeRegistrar: Registering, @unchecked Sendable {
     var clearCalls = 0
     var configureError: (any Error)?
     var configureDelay: Duration = .zero
+    /// Runs inside `configure`, while config.sh would be working. Lets a test interleave a call.
+    var duringConfigure: (@Sendable () async -> Void)?
 
     func configure(_ config: RunnerConfig, registrationToken: String) async throws {
         configureCalls += 1
+        await duringConfigure?()
         if configureDelay > .zero { try await Task.sleep(for: configureDelay) }
         if let configureError { throw configureError }
     }
