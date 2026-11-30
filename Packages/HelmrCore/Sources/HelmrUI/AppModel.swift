@@ -154,10 +154,12 @@ public final class AppModel {
 
     /// Supervision resumes after a restart only if Helmr opens at login. It is turned on once,
     /// after the first runner; the Settings switch turns it off for good.
+    /// Counts as done only once the login item is on: one that macOS refused is tried again
+    /// after the next runner.
     private func openAtLoginOnce() {
         guard !services.settings.loginItemRegistered else { return }
+        if !services.loginItem.isEnabled, !setOpenAtLogin(true) { return }
         services.settings.loginItemRegistered = true
-        if !services.loginItem.isEnabled { setOpenAtLogin(true) }
     }
 
     /// The user signed in again: a repair given up on a rejected credential tries again, and
@@ -327,13 +329,17 @@ public final class AppModel {
         }
     }
 
-    public func setOpenAtLogin(_ enabled: Bool) {
+    /// Returns false when macOS refused the change.
+    @discardableResult
+    public func setOpenAtLogin(_ enabled: Bool) -> Bool {
+        defer { openAtLogin = services.loginItem.isEnabled }
         do {
             try services.loginItem.setEnabled(enabled)
+            return true
         } catch {
             actionError = "macOS did not change the login item: \(error.localizedDescription)"
+            return false
         }
-        openAtLogin = services.loginItem.isEnabled
     }
 
     // MARK: Links

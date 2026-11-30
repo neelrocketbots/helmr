@@ -483,3 +483,19 @@ import HelmrCore
     await settle()
     #expect(rig.notifier.posts.map(\.title) == ["widget will not run jobs"])
 }
+
+@MainActor @Test func openAtLoginCountsAsOfferedOnlyOnceItIsOn() async {
+    let rig = ModelRig()
+    let model = rig.model()
+    rig.loginItem.error = ServiceError.launchctl("not allowed")
+    await model.added(rig.widget)
+    #expect(rig.loginItem.changes == [true])
+    #expect(!rig.settings.loginItemRegistered) // it did not work, so it is offered again
+    #expect(!model.openAtLogin)
+
+    rig.loginItem.error = nil
+    await model.added(rig.gadget)
+    #expect(rig.loginItem.changes == [true, true])
+    #expect(rig.settings.loginItemRegistered)
+    #expect(model.openAtLogin)
+}
