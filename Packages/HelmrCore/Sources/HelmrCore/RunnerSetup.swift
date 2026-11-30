@@ -30,6 +30,11 @@ public struct RunnerSetup: Sendable {
         /// Setup failed, or was cancelled, after it registered, and could not undo all of it.
         /// Holds the original reason's explanation and what was left behind.
         case incompleteCleanup(original: String, leftover: String)
+        /// Setup failed, or was cancelled, before this folder recorded a registration, yet GitHub
+        /// now lists a runner with the name, which was free when setup began. Helmr cannot prove
+        /// that runner is this Mac's, so it is left alone. Holds the original reason's
+        /// explanation and the runner name.
+        case nameNowListed(original: String, runnerName: String)
 
         /// One or two plain sentences for the setup window.
         public var explanation: String {
@@ -58,6 +63,8 @@ public struct RunnerSetup: Sendable {
                 "The runner started, but GitHub did not report it online within a minute. The last error while waiting: \(RunnerSetup.clause(error.explanation)). Check the network, then try again."
             case .incompleteCleanup(let original, let leftover):
                 "\(RunnerSetup.sentence(original)) Helmr could not undo everything: \(leftover)."
+            case .nameNowListed(let original, let name):
+                "\(RunnerSetup.sentence(original)) GitHub now lists a runner named \(name). If it is this Mac’s, remove it in the repository’s runner settings."
             }
         }
     }
@@ -157,30 +164,41 @@ public struct RunnerSetup: Sendable {
     }
 
     /// Undoes the setup, then gives the error to throw: the original one when everything was
-    /// undone, otherwise `incompleteCleanup` naming what is left.
+    /// undone, `nameNowListed` when GitHub lists a runner with the name that Helmr cannot prove is
+    /// its own, and `incompleteCleanup` naming anything else that is left.
     private func undone(_ error: any Error, _ config: RunnerConfig, agentInstalled: Bool) async -> any Error {
-        let leftover = await undoRegistration(config, agentInstalled: agentInstalled)
-        guard !leftover.isEmpty else { return error }
-        let original = switch error {
+        let undo = await undoRegistration(config, agentInstalled: agentInstalled)
+        guard !undo.leftover.isEmpty || undo.nameListed else { return error }
+        var original = switch error {
         case let failure as Failure: failure.explanation
         case is CancellationError: Self.cancelledExplanation
         default: error.localizedDescription
         }
-        return Failure.incompleteCleanup(original: original, leftover: leftover.joined(separator: "; "))
+        if undo.nameListed {
+            let listed = Failure.nameNowListed(original: original, runnerName: config.runnerName)
+            guard !undo.leftover.isEmpty else { return listed }
+            original = listed.explanation
+        }
+        return Failure.incompleteCleanup(original: original, leftover: undo.leftover.joined(separator: "; "))
     }
 
     /// Undoes a setup that failed or was cancelled after it registered: unloads the agent and
     /// deletes its plist (launchd would load it at the next login), deletes the runner on GitHub
     /// and the local registration. Runs in its own task, so a cancelled setup still cleans up.
-    /// Returns what it could not undo, one phrase each.
+    /// Returns what it could not undo, one phrase each, and whether GitHub lists a runner with
+    /// the name that this folder has no record of registering.
     ///
     /// On GitHub it deletes only the runner this folder registered: the one GitHub lists under
     /// the name whose id is the `agentId` in `.runner`. Another Mac may have taken the name since
-    /// setup checked it, and that runner is not Helmr's to delete.
-    private func undoRegistration(_ config: RunnerConfig, agentInstalled: Bool) async -> [String] {
+    /// setup checked it, and that runner is not Helmr's to delete. With no `agentId` (config.sh
+    /// may register on GitHub and then fail before it writes `.runner`), nothing is deleted, but
+    /// a runner GitHub now lists under the name, which was free when setup began, is reported.
+    private func undoRegistration(_ config: RunnerConfig, agentInstalled: Bool) async
+        -> (leftover: [String], nameListed: Bool) {
         let folder = paths.runnerRoot(config).path
         return await Task { [service, github, registrar] in
             var leftover: [String] = []
+            var nameListed = false
             if agentInstalled {
                 do {
                     try await service.uninstall(config)
@@ -200,13 +218,17 @@ public struct RunnerSetup: Sendable {
                 } catch {
                     leftover.append("GitHub may still list the runner \(config.runnerName) (\(Self.clause(error)))")
                 }
+            } else {
+                // If GitHub cannot be asked, nothing is known to be left: config.sh most likely
+                // failed for the same reason before it registered.
+                nameListed = (try? await github.runner(named: config.runnerName)) != nil
             }
             do {
                 try registrar.clearLocalRegistration(config)
             } catch {
                 leftover.append("the registration in \(folder) could not be deleted (\(Self.clause(error)))")
             }
-            return leftover
+            return (leftover, nameListed)
         }.value
     }
 

@@ -215,7 +215,7 @@ private struct SetupRig {
         .register("x"), .start("x"), .notSeenByGitHub(nil), .notSeenByGitHub(.transport("offline")),
         .incompleteCleanup(original: "x", leftover: "y"),
         .launchAgentExists("actions.runner.acme-widget.Mac-widget"), .folderInUse("/h/.helmr/acme-widget"),
-        .runnerNameTaken("Mac-widget"),
+        .runnerNameTaken("Mac-widget"), .nameNowListed(original: "x", runnerName: "Mac-widget"),
     ]
     for failure in failures { #expect(failure.explanation.count > 20, "\(failure)") }
     #expect(RunnerSetup.Failure.publicRepository.explanation.contains("public"))
@@ -313,9 +313,52 @@ private struct SetupRig {
         github.runnerResult = .success(RemoteRunner(id: 31, name: "Mac-widget", isOnline: true, busy: false))
     }
     rig.registrar.configureError = RegistrarError.configFailed("Http response code: NotFound")
-    await #expect(throws: RunnerSetup.Failure.register("Http response code: NotFound")) { try await rig.run() }
+    // GitHub lists the name now, so the failure says so, without deleting it.
+    await #expect(throws: RunnerSetup.Failure.nameNowListed(
+        original: RunnerSetup.Failure.register("Http response code: NotFound").explanation,
+        runnerName: "Mac-widget")) { try await rig.run() }
     #expect(rig.github.deleted.isEmpty)
     #expect(rig.github.runnerResult == .success(RemoteRunner(id: 31, name: "Mac-widget", isOnline: true, busy: false)))
+}
+
+/// config.sh registered on GitHub, then failed before it wrote `.runner`. Helmr cannot prove the
+/// runner is its own, so it leaves it, but it does not claim that nothing was left.
+@Test func aNameGitHubNowListsWithoutAnAgentIDIsReportedNotDeleted() async {
+    let rig = SetupRig()
+    rig.registrar.duringConfigure = { [github = rig.github] in
+        github.runnerResult = .success(RemoteRunner(id: 9, name: "Mac-widget", isOnline: false, busy: false))
+    }
+    rig.registrar.configureError = RegistrarError.configFailed("Failed to test the connection")
+    await #expect(throws: RunnerSetup.Failure.nameNowListed(
+        original: RunnerSetup.Failure.register("Failed to test the connection").explanation,
+        runnerName: "Mac-widget")) { try await rig.run() }
+    #expect(rig.github.deleted.isEmpty)
+    #expect(rig.registrar.clearCalls == 1) // the local registration is still cleared
+    #expect(rig.service.calls.isEmpty)
+}
+
+@Test func aNameGitHubNowListsIsReportedWithWhatElseWasLeft() async {
+    let rig = SetupRig()
+    rig.registrar.duringConfigure = { [github = rig.github] in
+        github.runnerResult = .success(RemoteRunner(id: 9, name: "Mac-widget", isOnline: false, busy: false))
+    }
+    rig.registrar.configureError = RegistrarError.configFailed("Failed to test the connection")
+    rig.registrar.clearError = DiskError()
+    let folder = HelmrPaths(home: URL(fileURLWithPath: "/h")).runnerRoot(rig.config).path
+    let listed = RunnerSetup.Failure.nameNowListed(
+        original: RunnerSetup.Failure.register("Failed to test the connection").explanation, runnerName: "Mac-widget")
+    await #expect(throws: RunnerSetup.Failure.incompleteCleanup(
+        original: listed.explanation,
+        leftover: "the registration in \(folder) could not be deleted (You don’t have permission)")) {
+        try await rig.run()
+    }
+    #expect(rig.github.deleted.isEmpty)
+}
+
+@Test func aNameNowListedSaysWhatToDo() {
+    let failure = RunnerSetup.Failure.nameNowListed(original: "GitHub did not accept the registration: x",
+                                                    runnerName: "Mac-widget")
+    #expect(failure.explanation == "GitHub did not accept the registration: x. GitHub now lists a runner named Mac-widget. If it is this Mac’s, remove it in the repository’s runner settings.")
 }
 
 /// GitHub lists the name under another runner than the one this folder registered: not Helmr's.

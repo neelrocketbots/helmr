@@ -78,7 +78,8 @@ public final class SetupModel {
     public private(set) var added: RunnerConfig?
     /// The runner the current or last setup tried to create. Try Again uses it unchanged.
     public private(set) var attempted: RunnerConfig?
-    /// The failed setup could not undo everything it did, and its message says what is left.
+    /// The failed setup could not undo everything it did, or GitHub now lists a runner with the
+    /// name that Helmr left alone, and its message says what is left.
     public private(set) var cleanupIncomplete = false
     /// The account the GitHub CLI is signed in to, looked up when the window opens. Shown on
     /// the Connect step; nothing uses it until Continue.
@@ -285,7 +286,10 @@ public final class SetupModel {
         } catch is CancellationError {
             stage = .choose
         } catch let failure as RunnerSetup.Failure {
-            if case .incompleteCleanup = failure { cleanupIncomplete = true }
+            switch failure {
+            case .incompleteCleanup, .nameNowListed: cleanupIncomplete = true
+            default: break
+            }
             stage = .failed(failure.explanation)
         } catch {
             stage = .failed(error.localizedDescription)

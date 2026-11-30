@@ -383,6 +383,19 @@ private struct CandidateAccount: GitHubAccountAPI {
     #expect(!model.cleanupIncomplete)
 }
 
+/// A name GitHub now lists after a failed setup is something left, so the window does not say
+/// that nothing was.
+@MainActor @Test func aNameGitHubNowListsCountsAsLeftBehind() async {
+    let rig = SetupRig()
+    let failure = RunnerSetup.Failure.nameNowListed(original: "a", runnerName: "Mac-widget")
+    rig.setupError = failure
+    let model = rig.model()
+    await model.connect()
+    await model.addRunner()
+    #expect(model.stage == .failed(failure.explanation))
+    #expect(model.cleanupIncomplete)
+}
+
 @MainActor @Test func theCLIAccountIsShownBeforeContinueAndChangesNothing() async throws {
     let rig = SetupRig()
     // A working pasted token is in use.
