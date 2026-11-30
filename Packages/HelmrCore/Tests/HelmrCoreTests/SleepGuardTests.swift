@@ -46,6 +46,20 @@ private let t0 = Date(timeIntervalSince1970: 1_800_000_000)
     #expect(!asserter.isHeld)
 }
 
+@Test func theGuardSaysWhenTheLingerEnds() {
+    let sleepGuard = SleepGuard(asserter: FakeAsserter(), isOnACPower: { true })
+    sleepGuard.update(enabled: true, allowOnBattery: false, busy: true, queuedMatchingJobs: 0, now: t0)
+    #expect(sleepGuard.releaseAt == nil) // busy: no end yet
+    sleepGuard.update(enabled: true, allowOnBattery: false, busy: false, queuedMatchingJobs: 0,
+                      now: t0.addingTimeInterval(30))
+    #expect(sleepGuard.releaseAt == t0.addingTimeInterval(SleepPolicy.linger))
+    sleepGuard.update(enabled: true, allowOnBattery: false, busy: false, queuedMatchingJobs: 0,
+                      now: t0.addingTimeInterval(SleepPolicy.linger))
+    #expect(sleepGuard.releaseAt == nil) // released
+    sleepGuard.update(enabled: true, allowOnBattery: false, busy: false, queuedMatchingJobs: 2, now: t0)
+    #expect(sleepGuard.releaseAt == nil) // queued jobs hold it until an update says otherwise
+}
+
 @Test func turningTheSettingOffReleasesAtOnce() {
     let asserter = FakeAsserter()
     let sleepGuard = SleepGuard(asserter: asserter, isOnACPower: { true })

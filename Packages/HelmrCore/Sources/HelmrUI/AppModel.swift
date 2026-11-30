@@ -63,9 +63,13 @@ public final class AppModel {
     private let services: AppServices
     private var statuses: [RunnerStatus] = []
     private var repairedAt: [String: Date] = [:]
+    /// The tone each runner had in the last update the listener notified about.
     private var lastTone: [String: Answer.Tone] = [:]
     private var listening: Task<Void, Never>?
     private var timer: Task<Void, Never>?
+    /// Releases keep-awake when the two minutes after a job end, if no update comes first.
+    private var releaseTimer: ScheduledWork?
+    private var releaseTimerAt: Date?
     /// The fleet catching up with the last change of `keepAwake`. A refresh waits for it, so its
     /// statuses are never overwritten by older ones this work read before it.
     private var settingChange: Task<Void, Never>?
@@ -110,7 +114,7 @@ public final class AppModel {
         let updates = fleet.updates()
         listening = Task { [weak self] in
             for await update in updates {
-                self?.apply(update)
+                self?.apply(update, notifying: true)
             }
         }
         if runTimer {
@@ -131,8 +135,10 @@ public final class AppModel {
         await sync()
     }
 
-    /// The Mac just woke: GitHub's last answers are stale.
+    /// The Mac just woke: GitHub's last answers are stale. Asks once the network is back (or
+    /// after a while without it), since a Mac rejoins its network some seconds after waking.
     public func didWake() async {
+        await services.waitForNetwork()
         await refresh(forceRemote: true)
     }
 
@@ -164,11 +170,13 @@ public final class AppModel {
 
     // MARK: Updates
 
+    /// Reads the fleet's statuses. Never notifies: the listener does, once per update, so a
+    /// change seen here first is not announced twice.
     private func sync() async {
-        apply(FleetUpdate(statuses: await services.fleet.statuses(), events: []))
+        apply(FleetUpdate(statuses: await services.fleet.statuses(), events: []), notifying: false)
     }
 
-    private func apply(_ update: FleetUpdate) {
+    private func apply(_ update: FleetUpdate, notifying: Bool) {
         var announced: Set<String> = []
         for event in update.events {
             let id = event.config.serviceLabel
@@ -181,6 +189,10 @@ public final class AppModel {
         statuses = update.statuses
         rebuild()
 
+        let known = Set(runners.map(\.id))
+        repairedAt = repairedAt.filter { known.contains($0.key) }
+        if let selectedID, !known.contains(selectedID) { self.selectedID = nil }
+        guard notifying else { return }
         for runner in runners {
             let turnedBad = runner.answer.tone == .bad && lastTone[runner.id] != .bad
             if turnedBad, notify, !announced.contains(runner.id) {
@@ -189,10 +201,7 @@ public final class AppModel {
             }
             lastTone[runner.id] = runner.answer.tone
         }
-        let known = Set(runners.map(\.id))
         lastTone = lastTone.filter { known.contains($0.key) }
-        repairedAt = repairedAt.filter { known.contains($0.key) }
-        if let selectedID, !known.contains(selectedID) { self.selectedID = nil }
     }
 
     /// Rebuilds the answers from the statuses held. Cheap, and never touches the network.
@@ -213,6 +222,23 @@ public final class AppModel {
             enabled: keepAwake, allowOnBattery: allowOnBattery,
             busy: statuses.contains { $0.state.isBusy },
             queuedMatchingJobs: statuses.reduce(0) { $0 + $1.queuedMatchingJobs }, now: now)
+        scheduleRelease(at: services.sleepGuard.releaseAt)
+    }
+
+    /// One timer while keep-awake lingers after a job, none otherwise. When it fires, the
+    /// answers are rebuilt and the assertion is released on time, without waiting for the fleet.
+    private func scheduleRelease(at date: Date?) {
+        guard date != releaseTimerAt else { return }
+        releaseTimer?.cancel()
+        releaseTimer = nil
+        releaseTimerAt = date
+        guard let date else { return }
+        releaseTimer = services.scheduler.schedule(at: date) { [weak self] in
+            guard let self else { return }
+            releaseTimer = nil
+            releaseTimerAt = nil
+            rebuild()
+        }
     }
 
     // MARK: Actions

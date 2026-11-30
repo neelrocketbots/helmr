@@ -436,8 +436,10 @@ public actor Fleet {
             let wait = Self.interval(for: statuses().map(\.state))
             currentWait = wait
             let sleeper = Task {
-                // The tolerance lets macOS batch this wake-up with others.
-                _ = try? await Task.sleep(for: .seconds(wait), tolerance: .seconds(wait / 10))
+                // The tolerance lets macOS batch this wake-up with others. The suspending clock
+                // stands still while the Mac sleeps, so this does not fire at wake: the app's
+                // wake handler makes that one check, once the network is back.
+                _ = try? await Task.sleep(for: .seconds(wait), tolerance: .seconds(wait / 10), clock: .suspending)
             }
             self.sleeper = sleeper
             await withTaskCancellationHandler {

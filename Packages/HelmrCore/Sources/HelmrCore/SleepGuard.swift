@@ -61,6 +61,10 @@ public final class SleepGuard {
     private let asserter: any PowerAsserting
     private let isOnACPower: () -> Bool
     private var lastActiveAt: Date?
+    /// While the assertion is held only for the two minutes after a job, the moment they end.
+    /// Nil otherwise: while nothing holds it, and while a job runs or waits, when the next
+    /// update decides.
+    public private(set) var releaseAt: Date?
 
     public init(asserter: any PowerAsserting, isOnACPower: @escaping () -> Bool) {
         self.asserter = asserter
@@ -69,10 +73,12 @@ public final class SleepGuard {
 
     @discardableResult
     public func update(enabled: Bool, allowOnBattery: Bool, busy: Bool, queuedMatchingJobs: Int, now: Date) -> Bool {
-        if busy || queuedMatchingJobs > 0 { lastActiveAt = now }
+        let active = busy || queuedMatchingJobs > 0
+        if active { lastActiveAt = now }
         let hold = SleepPolicy.shouldHold(
             enabled: enabled, busy: busy, queuedMatchingJobs: queuedMatchingJobs, onACPower: isOnACPower(),
             allowOnBattery: allowOnBattery, lastActiveAt: lastActiveAt, now: now)
+        releaseAt = hold && !active ? lastActiveAt.map { $0.addingTimeInterval(SleepPolicy.linger) } : nil
         if hold {
             if !asserter.isHeld { asserter.hold(reason: "Helmr: a GitHub Actions job is queued or running") }
         } else if asserter.isHeld {

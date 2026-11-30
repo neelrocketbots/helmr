@@ -20,6 +20,53 @@ import HelmrCore
     }
 }
 
+/// Holds one-shot work until the test fires it, so no test waits for a real timer.
+@MainActor final class FakeScheduler: Scheduling {
+    final class Item {
+        let date: Date
+        let work: @MainActor () -> Void
+        var done = false
+        init(date: Date, work: @escaping @MainActor () -> Void) {
+            self.date = date
+            self.work = work
+        }
+    }
+    private(set) var items: [Item] = []
+    /// When each piece of work that has neither run nor been cancelled is due.
+    var pending: [Date] { items.filter { !$0.done }.map(\.date) }
+
+    func schedule(at date: Date, _ work: @escaping @MainActor () -> Void) -> ScheduledWork {
+        let item = Item(date: date, work: work)
+        items.append(item)
+        return ScheduledWork { item.done = true }
+    }
+
+    /// Runs the pending work due by `now`, as the timers would.
+    func fire(now: Date) {
+        for item in items where !item.done && item.date <= now {
+            item.done = true
+            item.work()
+        }
+    }
+}
+
+/// Stands in for the wait for the network after a wake: the network is up at once.
+final class NetworkProbe: @unchecked Sendable {
+    private let lock = NSLock()
+    private var count = 0
+    private var hook: (@Sendable () -> Void)?
+    var waits: Int { lock.withLock { count } }
+    /// Runs inside each wait.
+    var during: (@Sendable () -> Void)? {
+        get { lock.withLock { hook } }
+        set { lock.withLock { hook = newValue } }
+    }
+    func wait() {
+        lock.withLock { count += 1 }
+        during?()
+    }
+}
+
 /// Waits up to three seconds for something that arrives through the fleet's update stream.
 @MainActor func eventually(_ condition: () -> Bool) async -> Bool {
     for _ in 0..<150 {
@@ -27,6 +74,11 @@ import HelmrCore
         try? await Task.sleep(for: .milliseconds(20))
     }
     return condition()
+}
+
+/// Gives the fleet's update stream time to deliver, before checking that something did not happen.
+@MainActor func settle() async {
+    try? await Task.sleep(for: .milliseconds(200))
 }
 
 /// A model on a real fleet with fake GitHub, launchd and registrar, in a throwaway home.
@@ -44,6 +96,8 @@ import HelmrCore
     let notifier = FakeNotifier()
     let loginItem = FakeLoginItem()
     let asserter = RecordingAsserter()
+    let scheduler = FakeScheduler()
+    let network = NetworkProbe()
     var onACPower = true
     var opened: [URL] = []
     var revealed: [[URL]] = []
@@ -78,6 +132,7 @@ import HelmrCore
             now: { [clock] in clock.date },
             open: { [weak self] in self?.opened.append($0) },
             reveal: { [weak self] in self?.revealed.append($0) },
-            formatTime: { _ in "14:43" }))
+            formatTime: { _ in "14:43" }, scheduler: scheduler,
+            waitForNetwork: { [network] in network.wait() }))
     }
 }

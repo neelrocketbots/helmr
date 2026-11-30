@@ -1,4 +1,5 @@
 import Foundation
+import Network
 
 /// Tells you once when a process exits, using a kernel event instead of polling.
 public final class ProcessWatcher {
@@ -120,5 +121,28 @@ public final class LogTailer {
             if let event = snapshot.apply(line: line), reportEvents { events.append(event) }
         }
         return (snapshot, events)
+    }
+}
+
+/// Whether this Mac can reach the network, from `NWPathMonitor`.
+public enum Reachability {
+    /// Returns once the network is reachable, or after `limit`, whichever comes first. A Mac that
+    /// just woke may take some seconds to rejoin its network; asking GitHub before then fails.
+    public static func waitUntilReachable(limit: Duration = .seconds(15)) async {
+        await withTaskGroup(of: Void.self) { group in
+            group.addTask {
+                let monitor = NWPathMonitor()
+                let (statuses, continuation) = AsyncStream.makeStream(of: NWPath.Status.self)
+                monitor.pathUpdateHandler = { continuation.yield($0.status) }
+                continuation.onTermination = { _ in monitor.cancel() }
+                monitor.start(queue: DispatchQueue(label: "app.helmr.reachability"))
+                // Ends early, without a reachable path, when the group is cancelled.
+                for await status in statuses where status == .satisfied { break }
+                continuation.finish()
+            }
+            group.addTask { try? await Task.sleep(for: limit) }
+            await group.next()
+            group.cancelAll()
+        }
     }
 }

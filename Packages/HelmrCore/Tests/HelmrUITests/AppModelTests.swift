@@ -150,6 +150,8 @@ import HelmrCore
     let rig = ModelRig()
     let model = rig.model()
     await model.added(rig.widget)
+    model.start(runTimer: false) // notifications come from the fleet's updates
+    defer { model.stop() }
     let online = RemoteRunner(id: 9, name: "Mac-widget", isOnline: true, busy: false)
     let offline = RemoteRunner(id: 9, name: "Mac-widget", isOnline: false, busy: false)
     #expect(rig.notifier.posts.isEmpty)
@@ -163,21 +165,25 @@ import HelmrCore
         rig.github.runnerResult = .success(online)
         rig.service.current = ServiceStatus(loaded: true, pid: 100)
         await model.refresh(forceRemote: true)
+        _ = await eventually { model.runners.first?.answer.tone == .good }
     }
 
     await goOffline()
     #expect(model.runners.first?.answer.tone == .bad)
+    #expect(await eventually { !rig.notifier.posts.isEmpty })
     #expect(rig.notifier.posts.map(\.title) == ["widget will not run jobs"])
     await model.refresh(forceRemote: true)
+    await settle()
     #expect(rig.notifier.posts.count == 1) // still bad: no second notification
 
     await goOnline()
     await goOffline()
-    #expect(rig.notifier.posts.count == 2) // bad again after a recovery
+    #expect(await eventually { rig.notifier.posts.count == 2 }) // bad again after a recovery
 
     await goOnline()
     model.notify = false
     await goOffline()
+    await settle()
     #expect(rig.notifier.posts.count == 2)
     #expect(rig.settings.notify == false)
 }
@@ -396,4 +402,84 @@ import HelmrCore
     #expect(rig.settings.runners.isEmpty)
     #expect(rig.github.deleted == [9])
     #expect(model.actionError == nil)
+}
+
+// MARK: - Timing, notifications and the login item (Task 3)
+
+@MainActor @Test func keepAwakeIsReleasedWhenTheLingerEnds() async {
+    let rig = ModelRig()
+    let model = rig.model()
+    await model.added(rig.widget)
+    model.keepAwake = true
+    await model.refresh()
+    #expect(rig.scheduler.pending.isEmpty) // nothing busy, nothing lingering: no timer
+
+    rig.github.runnerResult = .success(RemoteRunner(id: 9, name: "Mac-widget", isOnline: true, busy: true))
+    await model.refresh(forceRemote: true)
+    #expect(rig.asserter.isHeld)
+    #expect(rig.scheduler.pending.isEmpty) // busy: the update that ends the job decides
+    let lastBusy = rig.clock.date
+
+    rig.clock.advance(30)
+    rig.github.runnerResult = .success(RemoteRunner(id: 9, name: "Mac-widget", isOnline: true, busy: false))
+    await model.refresh(forceRemote: true)
+    #expect(rig.asserter.isHeld) // the two minutes after a job
+    #expect(rig.scheduler.pending == [lastBusy.addingTimeInterval(SleepPolicy.linger)]) // one timer, for its end
+
+    rig.clock.advance(SleepPolicy.linger - 30)
+    rig.scheduler.fire(now: rig.clock.date) // no fleet update comes
+    #expect(!rig.asserter.isHeld)
+    #expect(rig.scheduler.pending.isEmpty)
+}
+
+@MainActor @Test func wakingWaitsForTheNetworkThenAsksGitHubOnce() async {
+    let rig = ModelRig()
+    let model = rig.model()
+    await model.added(rig.widget)
+    let before = rig.github.runnerCalls
+    let callsWhileWaiting = Counter()
+    rig.network.during = { [github = rig.github] in
+        for _ in 0..<(github.runnerCalls - before) { callsWhileWaiting.increment() }
+    }
+    await model.didWake()
+    #expect(rig.network.waits == 1)
+    #expect(callsWhileWaiting.value == 0) // GitHub is asked only after the wait
+    #expect(rig.github.runnerCalls == before + 1)
+}
+
+@MainActor @Test func aRepairGivenUpNotifiesOnce() async {
+    let rig = ModelRig()
+    let model = rig.model()
+    rig.github.runnerResult = .success(nil) // the registration is gone
+    rig.registrar.configureError = RegistrarError.configFailed("Http response code: NotFound")
+    await model.added(rig.widget)           // attempt 1
+    rig.clock.advance(60)
+    await model.refresh()                   // attempt 2
+    rig.clock.advance(300)
+
+    model.start(runTimer: false)
+    defer { model.stop() }
+    await model.refresh()                   // attempt 3 fails: the repair gives up
+    #expect(model.runners.first?.answer.tone == .bad)
+    #expect(await eventually { !rig.notifier.posts.isEmpty })
+    await settle()
+    #expect(rig.notifier.posts.map(\.title) == ["widget needs you"])
+}
+
+@MainActor @Test func onlyTheFleetsUpdatesNotify() async {
+    let rig = ModelRig()
+    let model = rig.model()
+    await model.added(rig.widget)
+    rig.github.runnerResult = .success(RemoteRunner(id: 9, name: "Mac-widget", isOnline: false, busy: false))
+    rig.service.current = ServiceStatus(loaded: true, pid: nil, lastExitCode: 1)
+    await model.refresh(forceRemote: true) // nobody listens to the fleet yet
+    #expect(model.runners.first?.answer.tone == .bad) // the state is updated
+    #expect(rig.notifier.posts.isEmpty) // but only the listener notifies
+
+    model.start(runTimer: false)
+    defer { model.stop() }
+    await model.refresh(forceRemote: true)
+    #expect(await eventually { !rig.notifier.posts.isEmpty })
+    await settle()
+    #expect(rig.notifier.posts.map(\.title) == ["widget will not run jobs"])
 }
