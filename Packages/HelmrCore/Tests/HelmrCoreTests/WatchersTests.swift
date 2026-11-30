@@ -174,3 +174,11 @@ private func waitFor(_ counter: Counter, atLeast count: Int = 1, seconds: Double
     try append(listening, to: dir.appendingPathComponent("Runner_20261129-010000-utc.log"))
     #expect(tailer.poll().snapshot.lastProblem == nil)
 }
+
+/// The wait after a wake ends by its limit at the latest, reachable network or not.
+@Test func theWaitForTheNetworkEndsByItsLimit() async {
+    let clock = ContinuousClock()
+    let start = clock.now
+    await Reachability.waitUntilReachable(limit: .milliseconds(300))
+    #expect(clock.now - start < .seconds(2))
+}
