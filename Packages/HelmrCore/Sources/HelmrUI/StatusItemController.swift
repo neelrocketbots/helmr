@@ -59,16 +59,18 @@ public final class StatusItemController: NSObject, NSPopoverDelegate {
     private func show() {
         guard let button = item.button else { return }
         // Built now, from state the model already holds; released in popoverDidClose.
-        let host = NSHostingController(rootView: PanelView(
-            model: model,
-            onAdd: { [weak self] in
-                self?.close()
-                self?.onAdd()
-            },
-            onSettings: { [weak self] in
-                self?.close()
-                self?.onSettings()
-            }))
+        let host = NSHostingController(rootView: WholePoints {
+            PanelView(
+                model: model,
+                onAdd: { [weak self] in
+                    self?.close()
+                    self?.onAdd()
+                },
+                onSettings: { [weak self] in
+                    self?.close()
+                    self?.onSettings()
+                })
+        })
         host.sizingOptions = [.preferredContentSize]
         popover.contentViewController = host
         // An agent app is not made active by a click on its status item. Without this the panel

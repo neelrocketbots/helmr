@@ -1,6 +1,26 @@
 import AppKit
 import SwiftUI
 
+/// Reports its content's size rounded up to whole points.
+///
+/// A window or popover sized by `preferredContentSize` cannot be a fraction of a point tall. Content
+/// that asks for 228.5 is given 228, asks for 228.5 again, and AppKit throws after too many
+/// constraint passes ("more Update Constraints in Window passes than there are views in the window").
+/// Rounded up, the content asks for 229, gets 229, and the window settles.
+public struct WholePoints: Layout {
+    public init() {}
+
+    public func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let size = subviews.first?.sizeThatFits(proposal) ?? .zero
+        return CGSize(width: size.width.rounded(.up), height: size.height.rounded(.up))
+    }
+
+    public func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        subviews.first?.place(at: bounds.origin, anchor: .topLeading,
+                              proposal: ProposedViewSize(width: bounds.width, height: bounds.height))
+    }
+}
+
 /// One window that hosts a SwiftUI view. The view exists only while the window is open.
 @MainActor
 public final class HostedWindow: NSObject, NSWindowDelegate {
@@ -22,7 +42,7 @@ public final class HostedWindow: NSObject, NSWindowDelegate {
             NSApp.activate()
             return
         }
-        let host = NSHostingController(rootView: content())
+        let host = NSHostingController(rootView: WholePoints { content() })
         host.sizingOptions = [.preferredContentSize]
         let window = NSWindow(contentViewController: host)
         window.title = title
