@@ -139,7 +139,7 @@ private struct Rig {
     events += snapshot.events
     #expect(rig.github.tokenCalls == 3)
     #expect(snapshot.state == .needsAttention(GitHubError.unauthorized.explanation))
-    #expect(GitHubError.unauthorized.explanation.contains("token"))
+    #expect(GitHubError.unauthorized.explanation == "GitHub rejected Helmr's sign-in. Sign in again.")
 
     rig.clock.advance(3600)
     snapshot = await supervisor.tick() // no fourth attempt

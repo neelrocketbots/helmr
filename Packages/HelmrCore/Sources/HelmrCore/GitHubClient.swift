@@ -42,7 +42,7 @@ public enum GitHubError: Error, Equatable, Sendable {
     /// One sentence for the menu and for notifications.
     public var explanation: String {
         switch self {
-        case .unauthorized: "GitHub rejected the token. Replace the token in Settings."
+        case .unauthorized: "GitHub rejected Helmr's sign-in. Sign in again."
         case .forbidden(let detail): "The token lacks a permission: \(detail)"
         case .notFound: "GitHub cannot find the repository with this token."
         case .rateLimited: "GitHub's rate limit is used up. Helmr will try again."

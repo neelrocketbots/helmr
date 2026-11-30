@@ -129,7 +129,7 @@ extension GitHubStubTests {
         }
 
         @Test func explanationsNameTheFix() {
-            #expect(GitHubError.unauthorized.explanation.contains("token"))
+            #expect(GitHubError.unauthorized.explanation.contains("Sign in again"))
             #expect(GitHubError.forbidden("x").explanation.contains("permission"))
         }
     }

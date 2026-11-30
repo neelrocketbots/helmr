@@ -51,9 +51,10 @@ public struct GitHubTransport: Sendable {
         request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
         request.setValue("2022-11-28", forHTTPHeaderField: "X-GitHub-Api-Version")
         request.setValue("Helmr", forHTTPHeaderField: "User-Agent")
-        if let token = await token() {
-            request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
-        }
+        // Never ask anonymously: GitHub would answer 404 for a private repository, and the
+        // anonymous rate limit is small. With no credential the user has to sign in.
+        guard let token = await token() else { throw GitHubError.unauthorized }
+        request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         let cached = method == "GET" ? cache.entry(url.absoluteString) : nil
         if let cached { request.setValue(cached.etag, forHTTPHeaderField: "If-None-Match") }
 

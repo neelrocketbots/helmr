@@ -46,6 +46,13 @@ extension GitHubStubTests {
             #expect(StubProtocol.seen.count == 2) // the original request and exactly one retry
         }
 
+        @Test func withNoTokenNothingIsSentAndSignInIsNeeded() async {
+            let urlSession = session(["GET /repos/acme/widget": .init(body: #"{"private": true}"#)])
+            let transport = GitHubTransport(token: { nil }, session: urlSession)
+            await #expect(throws: GitHubError.unauthorized) { try await transport.send("GET", "repos/acme/widget") }
+            #expect(StubProtocol.seen.isEmpty) // never an anonymous request
+        }
+
         @Test func findsTheJobThisRunnerIsRunning() async throws {
             let urlSession = session([
                 "GET /repos/acme/widget/actions/runs?status=in_progress&per_page=10":
