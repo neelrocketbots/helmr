@@ -16,6 +16,8 @@
 #                   Unset, codesign and notarytool search as they normally do. It must also be on
 #                   the user's keychain search list, because xcodebuild -exportArchive looks for
 #                   the identity there.
+#   XCODEGEN        the xcodegen to run. The workflows set it to a pinned release whose
+#                   checksum they checked. Unset, the xcodegen on the PATH.
 #   GITHUB_ACTIONS  "true" in .github/workflows/release.yml, which publishes the files itself;
 #                   the script then ends without printing the publish commands.
 #
@@ -172,9 +174,11 @@ step "Preflight"
 [[ "$VERSION" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] ||
     die "version \"$VERSION\" does not look like 1.2.3"
 
-for tool in git xcodegen xcodebuild xcrun codesign security plutil ditto diskutil hdiutil shasum; do
+XCODEGEN="${XCODEGEN:-xcodegen}"
+for tool in git "$XCODEGEN" xcodebuild xcrun codesign security plutil ditto diskutil hdiutil shasum; do
     command -v "$tool" >/dev/null || die "$tool is not installed"
 done
+note "xcodegen: $(command -v "$XCODEGEN"), $("$XCODEGEN" --version)"
 if (( ! DRY_RUN )); then
     command -v spctl >/dev/null || die "spctl is not installed"
 fi
@@ -266,7 +270,7 @@ BUILD_NUMBER="$(git rev-list --count HEAD)"
 COMMIT="$(git rev-parse HEAD)"
 note "build $BUILD_NUMBER from $COMMIT"
 
-run_logged xcodegen xcodegen generate --spec "$ROOT/project.yml"
+run_logged xcodegen "$XCODEGEN" generate --spec "$ROOT/project.yml"
 dirty="$(git status --porcelain)"
 [[ -z "$dirty" ]] || die "xcodegen changed tracked files; regenerate and commit them first:
 $dirty"

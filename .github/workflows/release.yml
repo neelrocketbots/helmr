@@ -116,10 +116,28 @@ jobs:
           sudo xcode-select --switch "$XCODE_APP/Contents/Developer"
           xcodebuild -version
 
+      # A pinned release whose SHA-256 is checked, not whatever Homebrew serves today: release.sh
+      # runs XcodeGen after the signing key is unlocked for codesign. Installed before the
+      # keychain exists. Keep the version and checksum in step with ci.yml.
       - name: Install XcodeGen
+        env:
+          XCODEGEN_VERSION: 2.46.0
+          XCODEGEN_SHA256: 4d9e34b62172d645eed6457cac13fc222569974098ef4ee9c3368bedf0196806
         run: |
-          brew install xcodegen
-          xcodegen --version
+          dir="$RUNNER_TEMP/xcodegen"
+          rm -rf "$dir"
+          mkdir -p "$dir"
+          curl -fsSL --retry 3 -o "$dir/xcodegen.zip" \
+            "https://github.com/yonaskolb/XcodeGen/releases/download/$XCODEGEN_VERSION/xcodegen.zip"
+          if ! echo "$XCODEGEN_SHA256  $dir/xcodegen.zip" | shasum -a 256 -c -; then
+            echo "::error::The XcodeGen $XCODEGEN_VERSION download does not match its pinned SHA-256; no release was made."
+            exit 1
+          fi
+          unzip -q "$dir/xcodegen.zip" -d "$dir"
+          rm -f "$dir/xcodegen.zip"
+          "$dir/xcodegen/bin/xcodegen" --version
+          # release.sh runs this binary instead of looking for xcodegen on the PATH.
+          echo "XCODEGEN=$dir/xcodegen/bin/xcodegen" >>"$GITHUB_ENV"
 
       - name: Set up the signing keychain and the notary profile
         env:

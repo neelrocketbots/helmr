@@ -32,9 +32,12 @@ jobs:
     runs-on: macos-26
     timeout-minutes: 45
     steps:
+      # The full history: the dry-run release below counts commits for the build number and
+      # refuses a shallow clone.
       - name: Check out
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 0
           persist-credentials: false
 
       - name: Select Xcode 26
@@ -52,14 +55,29 @@ jobs:
       - name: Run the core tests
         run: swift test --package-path Packages/HelmrCore
 
+      # The same pinned release, checked the same way, as release.yml uses; keep the two in step.
       - name: Install XcodeGen
+        env:
+          XCODEGEN_VERSION: 2.46.0
+          XCODEGEN_SHA256: 4d9e34b62172d645eed6457cac13fc222569974098ef4ee9c3368bedf0196806
         run: |
-          brew install xcodegen
-          xcodegen --version
+          dir="$RUNNER_TEMP/xcodegen"
+          rm -rf "$dir"
+          mkdir -p "$dir"
+          curl -fsSL --retry 3 -o "$dir/xcodegen.zip" \
+            "https://github.com/yonaskolb/XcodeGen/releases/download/$XCODEGEN_VERSION/xcodegen.zip"
+          if ! echo "$XCODEGEN_SHA256  $dir/xcodegen.zip" | shasum -a 256 -c -; then
+            echo "::error::The XcodeGen $XCODEGEN_VERSION download does not match its pinned SHA-256."
+            exit 1
+          fi
+          unzip -q "$dir/xcodegen.zip" -d "$dir"
+          rm -f "$dir/xcodegen.zip"
+          "$dir/xcodegen/bin/xcodegen" --version
+          echo "XCODEGEN=$dir/xcodegen/bin/xcodegen" >>"$GITHUB_ENV"
 
       - name: Build the app (Debug, signed ad hoc)
         run: |
-          xcodegen generate
+          "$XCODEGEN" generate
           xcodebuild -project Helmr.xcodeproj -scheme Helmr -configuration Debug \
             -derivedDataPath build CODE_SIGN_IDENTITY=- build
 
@@ -67,3 +85,11 @@ jobs:
       - name: Launch check
         timeout-minutes: 2
         run: build/Build/Products/Debug/Helmr.app/Contents/MacOS/Helmr --smoke
+
+      # The Release archive, ad-hoc signed, with the zip, disk image and checksums, as a tag
+      # would make them but without signing or notarizing; nothing is published. It finds
+      # problems in the Release build here rather than at the first tag. On a pull request the
+      # checkout is not on main, which a dry run allows.
+      - name: Dry-run release
+        timeout-minutes: 20
+        run: Scripts/release.sh 0.0.0 --dry-run
