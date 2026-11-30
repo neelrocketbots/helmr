@@ -19,3 +19,74 @@ final class FakeCommands: CommandRunning, @unchecked Sendable {
         return result
     }
 }
+
+final class FakeGitHub: GitHubAPI, @unchecked Sendable {
+    var repo: Result<RepoInfo, GitHubError> = .success(RepoInfo(isPrivate: true))
+    var runnerResult: Result<RemoteRunner?, GitHubError> =
+        .success(RemoteRunner(id: 9, name: "Mac-widget", isOnline: true, busy: false))
+    var tokenResult: Result<String, GitHubError> = .success("REG")
+    var queued: [[String]] = []
+    var runnerCalls = 0
+    var tokenCalls = 0
+    var deleted: [Int] = []
+
+    func repoInfo() async throws -> RepoInfo { try repo.get() }
+    func runner(named name: String) async throws -> RemoteRunner? {
+        runnerCalls += 1
+        return try runnerResult.get()
+    }
+    func registrationToken() async throws -> String {
+        tokenCalls += 1
+        return try tokenResult.get()
+    }
+    func deleteRunner(id: Int) async throws { deleted.append(id) }
+    func queuedJobLabels() async throws -> [[String]] { queued }
+    func latestRunnerRelease() async throws -> RunnerRelease {
+        RunnerRelease(version: "0", assetURL: URL(string: "https://example.test")!, sha256: "")
+    }
+}
+
+final class FakeService: ServiceControlling, @unchecked Sendable {
+    var current = ServiceStatus(loaded: true, pid: 100)
+    var sessionCreatePresent = false
+    var calls: [String] = []
+
+    func install(_ config: RunnerConfig) throws { calls.append("install") }
+    func load(_ config: RunnerConfig) async throws {
+        calls.append("load")
+        current = ServiceStatus(loaded: true, pid: 100)
+    }
+    func unload(_ config: RunnerConfig) async throws {
+        calls.append("unload")
+        current = .notLoaded
+    }
+    func status(_ config: RunnerConfig) async -> ServiceStatus { current }
+    func repairSessionCreate(_ config: RunnerConfig) throws -> Bool {
+        defer { sessionCreatePresent = false }
+        return sessionCreatePresent
+    }
+    func uninstall(_ config: RunnerConfig) async throws {
+        calls.append("uninstall")
+        current = .notLoaded
+    }
+}
+
+final class FakeRegistrar: Registering, @unchecked Sendable {
+    var configureCalls = 0
+    var clearCalls = 0
+    var configureError: (any Error)?
+    var configureDelay: Duration = .zero
+
+    func configure(_ config: RunnerConfig, registrationToken: String) async throws {
+        configureCalls += 1
+        if configureDelay > .zero { try await Task.sleep(for: configureDelay) }
+        if let configureError { throw configureError }
+    }
+    func clearLocalRegistration(_ config: RunnerConfig) throws { clearCalls += 1 }
+    func isConfigured(_ config: RunnerConfig) -> Bool { true }
+}
+
+final class TestClock: @unchecked Sendable {
+    var date = Date(timeIntervalSince1970: 1_800_000_000)
+    func advance(_ seconds: TimeInterval) { date = date.addingTimeInterval(seconds) }
+}
