@@ -22,7 +22,7 @@ private func append(_ text: String, to url: URL) throws {
     try handle.write(contentsOf: Data(text.utf8))
 }
 
-/// Waits until `flag` fires or the time runs out.
+/// Waits until `counter` fires or the time runs out.
 private func waitFor(_ counter: Counter, atLeast count: Int = 1, seconds: Double = 3) async -> Bool {
     for _ in 0..<Int(seconds * 20) {
         if counter.value >= count { return true }
@@ -141,4 +141,16 @@ private func waitFor(_ counter: Counter, atLeast count: Int = 1, seconds: Double
     let watcher = ProcessWatcher()
     watcher.watch(pid: Int(process.processIdentifier)) { fired.increment() }
     #expect(await waitFor(fired))
+}
+
+@Test func processWatcherTreatsANonPositivePidAsAlreadyGone() async throws {
+    for pid in [0, -1] {
+        let fired = Counter()
+        let watcher = ProcessWatcher()
+        watcher.watch(pid: pid) { fired.increment() }
+        #expect(await waitFor(fired))
+        try? await Task.sleep(for: .milliseconds(200))
+        #expect(fired.value == 1)
+        watcher.cancel()
+    }
 }

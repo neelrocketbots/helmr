@@ -13,8 +13,9 @@ public final class ProcessWatcher {
 
     public func watch(pid: Int, onExit: @escaping @Sendable () -> Void) {
         cancel()
-        // The process may be gone before the kernel event can be registered.
-        guard kill(pid_t(pid), 0) == 0 || errno == EPERM else {
+        // A non-positive pid names no process (0 and -1 address groups). A real one may also be
+        // gone before the kernel event can be registered.
+        guard pid > 0, kill(pid_t(pid), 0) == 0 || errno == EPERM else {
             queue.async(execute: onExit)
             return
         }
