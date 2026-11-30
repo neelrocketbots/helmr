@@ -1,0 +1,241 @@
+import Foundation
+import HelmrCore
+import Observation
+
+/// One repository in the setup list.
+public struct RepoChoice: Identifiable, Equatable, Sendable {
+    public var owner: String
+    public var name: String
+    public var isPrivate: Bool
+    /// Helmr already runs a runner for it on this Mac.
+    public var hasRunner: Bool
+
+    public init(owner: String, name: String, isPrivate: Bool, hasRunner: Bool) {
+        self.owner = owner
+        self.name = name
+        self.isPrivate = isPrivate
+        self.hasRunner = hasRunner
+    }
+
+    public var id: String { "\(owner)/\(name)" }
+    public var selectable: Bool { isPrivate && !hasRunner }
+    public var note: String {
+        if hasRunner { return "already has a runner" }
+        return isPrivate ? "private" : "public · not allowed"
+    }
+}
+
+@MainActor public struct SetupServices {
+    public var gh: GHCLI?
+    public var keychain: any TokenStoring
+    public var credentials: CredentialSwitch
+    public var account: any GitHubAccountAPI
+    public var settings: SettingsStore
+    /// This Mac's name, for the default runner name.
+    public var hostName: String
+    /// Runs the real setup for one runner, reporting each step.
+    public var runSetup: @Sendable (RunnerConfig, @escaping @Sendable (RunnerSetup.Step) -> Void) async throws -> Void
+    public var onAdded: (RunnerConfig) async -> Void
+
+    public init(gh: GHCLI?, keychain: any TokenStoring, credentials: CredentialSwitch,
+                account: any GitHubAccountAPI, settings: SettingsStore, hostName: String,
+                runSetup: @escaping @Sendable (RunnerConfig, @escaping @Sendable (RunnerSetup.Step) -> Void) async throws -> Void,
+                onAdded: @escaping (RunnerConfig) async -> Void) {
+        self.gh = gh
+        self.keychain = keychain
+        self.credentials = credentials
+        self.account = account
+        self.settings = settings
+        self.hostName = hostName
+        self.runSetup = runSetup
+        self.onAdded = onAdded
+    }
+}
+
+/// The setup window's state: connect GitHub, choose a repository, watch it happen.
+@MainActor @Observable
+public final class SetupModel {
+    public enum Stage: Equatable {
+        case connect, choose, working, done
+        case failed(String)
+    }
+
+    public private(set) var stage: Stage = .connect
+    public private(set) var login: String?
+    public private(set) var connectError: String?
+    public private(set) var isConnecting = false
+    public private(set) var repositories: [RepoChoice] = []
+    /// The step setup is on while the stage is `working`.
+    public private(set) var step: RunnerSetup.Step?
+    /// The runner the last setup created.
+    public private(set) var added: RunnerConfig?
+
+    public var source: CredentialSource
+    public var pastedToken = ""
+    public var search = ""
+    public var runnerName = ""
+    public var labelsText = ""
+    public var advancedOpen = false
+    public var selectedID: String? {
+        didSet {
+            guard selectedID != oldValue, let choice = selected else { return }
+            runnerName = RunnerConfig.defaultRunnerName(hostName: services.hostName, repo: choice.name)
+            labelsText = choice.name
+        }
+    }
+
+    private let services: SetupServices
+    private let startAtChoose: Bool
+    private var running: Task<Void, any Error>?
+
+    public init(services: SetupServices, startAtChoose: Bool) {
+        self.services = services
+        self.startAtChoose = startAtChoose
+        // The GitHub CLI is the default when it is installed; otherwise the token field is.
+        source = services.settings.credentialSource ?? (services.gh == nil ? .pastedToken : .githubCLI)
+    }
+
+    // MARK: Derived
+
+    public var hasCLI: Bool { services.gh != nil }
+    public var selected: RepoChoice? { repositories.first { $0.id == selectedID } }
+
+    public var filtered: [RepoChoice] {
+        let query = search.trimmingCharacters(in: .whitespaces).lowercased()
+        guard !query.isEmpty else { return repositories }
+        return repositories.filter { $0.id.lowercased().contains(query) }
+    }
+
+    private var labels: [String] {
+        labelsText.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+    }
+
+    public var nameProblem: String? {
+        RunnerConfig.isValidRunnerName(runnerName) ? nil
+            : "Use letters, digits, hyphens, underscores and full stops, up to 64 characters."
+    }
+
+    public var canAdd: Bool {
+        stage == .choose && selected?.selectable == true && nameProblem == nil
+    }
+
+    /// The line to paste into a workflow, for the runner just added or the one being configured.
+    public var runsOnLine: String {
+        let used = added?.labels ?? labels
+        return "runs-on: [\((["self-hosted"] + used).joined(separator: ", "))]"
+    }
+
+    // MARK: Steps
+
+    /// Call when the window opens. With a stored credential it goes straight to the list.
+    public func begin() async {
+        if startAtChoose { await connect() }
+    }
+
+    public func connect() async {
+        guard !isConnecting else { return }
+        isConnecting = true
+        connectError = nil
+        defer { isConnecting = false }
+
+        switch source {
+        case .githubCLI:
+            guard let gh = services.gh else {
+                connectError = "The GitHub CLI is not installed. Install it with “brew install gh” and run “gh auth login”, or paste a token instead."
+                return
+            }
+            let provider = CredentialProvider(source: .githubCLI, keychain: services.keychain, gh: gh)
+            guard await provider.token() != nil else {
+                connectError = "The GitHub CLI is not signed in. Run “gh auth login” in Terminal, or paste a token instead."
+                return
+            }
+            await services.credentials.use(provider)
+        case .pastedToken:
+            let token = pastedToken.trimmingCharacters(in: .whitespacesAndNewlines)
+            let stored = services.keychain.token(account: KeychainTokenStore.account)
+            guard !token.isEmpty || (startAtChoose && stored != nil) else {
+                connectError = "Paste a token first."
+                return
+            }
+            if !token.isEmpty {
+                do {
+                    try services.keychain.save(token, account: KeychainTokenStore.account)
+                } catch {
+                    connectError = "The token could not be saved to the Keychain: \(error.localizedDescription)"
+                    return
+                }
+            }
+            pastedToken = ""
+            await services.credentials.use(
+                CredentialProvider(source: .pastedToken, keychain: services.keychain, gh: nil))
+        }
+
+        do {
+            login = try await services.account.currentLogin()
+            let existing = Set(services.settings.runners.map(\.slug))
+            repositories = try await services.account.adminRepositories().map {
+                RepoChoice(owner: $0.owner, name: $0.name, isPrivate: $0.isPrivate,
+                           hasRunner: existing.contains("\($0.owner)-\($0.name)"))
+            }
+        } catch let error as GitHubError {
+            connectError = error.explanation
+            stage = .connect
+            return
+        } catch {
+            connectError = error.localizedDescription
+            stage = .connect
+            return
+        }
+        services.settings.credentialSource = source
+        selectedID = repositories.first(where: \.selectable)?.id
+        stage = .choose
+    }
+
+    public func addRunner() async {
+        guard canAdd, let choice = selected else { return }
+        let config = RunnerConfig(owner: choice.owner, repo: choice.name, runnerName: runnerName, labels: labels)
+        stage = .working
+        step = nil
+        added = nil
+        let runSetup = services.runSetup
+        let task = Task { [weak self] in
+            try await runSetup(config) { step in
+                Task { @MainActor in self?.step = step }
+            }
+        }
+        running = task
+        do {
+            try await task.value
+            await services.onAdded(config)
+            added = config
+            if let index = repositories.firstIndex(where: { $0.id == choice.id }) {
+                repositories[index].hasRunner = true
+            }
+            stage = .done
+        } catch is CancellationError {
+            stage = .choose
+        } catch let failure as RunnerSetup.Failure {
+            stage = .failed(failure.explanation)
+        } catch {
+            stage = .failed(error.localizedDescription)
+        }
+        running = nil
+        step = nil
+    }
+
+    /// Cancels a running setup. The stage returns to `choose` once it has cleaned up.
+    public func cancel() {
+        running?.cancel()
+    }
+
+    public func back() {
+        if case .failed = stage { stage = .choose }
+    }
+
+    public func addAnother() {
+        guard stage == .done else { return }
+        added = nil
+        selectedID = repositories.first(where: \.selectable)?.id
+        stage = .choose
+    }
+}

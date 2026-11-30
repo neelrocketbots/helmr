@@ -173,3 +173,10 @@ final class RecordingAsserter: PowerAsserting {
     }
     func release() { isHeld = false }
 }
+
+final class FakeAccount: GitHubAccountAPI, @unchecked Sendable {
+    var login: Result<String, GitHubError> = .success("acme")
+    var repos: Result<[RepoSummary], GitHubError> = .success([])
+    func currentLogin() async throws -> String { try login.get() }
+    func adminRepositories() async throws -> [RepoSummary] { try repos.get() }
+}
