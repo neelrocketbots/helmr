@@ -11,6 +11,9 @@ It is untracked. Without it, add `CODE_SIGN_IDENTITY=-` to the `xcodebuild` comm
     # launchd integration tests (start and stop a throwaway sleep service)
     HELMR_LAUNCHD_TESTS=1 swift test --package-path Packages/HelmrCore --filter LaunchAgentService
 
+    # Keychain test (writes and deletes one throwaway item in the login keychain)
+    HELMR_KEYCHAIN_TESTS=1 swift test --package-path Packages/HelmrCore --filter keychainTokenStore
+
     # app
     xcodegen generate
     xcodebuild -project Helmr.xcodeproj -scheme Helmr -configuration Debug -derivedDataPath build build
