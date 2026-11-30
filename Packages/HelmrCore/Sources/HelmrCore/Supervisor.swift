@@ -7,18 +7,60 @@ public enum SupervisorEvent: Equatable, Sendable {
     case sessionCreateRemoved
 }
 
+/// Why a runner needs the user. Decides which fix the panel offers.
+public enum AttentionKind: String, Sendable, Equatable {
+    /// GitHub rejected Helmr's token.
+    case credentialRejected
+    /// A paused or public runner could not be unloaded.
+    case cannotStopRunner
+    /// Re-registration failed three times for another reason.
+    case repairFailed
+}
+
+/// The facts behind a runner's state, for the panel's Details section.
+public struct RunnerDetails: Sendable, Equatable {
+    /// The launchd job's process, when it is running.
+    public var pid: Int?
+    public var lastExitCode: Int?
+    /// Whether launchd has the agent loaded.
+    public var loaded: Bool
+    /// GitHub's last answer about this runner.
+    public var remote: RemoteResult
+    public var remoteCheckedAt: Date?
+    /// When each re-registration attempt for the current loss was made.
+    public var repairAttempts: [Date]
+
+    public init(pid: Int? = nil, lastExitCode: Int? = nil, loaded: Bool = false, remote: RemoteResult = .notAsked,
+                remoteCheckedAt: Date? = nil, repairAttempts: [Date] = []) {
+        self.pid = pid
+        self.lastExitCode = lastExitCode
+        self.loaded = loaded
+        self.remote = remote
+        self.remoteCheckedAt = remoteCheckedAt
+        self.repairAttempts = repairAttempts
+    }
+
+    public static let empty = RunnerDetails()
+}
+
 public struct Snapshot: Equatable, Sendable {
     public var state: RunnerState
     /// Things that happened during this tick. Each is delivered once.
     public var events: [SupervisorEvent]
     public var queuedMatchingJobs: Int
     public var checkedAt: Date
+    /// Set exactly when `state` is `needsAttention`.
+    public var attention: AttentionKind?
+    public var details: RunnerDetails
 
-    public init(state: RunnerState, events: [SupervisorEvent], queuedMatchingJobs: Int, checkedAt: Date) {
+    public init(state: RunnerState, events: [SupervisorEvent], queuedMatchingJobs: Int, checkedAt: Date,
+                attention: AttentionKind? = nil, details: RunnerDetails = .empty) {
         self.state = state
         self.events = events
         self.queuedMatchingJobs = queuedMatchingJobs
         self.checkedAt = checkedAt
+        self.attention = attention
+        self.details = details
     }
 }
 
@@ -60,6 +102,13 @@ public actor Supervisor {
     private var attempts = 0
     private var nextAttemptAt: Date?
     private var attention: String?
+    private var attentionKind: AttentionKind?
+    /// Set during a tick when a paused or public runner could not be stopped.
+    private var tickAttention: AttentionKind?
+    private var attemptTimes: [Date] = []
+    /// The launchd status read most recently. Read once per tick; never a second time for details.
+    private var lastStatus = ServiceStatus.notLoaded
+    private var remoteAnsweredAt: Date?
     private var blockedPublic = false
     /// `SessionCreate` was removed from the plist; the agent must be reloaded to drop it.
     private var reloadOwed = false
@@ -153,6 +202,7 @@ public actor Supervisor {
         if working || removed { return currentSnapshot() }
         working = true
         defer { release() }
+        tickAttention = nil
 
         if (try? service.repairSessionCreate(config)) == true {
             events.append(.sessionCreateRemoved)
@@ -169,6 +219,7 @@ public actor Supervisor {
         if forceRemote || jobChanged || due {
             lastRemoteCheck = current
             await refreshRemote()
+            remoteAnsweredAt = current
         }
 
         if case .runner(let runner) = remote, !runner.isOnline {
@@ -203,7 +254,14 @@ public actor Supervisor {
         }
 
         if removed { state = .stopped }
-        let snapshot = Snapshot(state: state, events: events, queuedMatchingJobs: queuedMatching, checkedAt: current)
+        var kind: AttentionKind?
+        if case .needsAttention = state { kind = tickAttention ?? attentionKind ?? .repairFailed }
+        let snapshot = Snapshot(
+            state: state, events: events, queuedMatchingJobs: queuedMatching, checkedAt: current,
+            attention: kind,
+            details: RunnerDetails(pid: lastStatus.pid, lastExitCode: lastStatus.lastExitCode,
+                                   loaded: lastStatus.loaded, remote: remote,
+                                   remoteCheckedAt: remoteAnsweredAt, repairAttempts: attemptTimes))
         events = []
         last = snapshot
         return snapshot
@@ -211,8 +269,10 @@ public actor Supervisor {
 
     private func resolvedState(log: LogSnapshot, at current: Date) async -> RunnerState {
         if removed { return .stopped }
+        let status = await service.status(config)
+        lastStatus = status
         return StatusResolver.resolve(
-            service: await service.status(config), log: log, remote: remote,
+            service: status, log: log, remote: remote,
             userStopped: userStopped, offlineFor: offlineSince.map { current.timeIntervalSince($0) })
     }
 
@@ -265,6 +325,7 @@ public actor Supervisor {
             try await uninstallIfPresent()
             return .blockedPublicRepo
         } catch {
+            tickAttention = .cannotStopRunner
             return .needsAttention("Helmr could not stop the runner of this public repository: "
                 + Self.describe(error))
         }
@@ -277,13 +338,18 @@ public actor Supervisor {
             try await uninstallIfPresent()
             return .stopped
         } catch {
+            tickAttention = .cannotStopRunner
             return .needsAttention("Helmr could not stop this paused runner: " + Self.describe(error))
         }
     }
 
     private func uninstallIfPresent() async throws {
-        let loaded = await service.status(config).loaded
-        if loaded || service.isInstalled(config) { try await service.uninstall(config) }
+        let status = await service.status(config)
+        lastStatus = status
+        if status.loaded || service.isInstalled(config) {
+            try await service.uninstall(config)
+            lastStatus = .notLoaded
+        }
     }
 
     /// Loads the agent unless the user paused or removed the runner, and uninstalls it again if
@@ -315,9 +381,13 @@ public actor Supervisor {
     }
 
     private func reRegister(at current: Date, log: LogSnapshot) async -> RunnerState {
-        if lostAt == nil { lostAt = current }
+        if lostAt == nil {
+            lostAt = current
+            attemptTimes = []
+        }
         if let nextAttemptAt, current < nextAttemptAt { return .registrationLost }
         attempts += 1
+        attemptTimes.append(current)
         do {
             try await service.unload(config)
             guard !abandoned else { return await resolvedState(log: log, at: current) }
@@ -338,11 +408,13 @@ public actor Supervisor {
             // The fresh plist was just loaded, so no reload is owed any more.
             reloadOwed = false
             unloadedForReload = false
+            lastStatus = ServiceStatus(loaded: true)
             return .connecting
         } catch {
             let message = Self.describe(error)
             if attempts > Self.retryDelays.count {
                 attention = message
+                attentionKind = (error as? GitHubError) == .unauthorized ? .credentialRejected : .repairFailed
                 events.append(.reRegistrationFailed(message))
                 return .needsAttention(message)
             }
@@ -364,6 +436,7 @@ public actor Supervisor {
         attempts = 0
         nextAttemptAt = nil
         attention = nil
+        attentionKind = nil
     }
 
     // MARK: User actions

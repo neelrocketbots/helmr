@@ -56,15 +56,18 @@ public struct AnswerContext: Sendable {
     /// True when keep-awake is on and allowed on battery.
     public var keepsAwakeOnBattery: Bool
     public var formatTime: @Sendable (Date) -> String
+    /// Why the runner needs the user, when it does. Decides the fix for `needsAttention`.
+    public var attention: AttentionKind?
 
     public init(job: JobLink?, repairedAt: Date?, now: Date, onACPower: Bool, keepsAwakeOnBattery: Bool,
-                formatTime: @escaping @Sendable (Date) -> String) {
+                formatTime: @escaping @Sendable (Date) -> String, attention: AttentionKind? = nil) {
         self.job = job
         self.repairedAt = repairedAt
         self.now = now
         self.onACPower = onACPower
         self.keepsAwakeOnBattery = keepsAwakeOnBattery
         self.formatTime = formatTime
+        self.attention = attention
     }
 }
 
@@ -98,14 +101,20 @@ public enum AnswerBuilder {
             return Answer(tone: .warning, headline: "Not yet, fixing it",
                           reason: "GitHub removed this runner’s registration. Helmr is registering it again.", fix: nil)
         case .needsAttention(let message):
-            return Answer(tone: .bad, headline: "No", reason: message,
-                          fix: message == GitHubError.unauthorized.explanation ? .signInAgain : .retry)
+            let fix: FixAction = switch context.attention {
+            case .credentialRejected: .signInAgain
+            case .cannotStopRunner: .checkAgain
+            case .repairFailed: .retry
+            case nil: message == GitHubError.unauthorized.explanation ? .signInAgain : .retry
+            }
+            return Answer(tone: .bad, headline: "No", reason: message, fix: fix)
         case .offline:
             return Answer(tone: .bad, headline: "No", reason: "The runner is not connected to GitHub.", fix: .start)
         case .stopped:
             return Answer(tone: .paused, headline: "No, paused", reason: "You paused this runner.", fix: .resume)
         case .unknown(let message):
-            return Answer(tone: .unknown, headline: "Can’t tell", reason: message, fix: .checkAgain)
+            return Answer(tone: .unknown, headline: "Can’t tell", reason: message,
+                          fix: message == GitHubError.unauthorized.explanation ? .signInAgain : .checkAgain)
         case .blockedPublicRepo:
             return Answer(tone: .bad, headline: "No, stopped for safety",
                           reason: "This repository is now public. A pull request from a stranger could run code on this Mac, so Helmr stopped the runner.",
