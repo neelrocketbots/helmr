@@ -1,0 +1,137 @@
+import Foundation
+
+/// The one thing the user can do about a runner's state.
+public enum FixAction: Equatable, Sendable {
+    case signInAgain
+    case retry
+    case start
+    case resume
+    case keepAwakeOnBattery
+    case explainPublicBlock
+    case checkAgain
+    case showHistory
+}
+
+/// The answer to "will my next job run?" for one runner, or for all of them.
+public struct Answer: Equatable, Sendable {
+    /// Ordered from fine to worst. The menu bar icon shows the worst tone among all runners.
+    public enum Tone: Int, Sendable, Comparable {
+        case good, working, paused, unknown, warning, bad
+        public static func < (lhs: Tone, rhs: Tone) -> Bool { lhs.rawValue < rhs.rawValue }
+    }
+
+    public var tone: Tone
+    public var headline: String
+    public var reason: String?
+    public var fix: FixAction?
+
+    public init(tone: Tone, headline: String, reason: String?, fix: FixAction?) {
+        self.tone = tone
+        self.headline = headline
+        self.reason = reason
+        self.fix = fix
+    }
+
+    /// An SF Symbol. Each tone has its own shape, so colour is never the only signal.
+    public var symbolName: String {
+        switch tone {
+        case .good: "checkmark.circle.fill"
+        case .working: "arrow.triangle.2.circlepath"
+        case .paused: "pause.circle"
+        case .unknown: "questionmark.circle"
+        case .warning: "exclamationmark.triangle.fill"
+        case .bad: "xmark.octagon.fill"
+        }
+    }
+
+    var willRun: Bool { tone == .good || tone == .working }
+}
+
+public struct AnswerContext: Sendable {
+    public var job: JobLink?
+    /// When Helmr last re-registered this runner.
+    public var repairedAt: Date?
+    public var now: Date
+    public var onACPower: Bool
+    /// True when keep-awake is on and allowed on battery.
+    public var keepsAwakeOnBattery: Bool
+    public var formatTime: @Sendable (Date) -> String
+
+    public init(job: JobLink?, repairedAt: Date?, now: Date, onACPower: Bool, keepsAwakeOnBattery: Bool,
+                formatTime: @escaping @Sendable (Date) -> String) {
+        self.job = job
+        self.repairedAt = repairedAt
+        self.now = now
+        self.onACPower = onACPower
+        self.keepsAwakeOnBattery = keepsAwakeOnBattery
+        self.formatTime = formatTime
+    }
+}
+
+public enum AnswerBuilder {
+    /// How long a repair stays in the headline area.
+    static let repairNewsLifetime: TimeInterval = 3600
+
+    public static func answer(for state: RunnerState, context: AnswerContext) -> Answer {
+        switch state {
+        case .online:
+            if let repairedAt = context.repairedAt,
+               context.now.timeIntervalSince(repairedAt) < repairNewsLifetime {
+                return Answer(tone: .good, headline: "Yes",
+                              reason: "Helmr re-registered this runner at \(context.formatTime(repairedAt)). Nothing for you to do.",
+                              fix: .showHistory)
+            }
+            if !context.onACPower, !context.keepsAwakeOnBattery {
+                return Answer(tone: .good, headline: "Yes, while this Mac is awake",
+                              reason: "On battery, so Helmr is not keeping it awake. Jobs wait up to 24 hours, then GitHub cancels them.",
+                              fix: .keepAwakeOnBattery)
+            }
+            return Answer(tone: .good, headline: "Yes", reason: "Online and waiting for work.", fix: nil)
+        case .busy(let logName):
+            return Answer(tone: .working, headline: "Yes, one is running",
+                          reason: context.job?.name ?? logName ?? "A job is running.", fix: nil)
+        case .connecting:
+            return Answer(tone: .working, headline: "Yes, in a moment", reason: "The runner is starting.", fix: nil)
+        case .updating:
+            return Answer(tone: .working, headline: "Yes, in a moment", reason: "The runner is updating itself.", fix: nil)
+        case .registrationLost:
+            return Answer(tone: .warning, headline: "Not yet, fixing it",
+                          reason: "GitHub removed this runner’s registration. Helmr is registering it again.", fix: nil)
+        case .needsAttention(let message):
+            return Answer(tone: .bad, headline: "No", reason: message,
+                          fix: message == GitHubError.unauthorized.explanation ? .signInAgain : .retry)
+        case .offline:
+            return Answer(tone: .bad, headline: "No", reason: "The runner is not connected to GitHub.", fix: .start)
+        case .stopped:
+            return Answer(tone: .paused, headline: "No, paused", reason: "You paused this runner.", fix: .resume)
+        case .unknown(let message):
+            return Answer(tone: .unknown, headline: "Can’t tell", reason: message, fix: .checkAgain)
+        case .blockedPublicRepo:
+            return Answer(tone: .bad, headline: "No, stopped for safety",
+                          reason: "This repository is now public. A pull request from a stranger could run code on this Mac, so Helmr stopped the runner.",
+                          fix: .explainPublicBlock)
+        }
+    }
+
+    /// One answer for the whole Mac. With a single runner it is that runner's own answer.
+    public static func overall(_ runners: [(repo: String, answer: Answer)]) -> Answer {
+        guard let first = runners.first else {
+            return Answer(tone: .unknown, headline: "No runners yet", reason: "Add a runner to get started.", fix: nil)
+        }
+        if runners.count == 1 { return first.answer }
+
+        let worst = runners.max { $0.answer.tone < $1.answer.tone }!
+        let running = runners.count { $0.answer.willRun }
+        let total = runners.count
+        if running == total {
+            return Answer(tone: worst.answer.tone,
+                          headline: total == 2 ? "Yes, on both runners" : "Yes, on all \(total) runners",
+                          reason: nil, fix: nil)
+        }
+        let headline = running == 0
+            ? (total == 2 ? "No, on neither runner" : "No, on none of the \(total) runners")
+            : "On \(running) of \(total) runners"
+        return Answer(tone: worst.answer.tone, headline: headline,
+                      reason: "\(worst.repo): \(worst.answer.reason ?? worst.answer.headline)", fix: nil)
+    }
+}
