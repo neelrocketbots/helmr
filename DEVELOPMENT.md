@@ -45,9 +45,17 @@ Run one test command at a time. Never point a test at a real runner folder.
 ## Continuous integration
 
 `.github/workflows/ci.yml` runs on every pull request and every push to `main`: the core tests
-(the gated launchd and Keychain tests stay off), the Debug app build signed ad hoc, and the
-`--smoke` launch check. A newer push to the same pull request or branch cancels the run it
-replaces.
+(the gated launchd and Keychain tests stay off), the Debug app build signed ad hoc, the
+`--smoke` launch check, and `Scripts/release.sh 0.0.0 --dry-run`, so the Release archive, the
+zip and the disk image are built on every pull request rather than first at a tag. A newer push
+to the same pull request or branch cancels the run it replaces.
+
+Both workflows install a pinned XcodeGen release from GitHub and check its SHA-256 before
+running it (`XCODEGEN_VERSION` and `XCODEGEN_SHA256` in each), and `release.sh` runs that
+binary through the `XCODEGEN` variable. To move to another version, change both values in both
+workflows (the checksum is listed with the release's assets, or run `shasum -a 256` on the
+downloaded `xcodegen.zip`), and regenerate locally with the same version: the dry run fails if
+`xcodegen generate` changes a tracked file.
 
 Both workflows run on GitHub-hosted `macos-26` runners, never on a self-hosted runner: the
 repository is public, and a pull request from a fork could run any code on one. They select
@@ -74,6 +82,31 @@ the keychain (also when a step failed), and creates the GitHub release for the t
 since the previous tag. If a run fails before the release is created, fix the cause and re-run
 the job from the Actions tab; if the fix needs a new commit, delete the tag
 (`git push origin :refs/tags/v0.1.0 && git tag -d v0.1.0`) and tag the new commit.
+
+### Before the first release
+
+Do these in this order:
+
+1. If the repository is private, decide whether anything in its files or its git history
+   should not become public, and deal with it first. Rewriting history changes every commit.
+2. Make the repository public.
+3. Create the `release` environment, its five secrets and the `v*` tag ruleset (below).
+4. Push a version tag.
+
+The order matters because of what a private repository can use. From GitHub's documentation,
+checked on 2026-11-30:
+
+- Environment secrets in a private repository need GitHub Pro, Team or Enterprise. On Free they
+  exist only in public repositories, and the release job would stop at "The secret … is not
+  set".
+- Deployment branch and tag rules on an environment in a private repository need GitHub Pro or
+  Team.
+- Required reviewers on an environment in a private repository need GitHub Enterprise.
+- Rulesets, the tag ruleset included, in a private repository need GitHub Pro, Team or
+  Enterprise Cloud.
+- Hosted macOS runners are free in a public repository. In a private one they draw from the
+  plan's included Actions allowance at about ten times the rate of a Linux runner ($0.062 a
+  minute against $0.006), which also applies to the CI workflow.
 
 ### Release secrets
 
