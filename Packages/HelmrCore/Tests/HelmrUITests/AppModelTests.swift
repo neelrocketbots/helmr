@@ -499,3 +499,15 @@ import HelmrCore
     #expect(rig.settings.loginItemRegistered)
     #expect(model.openAtLogin)
 }
+
+@MainActor @Test func settingsLogsLinkRevealsTheRunnersServiceLogs() async {
+    let rig = ModelRig()
+    let model = rig.model()
+    model.revealServiceLogs()
+    #expect(rig.revealed == [[rig.home.appendingPathComponent(".helmr")]]) // no runners: Helmr's folder
+
+    await model.added(rig.widget)
+    await model.added(rig.gadget)
+    model.revealServiceLogs()
+    #expect(rig.revealed.last == [rig.paths.logDir(rig.widget), rig.paths.logDir(rig.gadget)])
+}

@@ -152,9 +152,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // With no credential there is no one to ask about.
         guard accountInfo.source != nil else {
             accountInfo.login = nil
+            accountInfo.lookupFailed = false
             return
         }
-        accountInfo.login = try? await account.currentLogin()
+        do {
+            accountInfo.login = try await account.currentLogin()
+            accountInfo.lookupFailed = false
+        } catch {
+            accountInfo.login = nil
+            accountInfo.lookupFailed = true
+        }
     }
 
     private func showSetup(startAtChoose: Bool) {
@@ -182,12 +189,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func showSettings() {
         let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""
-        let logs = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Logs")
+        let model = self.model!
         settingsWindow.show {
             SettingsView(
                 model: model, account: accountInfo, version: version,
                 onSignIn: { [weak self] in self?.showSetup(startAtChoose: false) },
-                onShowLogs: { NSWorkspace.shared.activateFileViewerSelecting([logs]) },
+                onShowLogs: { model.revealServiceLogs() },
                 onQuit: { NSApp.terminate(nil) })
         }
     }

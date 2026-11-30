@@ -362,6 +362,12 @@ public final class AppModel {
     public func revealServiceLog(_ runner: Runner) {
         services.reveal([services.paths.logDir(runner.status.config)])
     }
+    /// Settings' logs link: the service-log folders of the runners Helmr manages, or Helmr's own
+    /// folder while there are none.
+    public func revealServiceLogs() {
+        let folders = statuses.map { services.paths.logDir($0.config) }
+        services.reveal(folders.isEmpty ? [services.paths.helmrDir] : folders)
+    }
     public func revealLogs(_ runner: Runner) {
         let config = runner.status.config
         services.reveal([services.paths.diagDir(config), services.paths.logDir(config)])

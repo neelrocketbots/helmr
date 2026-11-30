@@ -81,11 +81,13 @@ public struct RunnerPageContent: View {
                 IconButton(symbol: "plus", label: "Add Runner", action: actions.add)
                 IconButton(symbol: "gearshape", label: "Settings", action: actions.settings)
             }
+            // The remove question is modal: answer it before pausing or removing again.
             IconButton(symbol: isPaused ? "play.fill" : "pause.fill",
-                       label: isPaused ? "Resume Runner" : "Pause Runner", disabled: isBusy) {
+                       label: isPaused ? "Resume Runner" : "Pause Runner", disabled: isBusy || confirmingRemove) {
                 isPaused ? actions.resume(runner.id) : actions.pause(runner.id)
             }
-            IconButton(symbol: "trash", label: "Remove Runner", role: .destructive, disabled: isBusy) {
+            IconButton(symbol: "trash", label: "Remove Runner", role: .destructive,
+                       disabled: isBusy || confirmingRemove) {
                 confirmingRemove = true
             }
         }

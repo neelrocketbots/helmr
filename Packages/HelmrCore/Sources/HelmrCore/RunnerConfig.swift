@@ -73,8 +73,10 @@ public struct HelmrPaths: Sendable {
         self.home = home
     }
 
+    /// `~/.helmr`, which holds every runner's folder.
+    public var helmrDir: URL { home.appendingPathComponent(".helmr") }
     public func runnerRoot(_ config: RunnerConfig) -> URL {
-        home.appendingPathComponent(".helmr").appendingPathComponent(config.slug)
+        helmrDir.appendingPathComponent(config.slug)
     }
     public func diagDir(_ config: RunnerConfig) -> URL {
         runnerRoot(config).appendingPathComponent("_diag")

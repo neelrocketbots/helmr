@@ -7,6 +7,8 @@ import SwiftUI
 public final class AccountInfo {
     public var login: String?
     public var source: CredentialSource?
+    /// The last lookup of the login failed, so `login` is unknown rather than absent.
+    public var lookupFailed = false
     public init() {}
 }
 
@@ -67,11 +69,18 @@ public struct SettingsView: View {
 
     private var gitHub: some View {
         Form {
-            LabeledContent("Account", value: account.login ?? "Not connected")
+            LabeledContent("Account", value: accountText)
             LabeledContent("Connected with", value: sourceText)
             Button("Sign In Again…", action: onSignIn)
         }
         .formStyle(.grouped)
+    }
+
+    private var accountText: String {
+        if let login = account.login { return login }
+        // A credential is in use; GitHub just did not say whose it is.
+        if account.source != nil, account.lookupFailed { return "Connected (GitHub could not be reached)" }
+        return "Not connected"
     }
 
     private var sourceText: String {
