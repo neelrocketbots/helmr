@@ -1,0 +1,7 @@
+.build/
+build/
+*.xcodeproj
+Local.xcconfig
+.DS_Store
+.worktrees/
+.superpowers/

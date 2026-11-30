@@ -1,0 +1,2 @@
+// Local.xcconfig is untracked. It holds DEVELOPMENT_TEAM = <team id>.
+#include? "../Local.xcconfig"

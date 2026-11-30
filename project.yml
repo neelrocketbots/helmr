@@ -1,0 +1,32 @@
+name: Helmr
+options:
+  bundleIdPrefix: app.helmr
+  deploymentTarget:
+    macOS: "14.0"
+configFiles:
+  Debug: Config/Base.xcconfig
+  Release: Config/Base.xcconfig
+packages:
+  HelmrCore:
+    path: Packages/HelmrCore
+targets:
+  Helmr:
+    type: application
+    platform: macOS
+    sources: [App]
+    dependencies:
+      - package: HelmrCore
+    info:
+      path: App/Info.plist
+      properties:
+        LSUIElement: true
+        CFBundleDisplayName: Helmr
+        CFBundleShortVersionString: "0.1.0"
+        CFBundleVersion: "1"
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: app.helmr.Helmr
+        SWIFT_VERSION: "6.0"
+        ARCHS: arm64
+        ENABLE_HARDENED_RUNTIME: YES
+        CODE_SIGN_STYLE: Automatic
