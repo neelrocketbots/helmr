@@ -256,9 +256,9 @@ private struct Rig {
 private final class Box<Value>: @unchecked Sendable { var value: Value? }
 
 /// Waits, up to about two seconds, until `condition` holds.
-private func until(_ condition: () -> Bool) async {
+private func until(_ condition: () async -> Bool) async {
     for _ in 0..<2000 {
-        if condition() { return }
+        if await condition() { return }
         try? await Task.sleep(for: .milliseconds(1))
     }
 }
@@ -458,4 +458,46 @@ private func until(_ condition: () -> Bool) async {
     rig.clock.advance(60)
     #expect(await supervisor.tick().state == .online)
     #expect(rig.github.tokenCalls == 3)
+}
+
+// MARK: - The last of Start and Stop wins (fix round 2)
+
+@Test func aStopAfterAQueuedStartWins() async throws {
+    let rig = Rig()
+    rig.github.runnerResult = .success(nil)
+    let supervisor = rig.supervisor()
+    let starting = Box<Task<Void, any Error>>()
+    rig.registrar.duringConfigure = {
+        starting.value = Task { try await supervisor.start() }
+        await until { await supervisor.queuedOperationCount == 1 } // Start waits for this tick
+        try? await supervisor.stop()
+    }
+
+    _ = await supervisor.tick()
+    rig.registrar.duringConfigure = nil
+    try await starting.value?.value
+    #expect(rig.service.current == .notLoaded)
+    #expect(!rig.service.calls.contains("install"))
+    #expect(!rig.service.calls.contains("load"))
+    #expect(await supervisor.tick(forceRemote: true).state == .stopped)
+}
+
+@Test func aStartAfterAStopWins() async throws {
+    let rig = Rig()
+    rig.github.runnerResult = .success(nil)
+    let supervisor = rig.supervisor()
+    let starting = Box<Task<Void, any Error>>()
+    rig.registrar.duringConfigure = { [github = rig.github] in
+        try? await supervisor.stop()
+        starting.value = Task { try await supervisor.start() }
+        await until { await supervisor.queuedOperationCount == 1 }
+        github.runnerResult = .success(RemoteRunner(id: 9, name: "Mac-widget", isOnline: true, busy: false))
+    }
+
+    _ = await supervisor.tick()
+    rig.registrar.duringConfigure = nil
+    try await starting.value?.value
+    #expect(rig.service.current == ServiceStatus(loaded: true, pid: 100))
+    #expect(Array(rig.service.calls.suffix(2)) == ["install", "load"])
+    #expect(await supervisor.tick().state == .online)
 }

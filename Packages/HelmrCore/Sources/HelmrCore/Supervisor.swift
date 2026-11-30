@@ -37,6 +37,9 @@ public actor Supervisor {
     private let now: @Sendable () -> Date
 
     private var userStopped: Bool
+    /// Counts calls to `stop()`. A `start()` that waited for its turn gives up if a Stop came
+    /// in meanwhile, so the user's last action wins.
+    private var stopCount = 0
     /// Set by `remove()` and never cleared: a removed runner is never touched again.
     private var removed = false
     private var watchQueue: Bool
@@ -59,6 +62,9 @@ public actor Supervisor {
     private var idleWaiters: [CheckedContinuation<Void, Never>] = []
     private var last: Snapshot?
     private var lastJob: String?
+
+    /// How many calls wait in `acquire()` for their turn. Lets tests queue a call behind a tick.
+    var queuedOperationCount: Int { idleWaiters.count }
 
     /// The wait before the next GitHub check, given the state the last tick reported.
     public static func interval(after state: RunnerState?) -> TimeInterval {
@@ -335,12 +341,14 @@ public actor Supervisor {
     // MARK: User actions
 
     /// Waits for a running tick to finish, then installs and loads the agent.
-    /// Does nothing while the repository is public or after `remove()`.
+    /// Does nothing while the repository is public, after `remove()`, or when the user pressed
+    /// Stop while this call waited.
     public func start() async throws {
         guard !removed else { return }
+        let stopsBefore = stopCount
         await acquire()
         defer { release() }
-        guard !removed else { return }
+        guard !removed, stopCount == stopsBefore else { return }
         userStopped = false
         resetRetries()
         lastRemoteCheck = nil
@@ -356,6 +364,7 @@ public actor Supervisor {
     /// `await` and loads nothing.
     public func stop() async throws {
         userStopped = true
+        stopCount += 1
         try await service.unload(config)
         reloadOwed = false
         unloadedForReload = false
