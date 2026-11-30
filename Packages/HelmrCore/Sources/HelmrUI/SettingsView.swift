@@ -7,8 +7,11 @@ import SwiftUI
 public final class AccountInfo {
     /// Why the last lookup of the login failed.
     public enum Problem: Equatable, Sendable {
-        /// GitHub rejected the credential, or there was none to send.
+        /// GitHub rejected the credential.
         case rejected
+        /// A credential source is chosen, but it gave no credential to send (the Keychain item is
+        /// gone, or the GitHub CLI is signed out), so GitHub was never asked.
+        case missing
         /// GitHub did not answer: the network, its rate limit or a server error.
         case unreachable
     }
@@ -28,6 +31,29 @@ public final class AccountInfo {
         problem = nil
     }
 
+    /// Looks up who `source`'s credential belongs to. `token` gives the credential in use and
+    /// `login` asks GitHub with it.
+    public func refresh(source: CredentialSource?, token: () async -> String?,
+                        login: () async throws -> String) async {
+        self.source = source
+        // With no credential there is no one to ask about.
+        guard source != nil else {
+            noCredential()
+            return
+        }
+        // GitHub never sees a missing credential, so it cannot have rejected it.
+        guard await token() != nil else {
+            self.login = nil
+            problem = .missing
+            return
+        }
+        do {
+            lookupSucceeded(try await login())
+        } catch {
+            lookupFailed(error)
+        }
+    }
+
     public func lookupFailed(_ error: any Error) {
         login = nil
         problem = switch error as? GitHubError {
@@ -43,6 +69,7 @@ public final class AccountInfo {
         if let login { return login }
         switch problem {
         case .rejected: return "Not signed in (GitHub rejected the sign-in)"
+        case .missing: return "Not signed in"
         // A credential is in use; GitHub just did not say whose it is.
         case .unreachable where source != nil: return "Connected (GitHub could not be reached)"
         default: return "Not connected"

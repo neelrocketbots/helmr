@@ -27,6 +27,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var statusItem: StatusItemController!
     private var setupServices: ((_ onAdded: @escaping (RunnerConfig) async -> Void) -> SetupServices)!
     private var account: GitHubAccountClient!
+    private var credentials: CredentialSwitch!
     private var settings: SettingsStore!
     private let accountInfo = AccountInfo()
     private let setupWindow = HostedWindow(title: "Add Runner")
@@ -99,6 +100,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let loginItem: any LoginItemControlling = inert ? InertLoginItem() : MainAppLoginItem()
 
         self.settings = settings
+        self.credentials = credentials
         account = GitHubAccountClient(transport: transport)
         model = AppModel(services: AppServices(
             fleet: fleet, settings: settings, history: history, paths: paths,
@@ -148,17 +150,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func refreshAccount() async {
-        accountInfo.source = settings.credentialSource
-        // With no credential there is no one to ask about.
-        guard accountInfo.source != nil else {
-            accountInfo.noCredential()
-            return
-        }
-        do {
-            accountInfo.lookupSucceeded(try await account.currentLogin())
-        } catch {
-            accountInfo.lookupFailed(error)
-        }
+        await accountInfo.refresh(source: settings.credentialSource, token: { await credentials.token() },
+                                  login: { try await account.currentLogin() })
     }
 
     private func showSetup(startAtChoose: Bool) {
