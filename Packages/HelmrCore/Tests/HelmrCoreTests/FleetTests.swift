@@ -305,6 +305,24 @@ private func exitedPid() throws -> Int {
     #expect(seen)
 }
 
+/// A `WRITE ERROR:` line carries no event, yet Details must show it without waiting for a timed check.
+@Test func aLogErrorReachesDetailsByItself() async throws {
+    let rig = FleetRig()
+    rig.service.current = ServiceStatus(loaded: true, pid: Int(ProcessInfo.processInfo.processIdentifier))
+    let fleet = rig.fleet(watchEvents: true)
+    await fleet.add(rig.widget, paused: false, watchQueue: false)
+    try rig.appendLog(listening, for: rig.widget)
+    await fleet.refresh(rig.widget.serviceLabel) // attaches and arms the watchers
+
+    try rig.appendLog("[2026-11-29 01:00:00Z ERR  Terminal] WRITE ERROR: Failed to connect\n", for: rig.widget)
+    var seen = false
+    for _ in 0..<80 where !seen {
+        try await Task.sleep(for: .milliseconds(50))
+        seen = await fleet.statuses().first?.details.logLine == "Failed to connect"
+    }
+    #expect(seen)
+}
+
 /// A service pid that names no live process makes the exit watcher fire at once. The fleet
 /// refreshes for that exit once and does not re-arm the watcher for the same pid again.
 @Test func aDeadServicePidDoesNotCauseARefreshStorm() async throws {

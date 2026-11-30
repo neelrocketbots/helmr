@@ -155,3 +155,22 @@ private func waitFor(_ counter: Counter, atLeast count: Int = 1, seconds: Double
         watcher.cancel()
     }
 }
+
+@Test func tailerKeepsTheLastProblemUntilListeningOrANewFile() throws {
+    let dir = try tempDir()
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let log = dir.appendingPathComponent("Runner_20261129-003000-utc.log")
+    try append(listening, to: log)
+    let tailer = LogTailer(diagDir: dir)
+    _ = tailer.poll()
+
+    try append("[2026-11-29 01:00:00Z ERR  Terminal] WRITE ERROR: Failed to connect\n", to: log)
+    #expect(tailer.poll().snapshot.lastProblem == "Failed to connect")
+    try append(listening, to: log)
+    #expect(tailer.poll().snapshot.lastProblem == nil)
+
+    try append("[2026-11-29 01:05:00Z ERR  Terminal] WRITE ERROR: Again\n", to: log)
+    #expect(tailer.poll().snapshot.lastProblem == "Again")
+    try append(listening, to: dir.appendingPathComponent("Runner_20261129-010000-utc.log"))
+    #expect(tailer.poll().snapshot.lastProblem == nil)
+}

@@ -352,7 +352,9 @@ public actor Fleet {
         defer { releaseTurn(entry) }
         guard entries[label] === entry else { return }
         let reading = entry.tailer.poll()
-        if reading.events.isEmpty, entry.tailer.currentFile == entry.watchedFile { return } // nothing Helmr knows
+        // Nothing Helmr knows: no event, the same file, and no new error line for Details.
+        if reading.events.isEmpty, entry.tailer.currentFile == entry.watchedFile,
+           reading.snapshot.lastProblem == entry.status.details.logLine { return }
         await process(entry, reading: reading, check: .tick(forceRemote: false))
     }
 
