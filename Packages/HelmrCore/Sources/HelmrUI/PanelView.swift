@@ -15,6 +15,8 @@ public struct PanelActions {
     public var openRepository: (AppModel.Runner) -> Void = { _ in }
     public var openRunnerSettings: (AppModel.Runner) -> Void = { _ in }
     public var revealLogs: (AppModel.Runner) -> Void = { _ in }
+    public var revealRunnerLog: (AppModel.Runner) -> Void = { _ in }
+    public var revealServiceLog: (AppModel.Runner) -> Void = { _ in }
     public var openEntry: (HistoryEntry) -> Void = { _ in }
 
     public init() {}
@@ -73,25 +75,28 @@ struct AnswerHeader: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text(question.uppercased())
-                .font(.caption2)
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
-                .truncationMode(.middle)
-            HStack(alignment: .firstTextBaseline, spacing: 7) {
-                Image(systemName: answer.symbolName)
-                    .foregroundStyle(answer.tone.color)
-                    .accessibilityHidden(true)
-                Text(answer.headline)
-                    .font(.title3.weight(.bold))
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            if let reason = answer.reason {
-                Text(Phrase.clip(reason))
+            VStack(alignment: .leading, spacing: 4) {
+                Text(question.uppercased())
+                    .font(.caption2)
                     .foregroundStyle(.secondary)
-                    .lineLimit(5)
-                    .fixedSize(horizontal: false, vertical: true)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                HStack(alignment: .firstTextBaseline, spacing: 7) {
+                    Image(systemName: answer.symbolName)
+                        .foregroundStyle(answer.tone.color)
+                        .accessibilityHidden(true)
+                    Text(answer.headline)
+                        .font(.title3.weight(.bold))
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                if let reason = answer.reason {
+                    Text(Phrase.clip(reason))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(5)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
+            .accessibilityElement(children: .combine)
             if let fix = answer.fix, let onFix {
                 fixButton(fix, onFix)
                     .padding(.top, 4)
@@ -100,7 +105,6 @@ struct AnswerHeader: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, PanelMetrics.inset)
         .padding(.vertical, 10)
-        .accessibilityElement(children: .combine)
     }
 
     @ViewBuilder private func fixButton(_ fix: FixAction, _ onFix: @escaping (FixAction) -> Void) -> some View {
@@ -209,6 +213,8 @@ public struct PanelView: View {
         actions.openRepository = { model.openRepository($0) }
         actions.openRunnerSettings = { model.openRunnerSettings($0) }
         actions.revealLogs = { model.revealLogs($0) }
+        actions.revealRunnerLog = { model.revealRunnerLog($0) }
+        actions.revealServiceLog = { model.revealServiceLog($0) }
         actions.openEntry = { model.open($0) }
         return actions
     }

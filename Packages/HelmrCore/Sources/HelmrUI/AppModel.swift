@@ -298,6 +298,12 @@ public final class AppModel {
     public func open(_ entry: HistoryEntry) {
         if let url = entry.url { services.open(url) }
     }
+    public func revealRunnerLog(_ runner: Runner) {
+        services.reveal([services.paths.diagDir(runner.status.config)])
+    }
+    public func revealServiceLog(_ runner: Runner) {
+        services.reveal([services.paths.logDir(runner.status.config)])
+    }
     public func revealLogs(_ runner: Runner) {
         let config = runner.status.config
         services.reveal([services.paths.diagDir(config), services.paths.logDir(config)])

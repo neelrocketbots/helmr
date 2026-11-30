@@ -12,6 +12,9 @@ public struct RunnerPageContent: View {
     let actions: PanelActions
 
     @State private var confirmingRemove = false
+    /// The user closed Details while the runner is bad. Forgotten when it stops being bad, and
+    /// never stored: the saved preference only follows the toggle outside that case.
+    @State private var closedWhileBad = false
 
     public init(runner: AppModel.Runner, canGoBack: Bool, isBusy: Bool, detailsOpen: Binding<Bool>, now: Date,
                 formatTime: @escaping (Date) -> String, actions: PanelActions) {
@@ -26,7 +29,8 @@ public struct RunnerPageContent: View {
 
     private var isPaused: Bool { runner.status.state == .stopped }
     /// Details open by themselves when something is wrong.
-    private var showsDetails: Bool { detailsOpen || runner.answer.tone == .bad }
+    private var isBad: Bool { runner.answer.tone == .bad }
+    private var showsDetails: Bool { isBad ? !closedWhileBad : detailsOpen }
 
     public var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -53,6 +57,9 @@ public struct RunnerPageContent: View {
             }
         }
         .frame(width: PanelMetrics.width)
+        .onChange(of: runner.answer.tone) { _, tone in
+            if tone != .bad { closedWhileBad = false }
+        }
     }
 
     // MARK: Pieces
@@ -175,7 +182,7 @@ public struct RunnerPageContent: View {
         VStack(alignment: .leading, spacing: 4) {
             Divider()
             Button {
-                detailsOpen.toggle()
+                if isBad { closedWhileBad.toggle() } else { detailsOpen.toggle() }
             } label: {
                 HStack {
                     sectionTitle("Details")
@@ -201,9 +208,13 @@ public struct RunnerPageContent: View {
                     }
                     GridRow {
                         Text("Logs").foregroundStyle(.secondary)
-                        Button("Show in Finder") { actions.revealLogs(runner) }
-                            .buttonStyle(.plain)
-                            .foregroundStyle(.tint)
+                        HStack(spacing: 10) {
+                            Button("Runner log") { actions.revealRunnerLog(runner) }
+                            Button("Service log") { actions.revealServiceLog(runner) }
+                        }
+                        .buttonStyle(.plain)
+                        .foregroundStyle(.tint)
+                        .accessibilityHint("Shows in Finder")
                     }
                 }
                 .font(.callout)

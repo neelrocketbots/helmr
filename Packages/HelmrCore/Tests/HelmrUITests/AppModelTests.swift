@@ -278,3 +278,14 @@ import HelmrCore
     await model.didWake()
     #expect(rig.github.runnerCalls > before)
 }
+
+@MainActor @Test func eachLogLinkRevealsItsOwnFolder() async throws {
+    let rig = ModelRig()
+    let model = rig.model()
+    await model.added(rig.widget)
+    let runner = try #require(model.runners.first)
+
+    model.revealRunnerLog(runner)
+    model.revealServiceLog(runner)
+    #expect(rig.revealed == [[rig.paths.diagDir(rig.widget)], [rig.paths.logDir(rig.widget)]])
+}
