@@ -1,0 +1,242 @@
+import HelmrCore
+import SwiftUI
+
+/// One runner: the answer, links to its job, its history, and details on request.
+public struct RunnerPageContent: View {
+    let runner: AppModel.Runner
+    let canGoBack: Bool
+    let isBusy: Bool
+    @Binding var detailsOpen: Bool
+    let now: Date
+    let formatTime: (Date) -> String
+    let actions: PanelActions
+
+    @State private var confirmingRemove = false
+
+    public init(runner: AppModel.Runner, canGoBack: Bool, isBusy: Bool, detailsOpen: Binding<Bool>, now: Date,
+                formatTime: @escaping (Date) -> String, actions: PanelActions) {
+        self.runner = runner
+        self.canGoBack = canGoBack
+        self.isBusy = isBusy
+        _detailsOpen = detailsOpen
+        self.now = now
+        self.formatTime = formatTime
+        self.actions = actions
+    }
+
+    private var isPaused: Bool { runner.status.state == .stopped }
+    /// Details open by themselves when something is wrong.
+    private var showsDetails: Bool { detailsOpen || runner.answer.tone == .bad }
+
+    public var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            topRow
+            if confirmingRemove {
+                removeConfirmation
+            } else {
+                AnswerHeader(question: "\(runner.name) · will my next job run?", answer: runner.answer) { fix in
+                    actions.fix(fix, runner.id)
+                }
+                if runner.status.state.isBusy { jobLine }
+                Divider()
+                row("Repository") {
+                    LinkText(text: "\(runner.status.config.owner)/\(runner.status.config.repo)") {
+                        actions.openRepository(runner)
+                    }
+                }
+                Divider()
+                row("Runner") {
+                    LinkText(text: runner.status.config.runnerName) { actions.openRunnerSettings(runner) }
+                }
+                if !runner.history.isEmpty { recent }
+                details
+            }
+        }
+        .frame(width: PanelMetrics.width)
+    }
+
+    // MARK: Pieces
+
+    private var topRow: some View {
+        HStack(spacing: 2) {
+            if canGoBack {
+                Button(action: actions.back) {
+                    Label("All runners", systemImage: "chevron.left")
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(.tint)
+            } else {
+                Text("Helmr").font(.headline).foregroundStyle(.secondary)
+            }
+            Spacer()
+            if !canGoBack {
+                // No list to go back to, so its two controls live here.
+                IconButton(symbol: "plus", label: "Add Runner", action: actions.add)
+                IconButton(symbol: "gearshape", label: "Settings", action: actions.settings)
+            }
+            IconButton(symbol: isPaused ? "play.fill" : "pause.fill",
+                       label: isPaused ? "Resume Runner" : "Pause Runner", disabled: isBusy) {
+                isPaused ? actions.resume(runner.id) : actions.pause(runner.id)
+            }
+            IconButton(symbol: "trash", label: "Remove Runner", role: .destructive, disabled: isBusy) {
+                confirmingRemove = true
+            }
+        }
+        .padding(.leading, PanelMetrics.inset)
+        .padding(.trailing, 8)
+        .padding(.top, 8)
+    }
+
+    private var removeConfirmation: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Remove this runner?").font(.title3.weight(.bold))
+            Text("Helmr stops \(runner.name)’s runner and removes its registration from GitHub. Jobs that ask for it will wait until another runner takes them.")
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            Button("Remove and Delete Folder", role: .destructive) {
+                confirmingRemove = false
+                actions.remove(runner.id, true)
+            }
+            .frame(maxWidth: .infinity)
+            Button("Remove, Keep Folder") {
+                confirmingRemove = false
+                actions.remove(runner.id, false)
+            }
+            .frame(maxWidth: .infinity)
+            Button("Cancel", role: .cancel) { confirmingRemove = false }
+                .frame(maxWidth: .infinity)
+                .keyboardShortcut(.cancelAction)
+        }
+        .buttonStyle(.bordered)
+        .padding(PanelMetrics.inset)
+    }
+
+    private var jobLine: some View {
+        HStack(spacing: 4) {
+            if let job = runner.status.job {
+                LinkText(text: job.name) { actions.openJob(runner) }
+            }
+            if let startedAt = runner.status.jobStartedAt {
+                Text("· \(Phrase.running(since: startedAt, now: now))").foregroundStyle(.secondary)
+            }
+            if let job = runner.status.job {
+                Text("·").foregroundStyle(.secondary)
+                LinkText(text: "run #\(job.runNumber)") { actions.openJob(runner) }
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, PanelMetrics.inset)
+        .padding(.bottom, 10)
+    }
+
+    private func row(_ label: String, @ViewBuilder value: () -> some View) -> some View {
+        HStack {
+            Text(label).foregroundStyle(.secondary)
+            Spacer(minLength: 8)
+            value()
+        }
+        .padding(.horizontal, PanelMetrics.inset)
+        .padding(.vertical, 6)
+    }
+
+    private func sectionTitle(_ title: String) -> some View {
+        Text(title.uppercased()).font(.caption2).foregroundStyle(.secondary)
+    }
+
+    private var recent: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Divider()
+            sectionTitle("Recent")
+                .padding(.horizontal, PanelMetrics.inset)
+                .padding(.top, 6)
+            ForEach(Array(runner.history.enumerated()), id: \.offset) { _, entry in
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Text(when(entry.date)).foregroundStyle(.secondary).frame(width: 52, alignment: .leading)
+                    Image(systemName: symbol(for: entry.kind)).font(.caption).foregroundStyle(.secondary)
+                        .accessibilityLabel(accessibilityWord(for: entry.kind))
+                    if entry.url != nil {
+                        LinkText(text: entry.text) { actions.openEntry(entry) }
+                    } else {
+                        Text(entry.text).lineLimit(2)
+                    }
+                    Spacer(minLength: 0)
+                    if let duration = entry.duration {
+                        Text(Phrase.duration(duration)).foregroundStyle(.secondary).monospacedDigit()
+                    }
+                }
+                .font(.callout)
+                .padding(.horizontal, PanelMetrics.inset)
+            }
+            Spacer().frame(height: 5)
+        }
+    }
+
+    private var details: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Divider()
+            Button {
+                detailsOpen.toggle()
+            } label: {
+                HStack {
+                    sectionTitle("Details")
+                    Spacer()
+                    Image(systemName: showsDetails ? "chevron.down" : "chevron.right")
+                        .font(.caption2).foregroundStyle(.secondary)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .padding(.horizontal, PanelMetrics.inset)
+            .padding(.top, 6)
+            .accessibilityLabel(showsDetails ? "Hide details" : "Show details")
+
+            if showsDetails {
+                Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 10, verticalSpacing: 3) {
+                    ForEach(DetailRows.rows(for: runner.status, now: now, formatTime: formatTime)) { item in
+                        GridRow {
+                            Text(item.label).foregroundStyle(.secondary)
+                            Text(item.value).font(.callout.monospaced()).textSelection(.enabled)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                    GridRow {
+                        Text("Logs").foregroundStyle(.secondary)
+                        Button("Show in Finder") { actions.revealLogs(runner) }
+                            .buttonStyle(.plain)
+                            .foregroundStyle(.tint)
+                    }
+                }
+                .font(.callout)
+                .padding(.horizontal, PanelMetrics.inset)
+            }
+            Spacer().frame(height: 8)
+        }
+    }
+
+    // MARK: Words
+
+    /// Today's entries show the time; older ones show the day.
+    private func when(_ date: Date) -> String {
+        Calendar.current.isDate(date, inSameDayAs: now)
+            ? date.formatted(date: .omitted, time: .shortened)
+            : date.formatted(.dateTime.day().month(.abbreviated))
+    }
+
+    private func symbol(for kind: HistoryEntry.Kind) -> String {
+        switch kind {
+        case .jobSucceeded: "checkmark"
+        case .jobFailed: "xmark"
+        case .repaired: "wrench.and.screwdriver"
+        case .problem: "exclamationmark.triangle"
+        }
+    }
+
+    private func accessibilityWord(for kind: HistoryEntry.Kind) -> String {
+        switch kind {
+        case .jobSucceeded: "Succeeded"
+        case .jobFailed: "Failed"
+        case .repaired: "Repaired"
+        case .problem: "Problem"
+        }
+    }
+}

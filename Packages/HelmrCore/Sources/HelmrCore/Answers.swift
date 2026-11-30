@@ -1,7 +1,7 @@
 import Foundation
 
 /// The one thing the user can do about a runner's state.
-public enum FixAction: Equatable, Sendable {
+public enum FixAction: Equatable, Hashable, Sendable {
     case signInAgain
     case retry
     case start
