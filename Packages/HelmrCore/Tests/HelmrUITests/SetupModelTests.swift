@@ -229,3 +229,22 @@ import HelmrCore
     model.search = "  "
     #expect(model.filtered.count == 3)
 }
+
+@MainActor @Test func theChecklistShowsDoneCurrentAndWaiting() {
+    let before = SetupModel.checklist(current: nil)
+    #expect(before.map(\.state) == [.current, .waiting, .waiting, .waiting, .waiting])
+    #expect(before.first?.title == "Checking the repository…")
+
+    let midway = SetupModel.checklist(current: .registering)
+    #expect(midway.map(\.state) == [.done, .done, .current, .waiting, .waiting])
+    #expect(midway.map(\.title) == [
+        "Checked the repository",
+        "Runner downloaded and verified",
+        "Registering with GitHub…",
+        "Start the runner",
+        "Wait for GitHub to see it",
+    ])
+
+    let last = SetupModel.checklist(current: .confirming)
+    #expect(last.last == StepRow(title: "Waiting for GitHub to see it…", state: .current))
+}

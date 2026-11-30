@@ -239,3 +239,38 @@ public final class SetupModel {
         stage = .choose
     }
 }
+
+/// One line of the live checklist the setup window shows while it works.
+public struct StepRow: Identifiable, Equatable {
+    public enum State { case done, current, waiting }
+    public var title: String
+    public var state: State
+    public var id: String { title }
+
+    public init(title: String, state: State) {
+        self.title = title
+        self.state = state
+    }
+}
+
+public extension SetupModel {
+    /// Each step's wording when it is done, under way, and still to come.
+    private static let wording: [(step: RunnerSetup.Step, done: String, current: String, waiting: String)] = [
+        (.checking, "Checked the repository", "Checking the repository…", "Check the repository"),
+        (.installing, "Runner downloaded and verified", "Downloading and verifying the runner…",
+         "Download and verify the runner"),
+        (.registering, "Registered with GitHub", "Registering with GitHub…", "Register with GitHub"),
+        (.starting, "Started the runner", "Starting the runner…", "Start the runner"),
+        (.confirming, "GitHub sees the runner", "Waiting for GitHub to see it…", "Wait for GitHub to see it"),
+    ]
+
+    /// Before the first step is reported, the first line counts as under way.
+    static func checklist(current: RunnerSetup.Step?) -> [StepRow] {
+        let position = current?.rawValue ?? 0
+        return wording.map { item in
+            if item.step.rawValue < position { return StepRow(title: item.done, state: .done) }
+            if item.step.rawValue == position { return StepRow(title: item.current, state: .current) }
+            return StepRow(title: item.waiting, state: .waiting)
+        }
+    }
+}
