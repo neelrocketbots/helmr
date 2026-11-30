@@ -29,26 +29,33 @@ public struct RepoChoice: Identifiable, Equatable, Sendable {
     public var gh: GHCLI?
     public var keychain: any TokenStoring
     public var credentials: CredentialSwitch
-    public var account: any GitHubAccountAPI
+    /// An account client that signs in with this token, and with nothing else. Setup checks a
+    /// candidate credential through it before saving or switching to anything.
+    public var makeAccount: (_ token: @escaping @Sendable () async -> String?) -> any GitHubAccountAPI
     public var settings: SettingsStore
     /// This Mac's name, for the default runner name.
     public var hostName: String
     /// Runs the real setup for one runner, reporting each step.
     public var runSetup: @Sendable (RunnerConfig, @escaping @Sendable (RunnerSetup.Step) -> Void) async throws -> Void
     public var onAdded: (RunnerConfig) async -> Void
+    /// A credential was checked and is now in use.
+    public var onSignedIn: () async -> Void
 
     public init(gh: GHCLI?, keychain: any TokenStoring, credentials: CredentialSwitch,
-                account: any GitHubAccountAPI, settings: SettingsStore, hostName: String,
+                makeAccount: @escaping (_ token: @escaping @Sendable () async -> String?) -> any GitHubAccountAPI,
+                settings: SettingsStore, hostName: String,
                 runSetup: @escaping @Sendable (RunnerConfig, @escaping @Sendable (RunnerSetup.Step) -> Void) async throws -> Void,
-                onAdded: @escaping (RunnerConfig) async -> Void) {
+                onAdded: @escaping (RunnerConfig) async -> Void,
+                onSignedIn: @escaping () async -> Void = {}) {
         self.gh = gh
         self.keychain = keychain
         self.credentials = credentials
-        self.account = account
+        self.makeAccount = makeAccount
         self.settings = settings
         self.hostName = hostName
         self.runSetup = runSetup
         self.onAdded = onAdded
+        self.onSignedIn = onSignedIn
     }
 }
 
@@ -91,8 +98,9 @@ public final class SetupModel {
     public init(services: SetupServices, startAtChoose: Bool) {
         self.services = services
         self.startAtChoose = startAtChoose
-        // The GitHub CLI is the default when it is installed; otherwise the token field is.
-        source = services.settings.credentialSource ?? (services.gh == nil ? .pastedToken : .githubCLI)
+        // The GitHub CLI is the default when it is installed. Without it the token field is the
+        // only way in, whatever was used before.
+        source = services.gh == nil ? .pastedToken : (services.settings.credentialSource ?? .githubCLI)
     }
 
     // MARK: Derived
@@ -129,66 +137,93 @@ public final class SetupModel {
 
     /// Call when the window opens. With a stored credential it goes straight to the list.
     public func begin() async {
-        if startAtChoose { await connect() }
+        guard startAtChoose else { return }
+        if services.settings.credentialSource == .githubCLI, services.gh == nil {
+            connectError = "Helmr cannot find the GitHub CLI. Install it with “brew install gh”, or paste a token."
+            return
+        }
+        await connect()
     }
 
+    /// Checks the chosen credential, and only then saves it and puts it in use. A credential
+    /// GitHub rejects changes nothing: the one in use, the Keychain and the stored source stay.
     public func connect() async {
         guard !isConnecting else { return }
         isConnecting = true
         connectError = nil
         defer { isConnecting = false }
 
+        // The candidate, and what using it would take.
+        let provider: CredentialProvider
+        let candidate: @Sendable () async -> String?
+        var tokenToSave: String?
         switch source {
         case .githubCLI:
             guard let gh = services.gh else {
                 connectError = "The GitHub CLI is not installed. Install it with “brew install gh” and run “gh auth login”, or paste a token instead."
                 return
             }
-            let provider = CredentialProvider(source: .githubCLI, keychain: services.keychain, gh: gh)
-            guard await provider.token() != nil else {
+            let cli = CredentialProvider(source: .githubCLI, keychain: services.keychain, gh: gh)
+            guard await cli.token() != nil else {
                 connectError = "The GitHub CLI is not signed in. Run “gh auth login” in Terminal, or paste a token instead."
                 return
             }
-            await services.credentials.use(provider)
+            provider = cli
+            candidate = { await cli.token() }
         case .pastedToken:
             let token = pastedToken.trimmingCharacters(in: .whitespacesAndNewlines)
             let stored = services.keychain.token(account: KeychainTokenStore.account)
-            guard !token.isEmpty || (startAtChoose && stored != nil) else {
+            if !token.isEmpty {
+                tokenToSave = token
+                candidate = { token }
+            } else if startAtChoose, let stored {
+                candidate = { stored }
+            } else {
                 connectError = "Paste a token first."
                 return
             }
-            if !token.isEmpty {
-                do {
-                    try services.keychain.save(token, account: KeychainTokenStore.account)
-                } catch {
-                    connectError = "The token could not be saved to the Keychain: \(error.localizedDescription)"
-                    return
-                }
-            }
-            pastedToken = ""
-            await services.credentials.use(
-                CredentialProvider(source: .pastedToken, keychain: services.keychain, gh: nil))
+            provider = CredentialProvider(source: .pastedToken, keychain: services.keychain, gh: nil)
         }
 
+        let account = services.makeAccount(candidate)
+        let found: [RepoSummary]
         do {
-            login = try await services.account.currentLogin()
-            let existing = Set(services.settings.runners.map(\.slug))
-            repositories = try await services.account.adminRepositories().map {
-                RepoChoice(owner: $0.owner, name: $0.name, isPrivate: $0.isPrivate,
-                           hasRunner: existing.contains("\($0.owner)-\($0.name)"))
-            }
+            login = try await account.currentLogin()
+            found = try await account.adminRepositories()
         } catch let error as GitHubError {
-            connectError = error.explanation
-            stage = .connect
+            fail(error.explanation)
             return
         } catch {
-            connectError = error.localizedDescription
-            stage = .connect
+            fail(error.localizedDescription)
             return
         }
+
+        if let tokenToSave {
+            do {
+                try services.keychain.save(tokenToSave, account: KeychainTokenStore.account)
+            } catch {
+                fail("The token could not be saved to the Keychain: \(error.localizedDescription)")
+                return
+            }
+            pastedToken = ""
+        }
+        await services.credentials.use(provider)
         services.settings.credentialSource = source
+
+        let existing = Set(services.settings.runners.map(\.slug))
+        repositories = found.map {
+            RepoChoice(owner: $0.owner, name: $0.name, isPrivate: $0.isPrivate,
+                       hasRunner: existing.contains("\($0.owner)-\($0.name)"))
+        }
         selectedID = repositories.first(where: \.selectable)?.id
         stage = .choose
+        await services.onSignedIn()
+    }
+
+    private func fail(_ message: String) {
+        login = nil
+        connectError = message
+        stage = .connect
     }
 
     public func addRunner() async {

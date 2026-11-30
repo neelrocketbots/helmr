@@ -118,6 +118,34 @@ import HelmrCore
     #expect(rig.notifier.posts.count == 1) // coming back online is not news
 }
 
+@MainActor @Test func seeWhatHappenedAcknowledgesTheRepair() async {
+    let rig = ModelRig()
+    let model = rig.model()
+    rig.settings.add(rig.widget)
+    await model.load()
+    model.start(runTimer: false)
+    defer { model.stop() }
+    let id = rig.widget.serviceLabel
+
+    rig.github.runnerResult = .success(nil) // GitHub dropped the registration
+    await rig.fleet.refresh(id)
+    #expect(await eventually { rig.notifier.posts.count == 1 })
+    rig.github.runnerResult = .success(RemoteRunner(id: 9, name: "Mac-widget", isOnline: true, busy: false))
+    rig.clock.advance(60)
+    await model.refresh(forceRemote: true)
+    #expect(model.runners.first?.answer.fix == .showHistory)
+    #expect(!model.detailsOpen)
+
+    await model.perform(.showHistory, for: id)
+    #expect(model.runners.first?.answer.fix == nil) // the notice is gone
+    #expect(model.runners.first?.answer.reason == "Online and waiting for work.")
+    #expect(model.detailsOpen)
+    #expect(model.runners.first?.history.first?.text == "Re-registered by Helmr") // still in Recent
+
+    await model.refresh(forceRemote: true)
+    #expect(model.runners.first?.answer.fix == nil) // and it stays acknowledged
+}
+
 @MainActor @Test func turningBadNotifiesOnceAndRespectsTheSetting() async {
     let rig = ModelRig()
     let model = rig.model()
@@ -186,6 +214,35 @@ import HelmrCore
     #expect(asked == 1)
 }
 
+@MainActor @Test func signingInAgainLetsAStuckRepairTryAgain() async {
+    let rig = ModelRig()
+    let model = rig.model()
+    rig.github.runnerResult = .success(nil)          // the registration is gone
+    rig.github.tokenResult = .failure(.unauthorized) // and GitHub rejects Helmr's credential
+    await model.added(rig.widget)                    // attempt 1
+    rig.clock.advance(60)
+    await model.refresh()                            // attempt 2
+    rig.clock.advance(300)
+    await model.refresh()                            // attempt 3, then it gives up
+    #expect(model.runners.first?.status.attention == .credentialRejected)
+    #expect(model.runners.first?.answer.fix == .signInAgain)
+    rig.clock.advance(3600)
+    await model.refresh(forceRemote: true)
+    #expect(model.runners.first?.answer.fix == .signInAgain) // a refresh alone changes nothing
+    #expect(rig.github.tokenCalls == 3)
+
+    // The user signs in again; GitHub lists the runner once it is registered.
+    rig.github.tokenResult = .success("REG")
+    rig.registrar.afterConfigure = { [github = rig.github] in
+        github.runnerResult = .success(RemoteRunner(id: 9, name: "Mac-widget", isOnline: true, busy: false))
+    }
+    await model.credentialChanged()
+    await model.refresh()
+    #expect(rig.github.tokenCalls == 4)
+    #expect(["Yes", "Not yet, fixing it"].contains(model.runners.first?.answer.headline ?? ""))
+    #expect(model.runners.first?.status.attention == nil)
+}
+
 @MainActor @Test func fixActionsDoWhatTheySay() async {
     let rig = ModelRig()
     let model = rig.model()
@@ -204,6 +261,7 @@ import HelmrCore
 
     await model.perform(.showHistory, for: id)
     #expect(model.selectedID == id)
+    #expect(model.detailsOpen) // the page shows what happened
 
     var explained = 0
     model.onExplainPublicBlock = { explained += 1 }
@@ -244,6 +302,26 @@ import HelmrCore
     model.setOpenAtLogin(false)
     #expect(model.openAtLogin) // unchanged, because the system refused
     #expect(model.actionError != nil)
+}
+
+@MainActor @Test func theFirstRunnerTurnsOnOpenAtLoginOnce() async {
+    let rig = ModelRig()
+    let model = rig.model()
+    #expect(!model.openAtLogin)
+    await model.added(rig.widget)
+    #expect(rig.loginItem.changes == [true])
+    #expect(model.openAtLogin && rig.loginItem.isEnabled)
+    #expect(rig.settings.loginItemRegistered)
+
+    model.setOpenAtLogin(false) // the user turns it off in Settings
+    await model.added(rig.gadget)
+    #expect(rig.loginItem.changes == [true, false]) // never turned back on
+    #expect(!model.openAtLogin)
+
+    let relaunched = rig.model() // nor after a relaunch
+    await relaunched.load()
+    await relaunched.added(RunnerConfig(owner: "acme", repo: "gizmo", runnerName: "Mac-gizmo", labels: ["gizmo"]))
+    #expect(rig.loginItem.changes == [true, false])
 }
 
 @MainActor @Test func linksOpenTheRightPlaces() async throws {

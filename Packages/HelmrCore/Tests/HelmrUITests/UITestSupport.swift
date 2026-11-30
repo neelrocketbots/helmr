@@ -11,7 +11,10 @@ import HelmrCore
 @MainActor final class FakeLoginItem: LoginItemControlling {
     var isEnabled = false
     var error: (any Error)?
+    /// Every change asked for, in order.
+    var changes: [Bool] = []
     func setEnabled(_ enabled: Bool) throws {
+        changes.append(enabled)
         if let error { throw error }
         isEnabled = enabled
     }

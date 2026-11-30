@@ -143,6 +143,23 @@ public final class AppModel {
         await services.fleet.refresh(config.serviceLabel, forceRemote: true)
         await sync()
         selectedID = config.serviceLabel
+        openAtLoginOnce()
+    }
+
+    /// Supervision resumes after a restart only if Helmr opens at login. It is turned on once,
+    /// after the first runner; the Settings switch turns it off for good.
+    private func openAtLoginOnce() {
+        guard !services.settings.loginItemRegistered else { return }
+        services.settings.loginItemRegistered = true
+        if !services.loginItem.isEnabled { setOpenAtLogin(true) }
+    }
+
+    /// The user signed in again: a repair given up on a rejected credential tries again, and
+    /// every runner asks GitHub at once.
+    public func credentialChanged() async {
+        await settingChange?.value
+        await services.fleet.credentialChanged()
+        await sync()
     }
 
     // MARK: Updates
@@ -271,7 +288,13 @@ public final class AppModel {
         case .explainPublicBlock: onExplainPublicBlock?()
         case .checkAgain:
             await act(on: id) { await services.fleet.refresh(id, forceRemote: true) }
-        case .showHistory: selectedID = id
+        case .showHistory:
+            // The repair is acknowledged: its notice goes and Details open. The page's Recent
+            // list already records it.
+            repairedAt[id] = nil
+            selectedID = id
+            detailsOpen = true
+            rebuild()
         }
     }
 

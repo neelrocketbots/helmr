@@ -102,10 +102,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         model.onSignIn = { [weak self] in self?.showSetup(startAtChoose: false) }
         model.onExplainPublicBlock = { [weak self] in self?.explainPublicBlock() }
 
-        let account = self.account!
-        setupServices = { onAdded in
+        let model = self.model!
+        setupServices = { [weak self] onAdded in
             SetupServices(
-                gh: gh, keychain: keychain, credentials: credentials, account: account, settings: settings,
+                gh: gh, keychain: keychain, credentials: credentials,
+                // A throwaway transport, so a candidate credential is checked without touching
+                // the one in use.
+                makeAccount: { token in GitHubAccountClient(transport: GitHubTransport(token: token)) },
+                settings: settings,
                 hostName: Host.current().localizedName ?? "Mac",
                 runSetup: { config, progress in
                     try await RunnerSetup(
@@ -115,7 +119,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                         registrar: registrar, service: service
                     ).run(config, progress: progress)
                 },
-                onAdded: onAdded)
+                onAdded: onAdded,
+                onSignedIn: {
+                    // Not tied to the setup window: closing it must not cancel the fleet's check.
+                    Task { @MainActor in
+                        await model.credentialChanged()
+                        await self?.refreshAccount()
+                    }
+                })
         }
 
         statusItem = StatusItemController(
@@ -138,6 +149,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func showSetup(startAtChoose: Bool) {
+        // Sign In always means the Connect step. An open window at another stage is closed
+        // first, as if the user had closed it, and opened again at Connect.
+        if !startAtChoose, setupWindow.isOpen, setupModel?.stage != .connect {
+            setupWindow.close()
+        }
         if !setupWindow.isOpen {
             let model = self.model!
             setupModel = SetupModel(services: setupServices { config in await model.added(config) },

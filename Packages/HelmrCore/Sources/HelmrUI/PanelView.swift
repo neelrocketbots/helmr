@@ -228,6 +228,8 @@ public struct PanelView: View {
                         runner: runner, canGoBack: model.canGoBack, isBusy: model.busyActions.contains(runner.id),
                         detailsOpen: $model.detailsOpen, now: timeline.date,
                         formatTime: { $0.formatted(date: .omitted, time: .shortened) }, actions: actions)
+                    // Its own identity per runner, so the page's local state never carries over.
+                    .id(runner.id)
                 } else {
                     RunnerListContent(runners: model.runners, overall: model.overall, now: timeline.date,
                                       actions: actions)

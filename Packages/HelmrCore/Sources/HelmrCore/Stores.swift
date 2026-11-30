@@ -111,6 +111,13 @@ public struct SettingsStore {
         nonmutating set { defaults.set(newValue, forKey: "notify") }
     }
 
+    /// Helmr turned "open at login" on by itself, after the first runner was added. It does
+    /// that once only, so a user who turns it off later is never overruled.
+    public var loginItemRegistered: Bool {
+        get { defaults.bool(forKey: "loginItemRegistered") }
+        nonmutating set { defaults.set(newValue, forKey: "loginItemRegistered") }
+    }
+
     public var detailsOpen: Bool {
         get { defaults.bool(forKey: "detailsOpen") }
         nonmutating set { defaults.set(newValue, forKey: "detailsOpen") }

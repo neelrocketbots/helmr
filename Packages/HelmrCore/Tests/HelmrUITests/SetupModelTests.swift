@@ -4,6 +4,26 @@ import HelmrCore
 @testable import HelmrTestSupport
 @testable import HelmrUI
 
+/// Remembers the token every candidate account offered, in order.
+private final class TokenLog: @unchecked Sendable {
+    private let lock = NSLock()
+    private var tokens: [String?] = []
+    var all: [String?] { lock.withLock { tokens } }
+    func append(_ token: String?) { lock.withLock { tokens.append(token) } }
+}
+
+/// The rig's fake account, reached through the candidate credential setup is checking.
+private struct CandidateAccount: GitHubAccountAPI {
+    let base: FakeAccount
+    let token: @Sendable () async -> String?
+    let log: TokenLog
+    func currentLogin() async throws -> String {
+        log.append(await token())
+        return try await base.currentLogin()
+    }
+    func adminRepositories() async throws -> [RepoSummary] { try await base.adminRepositories() }
+}
+
 @MainActor private final class SetupRig {
     let suite = "helmr-setup-\(UUID().uuidString)"
     let defaults: UserDefaults
@@ -17,6 +37,8 @@ import HelmrCore
     var setupError: (any Error)?
     var setupDelay: Duration = .zero
     var added: [RunnerConfig] = []
+    var signedIn = 0
+    let candidates = TokenLog()
 
     init() {
         defaults = UserDefaults(suiteName: suite)!
@@ -34,7 +56,9 @@ import HelmrCore
     func model(startAtChoose: Bool = false) -> SetupModel {
         let gh = hasCLI ? GHCLI(executable: URL(fileURLWithPath: "/opt/homebrew/bin/gh"), commands: ghCommands) : nil
         return SetupModel(services: SetupServices(
-            gh: gh, keychain: keychain, credentials: credentials, account: account, settings: settings,
+            gh: gh, keychain: keychain, credentials: credentials,
+            makeAccount: { [account, candidates] token in CandidateAccount(base: account, token: token, log: candidates) },
+            settings: settings,
             hostName: "Example’s MacBook Pro",
             // Runs on the main actor, so it can read and write the rig directly.
             runSetup: { @MainActor [weak self] config, progress in
@@ -44,7 +68,8 @@ import HelmrCore
                 if self.setupDelay > .zero { try await Task.sleep(for: self.setupDelay) }
                 if let error = self.setupError { throw error }
             },
-            onAdded: { [weak self] in self?.added.append($0) }), startAtChoose: startAtChoose)
+            onAdded: { [weak self] in self?.added.append($0) },
+            onSignedIn: { [weak self] in self?.signedIn += 1 }), startAtChoose: startAtChoose)
     }
 }
 
@@ -66,6 +91,7 @@ import HelmrCore
     #expect(model.canAdd)
     #expect(rig.settings.credentialSource == .githubCLI)
     #expect(await rig.credentials.token() == "gho_example")
+    #expect(rig.signedIn == 1) // the app is told, so the fleet looks again
 }
 
 @MainActor @Test func connectWithoutACredentialExplains() async {
@@ -100,17 +126,56 @@ import HelmrCore
     #expect(rig.keychain.token(account: KeychainTokenStore.account) == "github_pat_example")
     #expect(model.pastedToken.isEmpty) // not kept in memory after use
     #expect(rig.settings.credentialSource == .pastedToken)
+    #expect(await rig.credentials.token() == "github_pat_example")
+    #expect(rig.candidates.all == ["github_pat_example"]) // checked before it was saved
+    #expect(rig.signedIn == 1)
     let stored = rig.defaults.persistentDomain(forName: rig.suite) ?? [:]
     #expect(!stored.values.contains { "\($0)".contains("github_pat_example") })
 }
 
-@MainActor @Test func aRejectedTokenExplainsAndStays() async {
+@MainActor @Test func aRejectedTokenExplainsAndStays() async throws {
     let rig = SetupRig()
+    // A working pasted token is in use.
+    try rig.keychain.save("github_pat_old", account: KeychainTokenStore.account)
+    rig.settings.credentialSource = .pastedToken
+    await rig.credentials.use(CredentialProvider(source: .pastedToken, keychain: rig.keychain, gh: nil))
     rig.account.login = .failure(.unauthorized)
     let model = rig.model()
+
+    model.source = .pastedToken
+    model.pastedToken = "github_pat_wrong"
     await model.connect()
     #expect(model.stage == .connect)
     #expect(model.connectError == GitHubError.unauthorized.explanation)
+    #expect(rig.candidates.all == ["github_pat_wrong"]) // the new token was the one checked
+    #expect(rig.keychain.token(account: KeychainTokenStore.account) == "github_pat_old")
+    #expect(await rig.credentials.token() == "github_pat_old")
+    #expect(rig.settings.credentialSource == .pastedToken)
+
+    model.source = .githubCLI
+    await model.connect()
+    #expect(model.stage == .connect)
+    #expect(rig.candidates.all.last == "gho_example")
+    #expect(await rig.credentials.token() == "github_pat_old") // still the old credential
+    #expect(rig.keychain.token(account: KeychainTokenStore.account) == "github_pat_old")
+    #expect(rig.settings.credentialSource == .pastedToken)
+    #expect(rig.signedIn == 0)
+}
+
+@MainActor @Test func withoutTheCLIATokenCanAlwaysBePasted() async {
+    let rig = SetupRig()
+    rig.hasCLI = false
+    rig.settings.credentialSource = .githubCLI // set up with the CLI, which has since gone
+    let model = rig.model(startAtChoose: true)
+    #expect(model.source == .pastedToken)
+    await model.begin()
+    #expect(model.stage == .connect)
+    #expect(model.connectError?.contains("cannot find the GitHub CLI") == true)
+
+    model.pastedToken = "github_pat_example"
+    await model.connect()
+    #expect(model.stage == .choose)
+    #expect(rig.settings.credentialSource == .pastedToken)
 }
 
 @MainActor @Test func startingAtChooseConnectsQuietly() async {
