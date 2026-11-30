@@ -1,10 +1,157 @@
+import AppKit
+import HelmrCore
+import HelmrUI
 import SwiftUI
 
 @main
 struct HelmrApp: App {
+    @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
+
     var body: some Scene {
-        MenuBarExtra("Helmr", systemImage: "circle.dashed") {
-            Button("Quit Helmr") { NSApplication.shared.terminate(nil) }
+        // The app lives in the menu bar; its windows are opened by the delegate.
+        Settings { EmptyView() }
+    }
+}
+
+/// Builds the real services and connects the model to the menu bar and the windows.
+@MainActor
+final class AppDelegate: NSObject, NSApplicationDelegate {
+    private var model: AppModel!
+    private var statusItem: StatusItemController!
+    private var setupServices: ((_ onAdded: @escaping (RunnerConfig) async -> Void) -> SetupServices)!
+    private var account: GitHubAccountClient!
+    private var settings: SettingsStore!
+    private let accountInfo = AccountInfo()
+    private let setupWindow = HostedWindow(title: "Add Runner")
+    private let settingsWindow = HostedWindow(title: "Helmr Settings")
+    private var setupModel: SetupModel?
+    private var wakeObserver: (any NSObjectProtocol)?
+    /// A launch check: build everything, then quit without touching the system.
+    private let smoke = CommandLine.arguments.contains("--smoke")
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        build()
+
+        if smoke {
+            // A launch check: no window, no permission prompt, no fleet activity.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2) { NSApp.terminate(nil) }
+            return
         }
+
+        wakeObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didWakeNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in await self?.model.didWake() }
+        }
+        Task {
+            await model.load()
+            model.start()
+            await refreshAccount()
+            if settings.runners.isEmpty {
+                showSetup(startAtChoose: settings.credentialSource != nil)
+            }
+        }
+    }
+
+    private func build() {
+        let paths = HelmrPaths()
+        let commands = ProcessCommandRunner()
+        let settings = SettingsStore()
+        let keychain = KeychainTokenStore()
+        let gh = GHCLI.locate().map { GHCLI(executable: $0, commands: commands) }
+        let credentials = CredentialSwitch(
+            settings.credentialSource.map { CredentialProvider(source: $0, keychain: keychain, gh: gh) })
+        // One transport for the app's life, so every client shares its ETag cache.
+        let transport = GitHubTransport(token: { await credentials.token() },
+                                        invalidateToken: { await credentials.invalidate() })
+        let service = LaunchAgentService(paths: paths, commands: commands)
+        let registrar = Registrar(paths: paths, commands: commands)
+        let history = HistoryStore(fileURL: paths.historyFile)
+        let fleet = Fleet(FleetEnvironment(
+            paths: paths, service: service, registrar: registrar, history: history,
+            makeGitHub: { GitHubClient(owner: $0.owner, repo: $0.repo, transport: transport) }))
+        let notifier = UserNotifier()
+        if !smoke { notifier.requestPermission() }
+        let loginItem: any LoginItemControlling = smoke ? InertLoginItem() : MainAppLoginItem()
+
+        self.settings = settings
+        account = GitHubAccountClient(transport: transport)
+        model = AppModel(services: AppServices(
+            fleet: fleet, settings: settings, history: history, paths: paths,
+            notifier: notifier, loginItem: loginItem,
+            sleepGuard: SleepGuard(asserter: IOPMSleepAsserter(), isOnACPower: PowerSource.isOnACPower),
+            isOnACPower: PowerSource.isOnACPower, now: { Date() },
+            open: { NSWorkspace.shared.open($0) },
+            reveal: { NSWorkspace.shared.activateFileViewerSelecting($0) },
+            formatTime: { $0.formatted(date: .omitted, time: .shortened) }))
+        model.onSignIn = { [weak self] in self?.showSetup(startAtChoose: false) }
+        model.onExplainPublicBlock = { [weak self] in self?.explainPublicBlock() }
+
+        let account = self.account!
+        setupServices = { onAdded in
+            SetupServices(
+                gh: gh, keychain: keychain, credentials: credentials, account: account, settings: settings,
+                hostName: Host.current().localizedName ?? "Mac",
+                runSetup: { config, progress in
+                    try await RunnerSetup(
+                        paths: paths,
+                        github: GitHubClient(owner: config.owner, repo: config.repo, transport: transport),
+                        installer: RunnerInstaller(cacheDir: paths.cacheDir, commands: commands),
+                        registrar: registrar, service: service
+                    ).run(config, progress: progress)
+                },
+                onAdded: onAdded)
+        }
+
+        statusItem = StatusItemController(
+            model: model,
+            onAdd: { [weak self] in
+                guard let self else { return }
+                self.showSetup(startAtChoose: self.settings.credentialSource != nil)
+            },
+            onSettings: { [weak self] in self?.showSettings() })
+    }
+
+    private func refreshAccount() async {
+        accountInfo.source = settings.credentialSource
+        accountInfo.login = try? await account.currentLogin()
+    }
+
+    private func showSetup(startAtChoose: Bool) {
+        if !setupWindow.isOpen {
+            let model = self.model!
+            setupModel = SetupModel(services: setupServices { config in await model.added(config) },
+                                    startAtChoose: startAtChoose)
+            setupWindow.onClose = { [weak self] in
+                self?.setupModel?.cancel() // closing the window cancels a setup under way
+                self?.setupModel = nil
+                Task { await self?.refreshAccount() }
+            }
+        }
+        guard let setupModel else { return }
+        setupWindow.show { [setupWindow] in
+            SetupView(model: setupModel, onClose: { setupWindow.close() })
+        }
+    }
+
+    private func showSettings() {
+        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""
+        let logs = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Logs")
+        settingsWindow.show {
+            SettingsView(
+                model: model, account: accountInfo, version: version,
+                onSignIn: { [weak self] in self?.showSetup(startAtChoose: false) },
+                onShowLogs: { NSWorkspace.shared.activateFileViewerSelecting([logs]) },
+                onQuit: { NSApp.terminate(nil) })
+        }
+    }
+
+    private func explainPublicBlock() {
+        let alert = NSAlert()
+        alert.messageText = "Why Helmr stops the runner of a public repository"
+        alert.informativeText = "Anyone can open a pull request against a public repository. With a self-hosted runner, that pull request’s workflow would run on this Mac as you, with access to your files and your keychain. GitHub advises against self-hosted runners on public repositories for this reason. Make the repository private again to use its runner."
+        alert.addButton(withTitle: "OK")
+        NSApp.activate()
+        alert.runModal()
     }
 }
