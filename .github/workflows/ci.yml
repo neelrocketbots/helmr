@@ -1,0 +1,69 @@
+# Runs the core tests, builds the app and checks that it launches.
+#
+# GitHub-hosted runners only: this repository is public, so its jobs must never run on a
+# self-hosted runner (a pull request from a fork could run any code there).
+
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+# A newer push to the same pull request or branch cancels the run it supersedes.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  # Xcode 26 on the macos-26 image (see actions/runner-images, images/macos/macos-26-arm64-Readme.md).
+  XCODE_APP: /Applications/Xcode_26.6.app
+
+jobs:
+  test:
+    name: Tests and launch check
+    runs-on: macos-26
+    timeout-minutes: 45
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Select Xcode 26
+        run: |
+          if [[ ! -d "$XCODE_APP" ]]; then
+            echo "::error::$XCODE_APP is not on this runner image. Installed:"
+            ls -d /Applications/Xcode*.app
+            exit 1
+          fi
+          sudo xcode-select --switch "$XCODE_APP/Contents/Developer"
+          xcodebuild -version
+          swift --version
+
+      # The gated tests (HELMR_LAUNCHD_TESTS, HELMR_KEYCHAIN_TESTS) stay off.
+      - name: Run the core tests
+        run: swift test --package-path Packages/HelmrCore
+
+      - name: Install XcodeGen
+        run: |
+          brew install xcodegen
+          xcodegen --version
+
+      - name: Build the app (Debug, signed ad hoc)
+        run: |
+          xcodegen generate
+          xcodebuild -project Helmr.xcodeproj -scheme Helmr -configuration Debug \
+            -derivedDataPath build CODE_SIGN_IDENTITY=- build
+
+      # Builds everything, shows no window, touches nothing, and exits 0 after two seconds.
+      - name: Launch check
+        timeout-minutes: 2
+        run: build/Build/Products/Debug/Helmr.app/Contents/MacOS/Helmr --smoke
