@@ -117,10 +117,7 @@ public final class LogTailer {
                 skipCutLine = false // the first line of a tail read is cut off mid-line
                 continue
             }
-            if let event = RunnerLogParser.event(fromLine: line) {
-                snapshot.apply(event)
-                if reportEvents { events.append(event) }
-            }
+            if let event = snapshot.apply(line: line), reportEvents { events.append(event) }
         }
         return (snapshot, events)
     }

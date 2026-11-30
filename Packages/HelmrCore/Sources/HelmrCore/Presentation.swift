@@ -80,6 +80,9 @@ public enum DetailRows {
             gitHub = "not asked yet"
         }
         rows.append(DetailRow(label: "GitHub says", value: gitHub))
+        if let logLine = details.logLine {
+            rows.append(DetailRow(label: "Log", value: logLine))
+        }
 
         if let version = status.runnerVersion {
             rows.append(DetailRow(label: "Runner version", value: version))

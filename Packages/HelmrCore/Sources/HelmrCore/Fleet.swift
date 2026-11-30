@@ -275,7 +275,9 @@ public actor Fleet {
         for event in snapshot.events {
             environment.history.append(Self.historyEntry(for: event, at: environment.now()), for: label)
         }
-        let pid = snapshot.details.pid
+        var details = snapshot.details
+        details.logLine = reading.snapshot.lastProblem
+        let pid = details.pid
         if !entry.factsRead || pid != entry.factsPid {
             entry.factsRead = true
             entry.factsPid = pid
@@ -286,7 +288,7 @@ public actor Fleet {
         entry.status = RunnerStatus(
             config: entry.config, state: snapshot.state, job: job, jobStartedAt: jobStartedAt,
             queuedMatchingJobs: snapshot.queuedMatchingJobs, checkedAt: snapshot.checkedAt,
-            attention: snapshot.attention, details: snapshot.details,
+            attention: snapshot.attention, details: details,
             runnerVersion: runnerVersion, processStartedAt: entry.processStartedAt)
 
         if environment.watchEvents { armWatchers(entry, pid: pid) }

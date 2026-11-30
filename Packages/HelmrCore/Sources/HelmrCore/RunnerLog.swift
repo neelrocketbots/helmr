@@ -12,6 +12,12 @@ public enum RunnerLogEvent: Equatable, Sendable {
 /// Recognises the few listener log lines Helmr cares about. The texts come from the
 /// runner source (Runner.cs, JobDispatcher.cs, BrokerMessageListener.cs, SelfUpdater.cs).
 public enum RunnerLogParser {
+    /// The text after `WRITE ERROR: `, clipped to one line of at most 200 characters.
+    public static func problem(fromLine line: String) -> String? {
+        guard let marker = line.range(of: "WRITE ERROR: ") else { return nil }
+        return Phrase.clip(String(line[marker.upperBound...]), limit: 200)
+    }
+
     public static func event(fromLine line: String) -> RunnerLogEvent? {
         if line.contains("The runner registration has been deleted from the server") {
             return .registrationDeleted
@@ -39,8 +45,12 @@ public struct LogSnapshot: Equatable, Sendable {
     public var currentJob: String?
     public var registrationDeleted: Bool
     public var updating: Bool
+    /// The text of the newest `WRITE ERROR:` line, until the runner listens again.
+    public var lastProblem: String?
 
-    public init(currentJob: String? = nil, registrationDeleted: Bool = false, updating: Bool = false) {
+    public init(currentJob: String? = nil, registrationDeleted: Bool = false, updating: Bool = false,
+                lastProblem: String? = nil) {
+        self.lastProblem = lastProblem
         self.currentJob = currentJob
         self.registrationDeleted = registrationDeleted
         self.updating = updating
@@ -51,8 +61,18 @@ public struct LogSnapshot: Equatable, Sendable {
     public init(text: String) {
         self = .empty
         for line in text.split(separator: "\n", omittingEmptySubsequences: true) {
-            if let event = RunnerLogParser.event(fromLine: String(line)) { apply(event) }
+            apply(line: String(line))
         }
+    }
+
+    /// Folds one log line into the snapshot and returns the event it carried, if any.
+    /// `LogTailer` uses this too, so the problem text survives incremental reads.
+    @discardableResult
+    public mutating func apply(line: String) -> RunnerLogEvent? {
+        if let problem = RunnerLogParser.problem(fromLine: line) { lastProblem = problem }
+        guard let event = RunnerLogParser.event(fromLine: line) else { return nil }
+        apply(event)
+        return event
     }
 
     /// Folds one more log event into the snapshot. `LogTailer` (Task 14) uses this too.

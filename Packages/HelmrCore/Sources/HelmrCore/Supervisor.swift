@@ -29,9 +29,12 @@ public struct RunnerDetails: Sendable, Equatable {
     public var remoteCheckedAt: Date?
     /// When each re-registration attempt for the current loss was made.
     public var repairAttempts: [Date]
+    /// The newest error line in the runner's own log, until it listens again.
+    public var logLine: String?
 
     public init(pid: Int? = nil, lastExitCode: Int? = nil, loaded: Bool = false, remote: RemoteResult = .notAsked,
-                remoteCheckedAt: Date? = nil, repairAttempts: [Date] = []) {
+                remoteCheckedAt: Date? = nil, repairAttempts: [Date] = [], logLine: String? = nil) {
+        self.logLine = logLine
         self.pid = pid
         self.lastExitCode = lastExitCode
         self.loaded = loaded

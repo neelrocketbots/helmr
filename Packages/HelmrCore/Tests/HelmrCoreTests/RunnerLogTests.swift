@@ -65,3 +65,12 @@ private let noise = "[2026-11-29 00:32:30Z INFO JobDispatcher] Job request 96886
     #expect(snapshot.currentJob == "build and test")
     #expect(!snapshot.registrationDeleted) // that line is outside the tail
 }
+
+@Test func theLastErrorLineIsKeptUntilTheRunnerListensAgain() {
+    let error = "[2026-11-26 14:41:54Z ERR  Terminal] WRITE ERROR: Failed to create a session. The runner registration has been deleted from the server, please re-configure."
+    let listening = "[x INFO Terminal] WRITE LINE: 2026-11-29 00:30:01Z: Listening for Jobs"
+    #expect(LogSnapshot(text: error).lastProblem
+        == "Failed to create a session. The runner registration has been deleted from the server, please re-configure.")
+    #expect(LogSnapshot(text: [error, listening].joined(separator: "\n")).lastProblem == nil)
+    #expect(LogSnapshot(text: listening).lastProblem == nil)
+}

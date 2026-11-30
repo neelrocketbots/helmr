@@ -119,3 +119,13 @@ private let config = RunnerConfig(owner: "acme", repo: "widget", runnerName: "Ma
     #expect(text.body == "The runner is not connected to GitHub.")
     #expect(EventText.turnedBad(repo: "widget", answer: Answer(tone: .bad, headline: "No", reason: nil, fix: nil)).body == "No")
 }
+
+@Test func theLogRowAppearsOnlyWhenThereIsALogLine() {
+    func rows(_ line: String?) -> [DetailRow] {
+        let status = RunnerStatus(config: config, state: .online, checkedAt: now,
+                                  details: RunnerDetails(loaded: true, logLine: line))
+        return DetailRows.rows(for: status, now: now, formatTime: { _ in "" })
+    }
+    #expect(rows("Failed to connect").contains(DetailRow(label: "Log", value: "Failed to connect")))
+    #expect(!rows(nil).contains { $0.label == "Log" })
+}
