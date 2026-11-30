@@ -293,6 +293,8 @@ import HelmrCore
 
     rig.github.runnerResult = .success(RemoteRunner(id: 9, name: "Mac-widget", isOnline: true, busy: false))
     await model.added(rig.widget)
+    rig.registrar.configured = true
+    rig.registrar.agentID = 9 // provably Helmr's: only the failure keeps GitHub from being told
     rig.github.runnerResult = .failure(.transport("offline"))
     await model.remove(rig.widget.serviceLabel, deleteFolder: false)
     #expect(model.runners.isEmpty)
@@ -526,4 +528,55 @@ import HelmrCore
     #expect(rig.loginItem.changes == [true, true, false]) // never turned back on by Helmr
     #expect(!model.openAtLogin)
     #expect(rig.settings.loginItemRegistered)
+}
+
+@MainActor @Test func removeNeverAsksToDeleteARunnerThatMayBeAnotherMacs() async {
+    let rig = ModelRig()
+    rig.registrar.configured = true
+    rig.registrar.agentID = 5 // this folder registered runner 5; GitHub lists runner 9 under the name
+    let model = rig.model()
+    await model.added(rig.widget)
+    await model.remove(rig.widget.serviceLabel, deleteFolder: false)
+    #expect(model.runners.isEmpty)
+    #expect(rig.github.deleted.isEmpty)
+    #expect(model.actionError == "GitHub lists a runner named Mac-widget that may belong to another Mac, so Helmr left it there. "
+        + "If it is this Mac’s, remove it on the repository’s runner settings page.")
+}
+
+@MainActor @Test func aRemovalUnfinishedOnThisMacStaysPausedUntilRemoveFinishesIt() async {
+    let rig = ModelRig()
+    rig.registrar.configured = true
+    rig.registrar.agentID = 9
+    let model = rig.model()
+    await model.added(rig.widget)
+    let id = rig.widget.serviceLabel
+
+    rig.registrar.clearError = CocoaError(.fileWriteNoPermission)
+    await model.remove(id, deleteFolder: false)
+    #expect(rig.github.deleted == [9]) // GitHub was told
+    #expect(model.actionError?.contains("Press Remove again") == true)
+    #expect(model.runners.map(\.id) == [id])
+    #expect(rig.settings.runners == [rig.widget])
+    #expect(rig.settings.pausedRunners == [id])
+
+    await model.resume(id) // does nothing for it
+    await model.perform(.resume, for: id)
+    #expect(rig.settings.pausedRunners == [id]) // never unpaused
+    #expect(!rig.service.calls.contains("install"))
+    #expect(!rig.service.calls.contains("load"))
+    #expect(model.actionError?.contains("Press Remove again") == true)
+
+    let relaunched = rig.model() // nor after a relaunch
+    await relaunched.load()
+    await relaunched.resume(id)
+    #expect(rig.settings.pausedRunners == [id])
+    #expect(!rig.service.calls.contains("load"))
+
+    rig.registrar.clearError = nil
+    await model.remove(id, deleteFolder: false) // Remove again finishes the job
+    #expect(model.runners.isEmpty)
+    #expect(rig.settings.runners.isEmpty)
+    #expect(rig.settings.pausedRunners.isEmpty)
+    #expect(rig.settings.unfinishedRemovals.isEmpty)
+    #expect(model.actionError == nil)
 }

@@ -91,6 +91,13 @@ public struct SettingsStore {
         nonmutating set { defaults.set(newValue.sorted(), forKey: "pausedRunners") }
     }
 
+    /// Service labels of runners whose removal GitHub was told of but this Mac could not finish.
+    /// They stay paused, and Resume is refused for them, until Remove finishes the job.
+    public var unfinishedRemovals: Set<String> {
+        get { Set(defaults.stringArray(forKey: "unfinishedRemovals") ?? []) }
+        nonmutating set { defaults.set(newValue.sorted(), forKey: "unfinishedRemovals") }
+    }
+
     public var credentialSource: CredentialSource? {
         get { defaults.string(forKey: "credentialSource").flatMap(CredentialSource.init(rawValue:)) }
         nonmutating set { defaults.set(newValue?.rawValue, forKey: "credentialSource") }
@@ -137,6 +144,13 @@ public struct SettingsStore {
     public func remove(_ runner: RunnerConfig) {
         runners = runners.filter { $0.slug != runner.slug }
         setPaused(false, runner)
+        setRemovalUnfinished(false, runner)
+    }
+
+    public func setRemovalUnfinished(_ unfinished: Bool, _ runner: RunnerConfig) {
+        var set = unfinishedRemovals
+        if unfinished { set.insert(runner.serviceLabel) } else { set.remove(runner.serviceLabel) }
+        unfinishedRemovals = set
     }
 
     public func setPaused(_ paused: Bool, _ runner: RunnerConfig) {

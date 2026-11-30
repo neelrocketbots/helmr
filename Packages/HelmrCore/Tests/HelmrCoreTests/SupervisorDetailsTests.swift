@@ -148,7 +148,7 @@ private func until(_ condition: () async -> Bool) async {
     let rig = DetailsRig()
     rig.github.runnerResult = .success(nil)
     let supervisor = rig.supervisor()
-    let removal = Box<Task<Bool, any Error>>()
+    let removal = Box<Task<GitHubRemoval, any Error>>()
     rig.registrar.duringConfigure = { [service = rig.service] in
         removal.value = Task { try await supervisor.remove(deleteFolder: false) }
         await until { service.calls.contains("uninstall") }

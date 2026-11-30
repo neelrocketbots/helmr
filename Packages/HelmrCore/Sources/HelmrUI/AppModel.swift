@@ -262,6 +262,8 @@ public final class AppModel {
     private static func describe(_ error: any Error) -> String {
         switch error {
         case ServiceError.launchctl(let detail): "macOS refused: \(detail)"
+        case SupervisorError.removalUnfinished(let detail):
+            "Helmr could not finish removing this runner from this Mac: \(detail) It stays paused. \(finishRemoval)"
         case let error as GitHubError: error.explanation
         default: error.localizedDescription
         }
@@ -280,8 +282,15 @@ public final class AppModel {
         }
     }
 
+    private static let finishRemoval = "Press Remove again to finish."
+
     public func resume(_ id: String) async {
         guard let config = config(id) else { return }
+        // GitHub was told this runner is gone: starting it would only register it again.
+        guard !services.settings.unfinishedRemovals.contains(id) else {
+            actionError = "Helmr has not finished removing this runner. \(Self.finishRemoval)"
+            return
+        }
         await act(on: id) {
             try await services.fleet.resume(id)
             services.settings.setPaused(false, config)
@@ -294,17 +303,30 @@ public final class AppModel {
 
     public func remove(_ id: String, deleteFolder: Bool) async {
         guard let config = config(id) else { return }
-        var toldGitHub = true
+        var outcome: GitHubRemoval?
         await act(on: id) {
             // Paused first: a removal that fails leaves the runner listed and paused, also
             // after a relaunch, and Remove can be pressed again.
             services.settings.setPaused(true, config)
-            toldGitHub = try await services.fleet.remove(id, deleteFolder: deleteFolder)
+            do {
+                outcome = try await services.fleet.remove(id, deleteFolder: deleteFolder)
+            } catch let error as SupervisorError {
+                // GitHub was asked already: the runner must never start again, not even by Resume.
+                services.settings.setRemovalUnfinished(true, config)
+                throw error
+            }
             services.settings.remove(config)
         }
-        if actionError == nil, !toldGitHub {
+        guard actionError == nil else { return }
+        switch outcome {
+        case .notTold:
             actionError = "GitHub could not be told, so \(config.runnerName) may still be listed there as offline. "
                 + "Remove it on the repository’s runner settings page."
+        case .otherRunnerKept:
+            actionError = "GitHub lists a runner named \(config.runnerName) that may belong to another Mac, so Helmr left it there. "
+                + "If it is this Mac’s, remove it on the repository’s runner settings page."
+        case .deregistered, nil:
+            break
         }
     }
 

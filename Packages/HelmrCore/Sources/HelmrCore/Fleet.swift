@@ -403,13 +403,13 @@ public actor Fleet {
         await check(label, .reRegister)
     }
 
-    /// Returns true when GitHub confirmed the runner was deregistered. When the removal throws,
-    /// the runner stays in the fleet, paused, and its status is read again.
-    public func remove(_ label: String, deleteFolder: Bool) async throws -> Bool {
-        guard let entry = entries[label] else { return false }
-        let deregistered: Bool
+    /// Returns what GitHub was told, or nil for an unknown runner. When the removal throws, the
+    /// runner stays in the fleet, paused or with its removal unfinished, and its status is read again.
+    public func remove(_ label: String, deleteFolder: Bool) async throws -> GitHubRemoval? {
+        guard let entry = entries[label] else { return nil }
+        let outcome: GitHubRemoval
         do {
-            deregistered = try await entry.supervisor.remove(deleteFolder: deleteFolder)
+            outcome = try await entry.supervisor.remove(deleteFolder: deleteFolder)
         } catch {
             await refresh(label)
             throw error
@@ -419,7 +419,7 @@ public actor Fleet {
         order.removeAll { $0 == label }
         environment.history.forget(label)
         publish([])
-        return deregistered
+        return outcome
     }
 
     // MARK: The one timer

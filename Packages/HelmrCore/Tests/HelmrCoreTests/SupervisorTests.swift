@@ -312,14 +312,16 @@ private func stuckOnARejectedCredential(_ rig: Rig, _ supervisor: Supervisor) as
     let rig = Rig()
     rig.registrar.configured = true
     rig.registrar.agentID = 9 // the runner GitHub lists is the one this folder registered
-    #expect(try await rig.supervisor().remove(deleteFolder: false) == true)
+    #expect(try await rig.supervisor().remove(deleteFolder: false) == .deregistered)
     #expect(rig.github.deleted == [9])
     #expect(rig.service.calls == ["uninstall"])
     #expect(rig.registrar.clearCalls == 1)
 
     let offline = Rig()
+    offline.registrar.configured = true
+    offline.registrar.agentID = 9 // provably Helmr's: only the failure keeps GitHub from being told
     offline.github.runnerResult = .failure(.transport("offline"))
-    #expect(try await offline.supervisor().remove(deleteFolder: false) == false)
+    #expect(try await offline.supervisor().remove(deleteFolder: false) == .notTold)
     #expect(offline.registrar.clearCalls == 1) // local removal still happens
 }
 
@@ -358,7 +360,7 @@ private func until(_ condition: () async -> Bool) async {
     rig.github.runnerResult = .success(nil)
     rig.registrar.nextAgentID = 12
     let supervisor = rig.supervisor()
-    let removal = Box<Task<Bool, any Error>>()
+    let removal = Box<Task<GitHubRemoval, any Error>>()
     rig.registrar.duringConfigure = { [github = rig.github, service = rig.service] in
         removal.value = Task { try await supervisor.remove(deleteFolder: false) }
         await until { service.calls.contains("uninstall") }
@@ -367,7 +369,7 @@ private func until(_ condition: () async -> Bool) async {
     }
 
     _ = await supervisor.tick()
-    #expect(try await removal.value?.value == true)
+    #expect(try await removal.value?.value == .deregistered)
     #expect(rig.service.calls == ["unload", "uninstall"]) // no install, no load after Remove
     #expect(rig.github.deleted == [12]) // the registration config.sh just made is deleted too
     #expect(rig.registrar.clearCalls == 2)
@@ -767,7 +769,7 @@ private func until(_ condition: () async -> Bool) async {
         let rig = Rig()
         rig.registrar.configured = localID != nil
         rig.registrar.agentID = localID
-        #expect(try await rig.supervisor().remove(deleteFolder: false) == false) // GitHub could not be told
+        #expect(try await rig.supervisor().remove(deleteFolder: false) == .otherRunnerKept)
         #expect(rig.github.deleted.isEmpty)
         #expect(rig.service.calls == ["uninstall"])
         #expect(rig.registrar.clearCalls == 1) // this Mac's side is still removed
@@ -779,7 +781,7 @@ private func until(_ condition: () async -> Bool) async {
     rig.registrar.configured = true
     rig.registrar.agentID = 9
     rig.github.runnerResult = .success(RemoteRunner(id: 9, name: "Mac-widget", isOnline: false, busy: false))
-    #expect(try await rig.supervisor().remove(deleteFolder: false) == true)
+    #expect(try await rig.supervisor().remove(deleteFolder: false) == .deregistered)
     #expect(rig.github.deleted == [9])
     #expect(rig.registrar.clearCalls == 1)
 }
@@ -805,7 +807,7 @@ private func until(_ condition: () async -> Bool) async {
     rig.clock.advance(3600)
     #expect(await supervisor.tick(forceRemote: true).state == .stopped) // it never starts by itself
 
-    #expect(try await supervisor.remove(deleteFolder: false) == true) // Remove can be pressed again
+    #expect(try await supervisor.remove(deleteFolder: false) == .deregistered) // Remove can be pressed again
     #expect(rig.github.deleted == [9])
     #expect(rig.registrar.clearCalls == 1)
 }
@@ -815,7 +817,7 @@ private func until(_ condition: () async -> Bool) async {
     rig.github.runnerResult = .success(nil)
     let supervisor = rig.supervisor()
     let starting = Box<Task<Void, any Error>>()
-    let removal = Box<Task<Bool, any Error>>()
+    let removal = Box<Task<GitHubRemoval, any Error>>()
     rig.registrar.duringConfigure = { [service = rig.service] in
         starting.value = Task { try await supervisor.start() }
         await until { await supervisor.queuedOperationCount == 1 } // Start waits for this tick
@@ -832,4 +834,31 @@ private func until(_ condition: () async -> Bool) async {
     #expect(!rig.service.calls.contains("load"))
     rig.service.uninstallError = nil
     #expect(await supervisor.tick(forceRemote: true).state == .stopped)
+}
+
+// MARK: - A removal GitHub knows of but this Mac could not finish (fix round 1)
+
+@Test func aRemovalUnfinishedOnThisMacNeverComesBack() async throws {
+    let rig = Rig()
+    rig.registrar.configured = true
+    rig.registrar.agentID = 9
+    rig.registrar.clearError = CocoaError(.fileWriteNoPermission)
+    let supervisor = rig.supervisor()
+    await #expect(throws: SupervisorError.self) { try await supervisor.remove(deleteFolder: false) }
+    #expect(rig.github.deleted == [9]) // GitHub was told
+    #expect(rig.registrar.configured) // the registration files are still here
+
+    // GitHub no longer lists the runner. Nothing re-registers or starts it.
+    rig.clock.advance(3600)
+    #expect(await supervisor.tick(forceRemote: true).state == .stopped)
+    _ = await supervisor.reRegisterNow()
+    await #expect(throws: SupervisorError.self) { try await supervisor.start() } // Resume does nothing
+    #expect(rig.registrar.configureCalls == 0)
+    #expect(rig.github.tokenCalls == 0)
+    #expect(rig.service.calls == ["uninstall"])
+
+    rig.registrar.clearError = nil
+    #expect(try await supervisor.remove(deleteFolder: false) == .deregistered) // Remove again finishes
+    #expect(!rig.registrar.configured)
+    #expect(rig.registrar.clearCalls == 2)
 }

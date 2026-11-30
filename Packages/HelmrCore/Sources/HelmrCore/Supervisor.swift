@@ -7,6 +7,22 @@ public enum SupervisorEvent: Equatable, Sendable {
     case sessionCreateRemoved
 }
 
+/// What GitHub was told when Helmr removed a runner.
+public enum GitHubRemoval: Sendable, Equatable {
+    /// GitHub no longer lists the runner: Helmr deleted it there, or it was not listed.
+    case deregistered
+    /// GitHub could not be asked, or refused; the runner may still be listed there, offline.
+    case notTold
+    /// GitHub lists a runner with this name that Helmr cannot prove is this Mac's. It was left alone.
+    case otherRunnerKept
+}
+
+public enum SupervisorError: Error, Equatable {
+    /// GitHub was asked, but this Mac's registration files could not be deleted. The runner
+    /// stays paused and is never started again; Remove can be pressed again to finish.
+    case removalUnfinished(String)
+}
+
 /// Why a runner needs the user. Decides which fix the panel offers.
 public enum AttentionKind: String, Sendable, Equatable {
     /// GitHub rejected Helmr's token.
@@ -98,6 +114,9 @@ public actor Supervisor {
     /// Set by `remove()`: a removed runner is never touched again. Cleared only when the removal
     /// fails before GitHub was asked, which leaves the runner paused instead.
     private var removed = false
+    /// Why the last removal could not delete the registration files, after GitHub was asked.
+    /// While set, the runner is removed but not finished with: Start throws, Remove finishes it.
+    private var unfinishedRemoval: String?
     private var watchQueue: Bool
     private var remote: RemoteResult = .notAsked
     private var lastRemoteCheck: Date?
@@ -491,6 +510,7 @@ public actor Supervisor {
     /// Does nothing while the repository is public, after `remove()`, or when the user pressed
     /// Stop while this call waited.
     public func start() async throws {
+        if let unfinishedRemoval { throw SupervisorError.removalUnfinished(unfinishedRemoval) }
         guard !removed else { return }
         let stopsBefore = stopCount
         await acquire()
@@ -519,13 +539,13 @@ public actor Supervisor {
     }
 
     /// Unloads the agent, deregisters on GitHub when it can, and clears the local registration.
-    /// Returns false when GitHub could not be told; the runner then stays listed there as offline.
-    /// Only Helmr's own runner is deleted there: the one whose id `.runner` records. A runner
-    /// with this name that is not provably Helmr's is left alone, and false is returned.
+    /// Returns what GitHub was told. Only Helmr's own runner is deleted there: the one whose id
+    /// `.runner` records. A runner with this name that is not provably Helmr's is left alone.
     /// After this the supervisor never touches the runner again. When it throws before GitHub
     /// was asked, the runner is paused instead, so it never starts by itself and Remove can be
-    /// tried again.
-    public func remove(deleteFolder: Bool) async throws -> Bool {
+    /// tried again. When only the local registration could not be cleared, it throws
+    /// `SupervisorError.removalUnfinished`: the runner stays removed, and Remove can finish it.
+    public func remove(deleteFolder: Bool) async throws -> GitHubRemoval {
         removed = true
         stopCount += 1 // a Start waiting for its turn gives up, even if this removal fails
         do {
@@ -546,24 +566,33 @@ public actor Supervisor {
         }
         // Read before the local registration is cleared: it is what makes a runner Helmr's.
         let ownID = registrar.registeredAgentID(config)
-        var deregistered = false
+        var outcome = GitHubRemoval.notTold
         do {
             if let runner = try await github.runner(named: config.runnerName) {
                 if let ownID, runner.id == ownID {
                     try await github.deleteRunner(id: runner.id)
-                    deregistered = true
+                    outcome = .deregistered
+                } else {
+                    outcome = .otherRunnerKept
                 }
             } else {
-                deregistered = true
+                outcome = .deregistered
             }
         } catch {
-            deregistered = false
+            outcome = .notTold
         }
-        try registrar.clearLocalRegistration(config)
+        do {
+            try registrar.clearLocalRegistration(config)
+        } catch {
+            let message = Self.describe(error)
+            unfinishedRemoval = message
+            throw SupervisorError.removalUnfinished(message)
+        }
+        unfinishedRemoval = nil
         if deleteFolder {
             try? FileManager.default.removeItem(at: paths.runnerRoot(config))
         }
-        return deregistered
+        return outcome
     }
 
     /// A removal that failed before GitHub was asked: the runner stays, paused.

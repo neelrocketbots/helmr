@@ -276,7 +276,7 @@ private func exitedPid() throws -> Int {
     rig.history.append(HistoryEntry(date: rig.clock.date, kind: .repaired, text: "x"), for: rig.widget.serviceLabel)
     rig.registrar.configured = true
     rig.registrar.agentID = 9 // the runner GitHub lists is the one this folder registered
-    #expect(try await fleet.remove(rig.widget.serviceLabel, deleteFolder: false) == true)
+    #expect(try await fleet.remove(rig.widget.serviceLabel, deleteFolder: false) == .deregistered)
     #expect(await fleet.statuses().map(\.config) == [rig.gadget])
     #expect(rig.widgetHub.deleted == [9])
     #expect(rig.history.entries(for: rig.widget.serviceLabel).isEmpty)
@@ -286,7 +286,7 @@ private func exitedPid() throws -> Int {
     let fleet = FleetRig().fleet()
     await fleet.refresh("nope")
     try await fleet.pause("nope")
-    #expect(try await fleet.remove("nope", deleteFolder: true) == false)
+    #expect(try await fleet.remove("nope", deleteFolder: true) == nil)
     #expect(await fleet.statuses().isEmpty)
 }
 
