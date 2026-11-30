@@ -99,6 +99,7 @@ public struct RunnerSetup: Sendable {
         } catch {
             throw Failure.install(Self.detail(error))
         }
+        RunnerVersionReader.record(release.version, root: paths.runnerRoot(config))
 
         progress(.registering)
         let token = try await asking { try await github.registrationToken() }

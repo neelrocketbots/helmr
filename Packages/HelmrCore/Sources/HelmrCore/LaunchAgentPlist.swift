@@ -26,6 +26,11 @@ public enum LaunchAgentPlist {
         (try? PropertyListSerialization.propertyList(from: data, format: nil)) as? [String: Any]
     }
 
+    /// The folder the agent runs in, or nil when the data is not a plist or has none.
+    public static func workingDirectory(of data: Data) -> String? {
+        dictionary(data)?["WorkingDirectory"] as? String
+    }
+
     public static func hasSessionCreate(_ data: Data) -> Bool {
         dictionary(data)?["SessionCreate"] != nil
     }

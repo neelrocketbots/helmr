@@ -9,7 +9,10 @@ final class FakeCommands: CommandRunning, @unchecked Sendable {
         var environment: [String: String]
         var cwd: String?
     }
-    var calls: [Call] = []
+    /// Calls may arrive from several tasks at once, so the record is guarded.
+    private let lock = NSLock()
+    private var recorded: [Call] = []
+    var calls: [Call] { lock.withLock { recorded } }
     var result = CommandResult(exitCode: 0)
     /// When set, answers each call instead of `result`.
     var respond: ((Call) -> CommandResult)?
@@ -18,7 +21,7 @@ final class FakeCommands: CommandRunning, @unchecked Sendable {
              cwd: URL?, timeout: TimeInterval) async throws -> CommandResult {
         let call = Call(executable: executable.path, arguments: arguments,
                         environment: environment, cwd: cwd?.path)
-        calls.append(call)
+        lock.withLock { recorded.append(call) }
         return respond?(call) ?? result
     }
 }

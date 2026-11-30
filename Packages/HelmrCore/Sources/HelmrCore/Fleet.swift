@@ -10,15 +10,27 @@ public struct RunnerStatus: Sendable, Equatable {
     public var jobStartedAt: Date?
     public var queuedMatchingJobs: Int
     public var checkedAt: Date
+    /// Set exactly when `state` is `needsAttention`.
+    public var attention: AttentionKind?
+    public var details: RunnerDetails
+    /// The version of GitHub's runner in this runner's folder.
+    public var runnerVersion: String?
+    /// When the runner's service process started.
+    public var processStartedAt: Date?
 
     public init(config: RunnerConfig, state: RunnerState, job: JobLink? = nil, jobStartedAt: Date? = nil,
-                queuedMatchingJobs: Int = 0, checkedAt: Date) {
+                queuedMatchingJobs: Int = 0, checkedAt: Date, attention: AttentionKind? = nil,
+                details: RunnerDetails = .empty, runnerVersion: String? = nil, processStartedAt: Date? = nil) {
         self.config = config
         self.state = state
         self.job = job
         self.jobStartedAt = jobStartedAt
         self.queuedMatchingJobs = queuedMatchingJobs
         self.checkedAt = checkedAt
+        self.attention = attention
+        self.details = details
+        self.runnerVersion = runnerVersion
+        self.processStartedAt = processStartedAt
     }
 }
 
@@ -106,6 +118,11 @@ public actor Fleet {
         var refreshing = false
         var turnWaiters: [CheckedContinuation<Void, Never>] = []
         var status: RunnerStatus
+        /// The pid the runner facts below were read for. They are read again only when it changes.
+        var factsPid: Int?
+        var factsRead = false
+        var runnerVersion: String?
+        var processStartedAt: Date?
 
         init(config: RunnerConfig, github: any GitHubAPI, supervisor: Supervisor, tailer: LogTailer,
              logBox: LogBox, status: RunnerStatus) {
@@ -245,11 +262,20 @@ public actor Fleet {
         for event in snapshot.events {
             environment.history.append(Self.historyEntry(for: event, at: environment.now()), for: label)
         }
-        entry.status = RunnerStatus(config: entry.config, state: snapshot.state, job: job,
-                                    jobStartedAt: jobStartedAt, queuedMatchingJobs: snapshot.queuedMatchingJobs,
-                                    checkedAt: snapshot.checkedAt)
+        let pid = snapshot.details.pid
+        if !entry.factsRead || pid != entry.factsPid {
+            entry.factsRead = true
+            entry.factsPid = pid
+            entry.processStartedAt = pid.flatMap { ProcessStart.date(pid: $0) }
+            entry.runnerVersion = RunnerVersionReader.version(root: environment.paths.runnerRoot(entry.config))
+        }
+        entry.status = RunnerStatus(
+            config: entry.config, state: snapshot.state, job: job, jobStartedAt: jobStartedAt,
+            queuedMatchingJobs: snapshot.queuedMatchingJobs, checkedAt: snapshot.checkedAt,
+            attention: snapshot.attention, details: snapshot.details,
+            runnerVersion: entry.runnerVersion, processStartedAt: entry.processStartedAt)
 
-        if environment.watchEvents { await armWatchers(entry) }
+        if environment.watchEvents { armWatchers(entry, pid: pid) }
         publish(snapshot.events.map { RunnerEvent(config: entry.config, event: $0) })
 
         // A runner just turned unhealthy: do not sleep through its 60-second checks.
@@ -271,7 +297,8 @@ public actor Fleet {
 
     // MARK: Events
 
-    private func armWatchers(_ entry: Entry) async {
+    /// `pid` is the service's process as the supervisor last read it from launchd.
+    private func armWatchers(_ entry: Entry, pid: Int?) {
         let label = entry.config.serviceLabel
         let logChanged: @Sendable () -> Void = { [weak self] in Task { await self?.logChanged(label) } }
         // A dead runner must not wait for the next timed check to be noticed.
@@ -287,8 +314,6 @@ public actor Fleet {
             entry.watchedFile = entry.tailer.currentFile
             entry.fileWatcher = entry.watchedFile.flatMap { FileWatcher(url: $0, onChange: logChanged) }
         }
-        let pid = await environment.service.status(entry.config).pid
-        guard entries[label] === entry else { return } // removed while we asked
         // Re-arm only for a new pid: a pid that is already gone reports its exit at once.
         if pid != entry.watchedPid {
             entry.watchedPid = pid
