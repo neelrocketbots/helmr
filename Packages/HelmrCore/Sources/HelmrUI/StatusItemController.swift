@@ -71,6 +71,9 @@ public final class StatusItemController: NSObject, NSPopoverDelegate {
             }))
         host.sizingOptions = [.preferredContentSize]
         popover.contentViewController = host
+        // An agent app is not made active by a click on its status item. Without this the panel
+        // gets no keyboard focus, and a transient popover may not close on an outside click or Esc.
+        NSApp.activate()
         popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
         host.view.window?.makeKey()
         // Freshen in the background; the panel is already on screen with what the model had.

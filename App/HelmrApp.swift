@@ -8,8 +8,15 @@ struct HelmrApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
 
     var body: some Scene {
-        // The app lives in the menu bar; its windows are opened by the delegate.
+        // The app lives in the menu bar; its windows are opened by the delegate. SwiftUI needs a
+        // scene, so this one is empty, and its Settings… command (⌘,) opens Helmr's own window.
         Settings { EmptyView() }
+            .commands {
+                CommandGroup(replacing: .appSettings) {
+                    Button("Settings…") { delegate.showSettings() }
+                        .keyboardShortcut(",")
+                }
+            }
     }
 }
 
@@ -43,13 +50,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         ) { [weak self] _ in
             Task { @MainActor in await self?.model.didWake() }
         }
+        // Opened at once: nothing here waits on GitHub.
+        if settings.runners.isEmpty {
+            showSetup(startAtChoose: settings.credentialSource != nil)
+        }
         Task {
             await model.load()
             model.start()
             await refreshAccount()
-            if settings.runners.isEmpty {
-                showSetup(startAtChoose: settings.credentialSource != nil)
-            }
         }
     }
 
@@ -114,6 +122,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func refreshAccount() async {
         accountInfo.source = settings.credentialSource
+        // With no credential there is no one to ask about.
+        guard accountInfo.source != nil else {
+            accountInfo.login = nil
+            return
+        }
         accountInfo.login = try? await account.currentLogin()
     }
 
@@ -134,7 +147,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    private func showSettings() {
+    func showSettings() {
         let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""
         let logs = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Logs")
         settingsWindow.show {
