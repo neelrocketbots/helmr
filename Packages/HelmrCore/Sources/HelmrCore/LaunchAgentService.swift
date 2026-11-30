@@ -14,6 +14,13 @@ public struct ServiceStatus: Sendable, Equatable {
 
 public enum ServiceError: Error, Equatable {
     case launchctl(String)
+    /// The launch agent on disk runs in another folder (the payload), so it is not Helmr's.
+    case notHelmrs(String)
+
+    /// The sentence shown to the user when Helmr refused to touch such an agent.
+    public static func notHelmrsMessage(_ folder: String) -> String {
+        "Helmr left a launch agent alone because it belongs to another folder: \(folder)."
+    }
 }
 
 public protocol ServiceControlling: Sendable {
@@ -117,8 +124,7 @@ public struct LaunchAgentService: ServiceControlling {
         if let data = try? Data(contentsOf: plistURL),
            let folder = LaunchAgentPlist.workingDirectory(of: data),
            folder != paths.runnerRoot(config).path {
-            throw ServiceError.launchctl(
-                "A launch agent named \(config.serviceLabel) exists but runs in \(folder), so Helmr left it alone.")
+            throw ServiceError.notHelmrs(folder)
         }
         try await unload(config)
         do {

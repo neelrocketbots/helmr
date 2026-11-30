@@ -165,6 +165,28 @@ private struct Rig {
     #expect(snapshot.events.contains { if case .reRegistered = $0 { true } else { false } })
 }
 
+@Test func reRegisterNowRefusesAPlistThatNamesAnotherFolder() async throws {
+    let rig = Rig()
+    let home = FileManager.default.temporaryDirectory.appendingPathComponent("helmr-rereg-\(UUID().uuidString)")
+    defer { try? FileManager.default.removeItem(at: home) }
+    let paths = HelmrPaths(home: home)
+    let plistURL = paths.plistURL(rig.config)
+    try FileManager.default.createDirectory(at: plistURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+    let foreign: [String: Any] = ["Label": rig.config.serviceLabel, "WorkingDirectory": "/Users/someone/actions-runner"]
+    try PropertyListSerialization.data(fromPropertyList: foreign, format: .xml, options: 0).write(to: plistURL)
+    rig.github.runnerResult = .success(nil)
+    let supervisor = Supervisor(config: rig.config, paths: paths, github: rig.github, service: rig.service,
+                                registrar: rig.registrar, userStopped: false, watchQueue: false,
+                                readLog: { [log = rig.log] _ in log.snapshot }, now: { [clock = rig.clock] in clock.date })
+    let snapshot = await supervisor.reRegisterNow()
+    #expect(snapshot.attention == .repairFailed)
+    #expect(snapshot.state == .needsAttention(
+        "Helmr left a launch agent alone because it belongs to another folder: /Users/someone/actions-runner."))
+    #expect(rig.registrar.configureCalls == 0)
+    #expect(!rig.service.calls.contains("install"))
+    #expect(!rig.service.calls.contains("unload"))
+}
+
 /// Three re-registrations refused because GitHub rejected the credential.
 private func stuckOnARejectedCredential(_ rig: Rig, _ supervisor: Supervisor) async -> Snapshot {
     rig.github.runnerResult = .success(nil)

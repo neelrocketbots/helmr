@@ -232,6 +232,7 @@ public struct RunnerSetup: Sendable {
         switch error {
         case RegistrarError.configFailed(let output): output
         case ServiceError.launchctl(let text): text
+        case ServiceError.notHelmrs(let folder): ServiceError.notHelmrsMessage(folder)
         case InstallError.checksumMismatch: "the download did not match the checksum GitHub published."
         case InstallError.extractFailed(let text): text
         case InstallError.incompleteArchive: "the download did not contain the runner."

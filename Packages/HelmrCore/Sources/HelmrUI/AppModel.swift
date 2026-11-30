@@ -262,6 +262,7 @@ public final class AppModel {
     private static func describe(_ error: any Error) -> String {
         switch error {
         case ServiceError.launchctl(let detail): "macOS refused: \(detail)"
+        case ServiceError.notHelmrs(let folder): ServiceError.notHelmrsMessage(folder)
         case SupervisorError.removalUnfinished(let detail):
             "Helmr could not finish removing this runner from this Mac: \(detail) It stays paused. \(finishRemoval)"
         case let error as GitHubError: error.explanation

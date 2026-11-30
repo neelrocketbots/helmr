@@ -418,6 +418,15 @@ public actor Supervisor {
         // Re-register Now on an idle runner GitHub still lists. config.sh will not take a name
         // GitHub lists, so Helmr's own runner (the id in `.runner`) is deleted there first. A
         // runner with this name that is not provably Helmr's is left alone, and so is everything here.
+        // The plist on disk must be Helmr's too: this rewrites it, and it may be another tool's.
+        if let data = try? Data(contentsOf: paths.plistURL(config)),
+           let folder = LaunchAgentPlist.workingDirectory(of: data),
+           folder != paths.runnerRoot(config).path {
+            let message = ServiceError.notHelmrsMessage(folder)
+            attention = message
+            attentionKind = .repairFailed
+            return .needsAttention(message)
+        }
         var ownListedID: Int?
         if case .runner(let listed) = remote {
             guard listed.id == registrar.registeredAgentID(config) else {
@@ -480,6 +489,7 @@ public actor Supervisor {
         case let error as GitHubError: error.explanation
         case RegistrarError.configFailed(let output): "config.sh failed: \(output)"
         case ServiceError.launchctl(let detail): "launchd refused the runner service: \(detail)"
+        case ServiceError.notHelmrs(let folder): ServiceError.notHelmrsMessage(folder)
         default: error.localizedDescription
         }
     }

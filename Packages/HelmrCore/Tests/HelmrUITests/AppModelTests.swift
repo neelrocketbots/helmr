@@ -96,6 +96,16 @@ import HelmrCore
     #expect(model.busyActions.isEmpty)
 }
 
+@MainActor @Test func aRefusalToTouchAnotherFoldersAgentIsWordedAsHelmrs() async {
+    let rig = ModelRig()
+    let model = rig.model()
+    await model.added(rig.widget)
+    rig.service.uninstallError = ServiceError.notHelmrs("/Users/someone/actions-runner")
+    await model.pause(rig.widget.serviceLabel)
+    #expect(model.actionError
+        == "Helmr left a launch agent alone because it belongs to another folder: /Users/someone/actions-runner.")
+}
+
 @MainActor @Test func aRepairNotifiesAndShowsInTheAnswer() async {
     let rig = ModelRig()
     let model = rig.model()

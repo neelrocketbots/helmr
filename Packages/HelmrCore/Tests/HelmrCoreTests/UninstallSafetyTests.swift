@@ -38,7 +38,7 @@ private func notLoadedCommands() -> FakeCommands {
 
     let commands = FakeCommands()
     let service = LaunchAgentService(paths: paths, commands: commands, uid: 501)
-    await #expect(throws: ServiceError.self) { try await service.uninstall(config) }
+    await #expect(throws: ServiceError.notHelmrs("/Users/someone/actions-runner")) { try await service.uninstall(config) }
     #expect(FileManager.default.fileExists(atPath: plistURL.path)) // left alone
     #expect(commands.calls.isEmpty) // nothing was asked of launchctl, so nothing was booted out
 }
@@ -81,4 +81,9 @@ private func notLoadedCommands() -> FakeCommands {
     _ = try await (first, second)
     try await service.uninstall(config) // and again with nothing there
     #expect(!service.isInstalled(config))
+}
+
+@Test func aRefusedUninstallIsWordedAsHelmrs() {
+    #expect(ServiceError.notHelmrsMessage("/Users/someone/actions-runner")
+        == "Helmr left a launch agent alone because it belongs to another folder: /Users/someone/actions-runner.")
 }
