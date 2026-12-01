@@ -1,3 +1,5 @@
+<p align="center"><img src=".github/images/logo.png" alt="Helmr's logo: the Taurus sign, a ring under a pair of horns" width="128"></p>
+
 # Helmr
 
 Helmr is a macOS menu bar app that turns your Mac into a GitHub Actions self-hosted runner
