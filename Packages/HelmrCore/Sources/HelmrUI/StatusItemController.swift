@@ -41,9 +41,8 @@ public final class StatusItemController: NSObject, NSPopoverDelegate {
 
     private func updateIcon() {
         let answer = model.overall
-        let image = NSImage(systemSymbolName: answer.symbolName, accessibilityDescription: nil)
-        image?.isTemplate = true // macOS tints it for any menu bar
-        item.button?.image = image
+        // Helmr's own mark, with the worst state as a badge; a template image, so macOS tints it.
+        item.button?.image = MenuBarIcon.image(for: answer.tone)
         item.button?.toolTip = "Helmr: \(answer.headline)"
         item.button?.setAccessibilityLabel("Helmr: \(answer.headline)")
     }
