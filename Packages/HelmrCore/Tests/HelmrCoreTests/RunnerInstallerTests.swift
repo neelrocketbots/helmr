@@ -8,12 +8,18 @@ private func scratchDir() throws -> URL {
     return dir
 }
 
-/// Builds a tiny archive holding the files the installer checks for.
+/// The files the installer relies on, where GitHub's runner archive has them. `runsvc.sh` is only in
+/// `bin/`: GitHub's `svc.sh install` copies it to the top, and so does the installer.
+private let githubLayout = ["config.sh", "run.sh", "bin/runsvc.sh"]
+
+/// Builds a tiny archive holding these files.
 private func makeArchive(in dir: URL, files: [String]) async throws -> URL {
     let payload = dir.appendingPathComponent("payload")
     try FileManager.default.createDirectory(at: payload, withIntermediateDirectories: true)
     for name in files {
-        try "#!/bin/sh\n".write(to: payload.appendingPathComponent(name), atomically: true, encoding: .utf8)
+        let file = payload.appendingPathComponent(name)
+        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try "#!/bin/sh\n".write(to: file, atomically: true, encoding: .utf8)
     }
     let archive = dir.appendingPathComponent("runner.tar.gz")
     let result = try await ProcessCommandRunner().run(
@@ -35,18 +41,49 @@ private func makeArchive(in dir: URL, files: [String]) async throws -> URL {
 @Test func extractsAnArchiveWhoseHashMatches() async throws {
     let dir = try scratchDir()
     defer { try? FileManager.default.removeItem(at: dir) }
-    let archive = try await makeArchive(in: dir, files: ["config.sh", "runsvc.sh"])
+    let archive = try await makeArchive(in: dir, files: githubLayout)
     let root = dir.appendingPathComponent("root with nothing yet")
     let installer = RunnerInstaller(cacheDir: dir, commands: ProcessCommandRunner())
     try await installer.verifyAndExtract(
         archive: archive, expectedSHA256: try SHA256Hasher.hex(ofFileAt: archive).uppercased(), into: root)
     #expect(FileManager.default.fileExists(atPath: root.appendingPathComponent("config.sh").path))
+    // The launch agent starts runsvc.sh at the top, as GitHub's svc.sh sets it up.
+    let runsvc = root.appendingPathComponent("runsvc.sh").path
+    #expect(FileManager.default.isExecutableFile(atPath: runsvc))
+}
+
+/// GitHub's archive has no runsvc.sh at the top. Helmr 0.1.0 required one, so every setup stopped
+/// with "the download did not contain the runner".
+@Test func anArchiveWithRunsvcOnlyAtTheTopIsIncomplete() async throws {
+    let dir = try scratchDir()
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let archive = try await makeArchive(in: dir, files: ["config.sh", "runsvc.sh"])
+    await #expect(throws: InstallError.incompleteArchive) {
+        try await RunnerInstaller(cacheDir: dir, commands: ProcessCommandRunner()).verifyAndExtract(
+            archive: archive, expectedSHA256: try SHA256Hasher.hex(ofFileAt: archive),
+            into: dir.appendingPathComponent("root"))
+    }
+}
+
+/// Opt-in: unpacks a real runner archive from GitHub, so the fixtures above cannot drift from it.
+/// HELMR_RUNNER_ARCHIVE=<path to actions-runner-osx-arm64-*.tar.gz>
+@Test(.enabled(if: ProcessInfo.processInfo.environment["HELMR_RUNNER_ARCHIVE"] != nil))
+func unpacksGitHubsRealArchive() async throws {
+    let archive = URL(fileURLWithPath: try #require(ProcessInfo.processInfo.environment["HELMR_RUNNER_ARCHIVE"]))
+    let dir = try scratchDir()
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let root = dir.appendingPathComponent("root")
+    try await RunnerInstaller(cacheDir: dir, commands: ProcessCommandRunner()).verifyAndExtract(
+        archive: archive, expectedSHA256: try SHA256Hasher.hex(ofFileAt: archive), into: root)
+    for script in ["config.sh", "run.sh", "runsvc.sh", "bin/runsvc.sh"] {
+        #expect(FileManager.default.isExecutableFile(atPath: root.appendingPathComponent(script).path), "\(script)")
+    }
 }
 
 @Test func refusesAnArchiveWhoseHashDiffers() async throws {
     let dir = try scratchDir()
     defer { try? FileManager.default.removeItem(at: dir) }
-    let archive = try await makeArchive(in: dir, files: ["config.sh", "runsvc.sh"])
+    let archive = try await makeArchive(in: dir, files: githubLayout)
     let root = dir.appendingPathComponent("root")
     let actual = try SHA256Hasher.hex(ofFileAt: archive)
     await #expect(throws: InstallError.checksumMismatch(expected: "deadbeef", actual: actual)) {

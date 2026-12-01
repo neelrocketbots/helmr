@@ -83,9 +83,16 @@ public struct RunnerInstaller: RunnerInstalling {
         guard result.exitCode == 0 else {
             throw InstallError.extractFailed(result.stderr.trimmingCharacters(in: .whitespacesAndNewlines))
         }
-        for script in ["config.sh", "runsvc.sh"]
+        // GitHub's archive has runsvc.sh only in bin/. Its `svc.sh install` copies it to the top,
+        // where the launch agent starts it; Helmr does the same here, once, for every runner.
+        for script in ["config.sh", "bin/runsvc.sh"]
         where !FileManager.default.fileExists(atPath: root.appendingPathComponent(script).path) {
             throw InstallError.incompleteArchive
         }
+        let runsvc = root.appendingPathComponent("runsvc.sh")
+        try? FileManager.default.removeItem(at: runsvc)
+        try FileManager.default.copyItem(at: root.appendingPathComponent("bin/runsvc.sh"), to: runsvc)
+        let mode = (try FileManager.default.attributesOfItem(atPath: runsvc.path)[.posixPermissions] as? Int) ?? 0o644
+        try FileManager.default.setAttributes([.posixPermissions: mode | 0o100], ofItemAtPath: runsvc.path)
     }
 }
