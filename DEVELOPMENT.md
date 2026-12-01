@@ -140,10 +140,13 @@ and tags" allow the branch `main` (Release Please runs there) and the tag patter
 Then only runs on those refs can read its secrets. Keep both to yourself and Release Please: a
 branch ruleset on `main` that requires a pull request and passing checks, and a tag ruleset
 (Settings, Rules, Rulesets, New tag ruleset) that targets tags matching `v*`, turns on
-"Restrict creations", "Restrict updates" and "Restrict deletions", and lists only the
-repository admin role and GitHub Actions (for Release Please) in its bypass list. Release
-Please also needs "Allow GitHub Actions to create and approve pull requests" (Settings,
-Actions, General).
+"Restrict updates" and "Restrict deletions", and lists only the repository admin role in its
+bypass list, so no published version tag can be moved or deleted. Leave "Restrict creations"
+off: Release Please creates the tag with the workflow's token, and in a repository owned by a
+personal account GitHub Actions cannot be added to a ruleset's bypass list. Creating a tag then
+needs write access, which only you and workflows on `main` have; pull requests from forks get
+a read-only token. Release Please also needs "Allow GitHub Actions to create and approve pull
+requests" (Settings, Actions, General).
 
 Store these secrets in the environment, or none of them to release signed ad hoc. The
 certificate needs a paid Apple Developer Program membership; notarizing needs the certificate
