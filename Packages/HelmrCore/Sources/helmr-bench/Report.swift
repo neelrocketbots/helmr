@@ -101,7 +101,7 @@ struct Results {
 struct Report {
     let results: Results
 
-    /// The spec's budgets ("Performance budgets"), unchanged.
+    /// The performance budgets, unchanged.
     static let cpuBudgetPercent = 0.1
     static let memoryBudgetMB = 40.0
     static let healthyInterval = Supervisor.healthyInterval
@@ -149,7 +149,7 @@ struct Report {
         add("# Helmr idle benchmark")
         add()
         add("Measured by `helmr-bench`: the real `Fleet` and `AppModel`, headless, with \(runners) idle runners "
-            + "whose GitHub and launchd are in-process fakes. Budgets from the design spec's \"Performance budgets\".")
+            + "whose GitHub and launchd are in-process fakes. Budgets from the design.")
         add()
         add("| | |")
         add("|---|---|")
