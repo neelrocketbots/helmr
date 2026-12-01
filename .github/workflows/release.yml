@@ -1,4 +1,7 @@
-# Builds, signs, notarizes and publishes a release when a version tag (v1.2.3) is pushed.
+# Builds, signs, notarizes and attaches Helmr to the GitHub release for a version tag (v1.2.3).
+# Release Please (release-please.yml) creates the tag and the release, with the changelog as its
+# notes, when its release pull request is merged, and then calls this workflow. To build an
+# existing release again, run it by hand (Actions, Release, Run workflow) with the tag.
 # With the two certificate secrets the app is signed with Developer ID, and notarized too when
 # the three notary secrets are set. With no secrets at all it is signed ad hoc. A release that
 # is not notarized says in its notes how to open it.
@@ -13,14 +16,24 @@
 name: Release
 
 on:
-  push:
-    tags: ['v*.*.*']
+  workflow_call:
+    inputs:
+      tag:
+        description: The release's tag, like v1.2.3.
+        required: true
+        type: string
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: The release's tag, like v1.2.3.
+        required: true
+        type: string
 
 permissions: {}
 
-# Never cancel a release that is notarizing; a second push of the same tag waits.
+# Never cancel a release that is notarizing; a second run for the same tag waits.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: release-${{ inputs.tag }}
   cancel-in-progress: false
 
 defaults:
@@ -28,6 +41,7 @@ defaults:
     shell: bash
 
 env:
+  TAG: ${{ inputs.tag }}
   # Xcode 26 on the macos-26 image (see actions/runner-images, images/macos/macos-26-arm64-Readme.md).
   XCODE_APP: /Applications/Xcode_26.6.app
   # Under $RUNNER_TEMP, so every step and the cleanup agree on them.
@@ -40,9 +54,9 @@ jobs:
     name: Build, sign and publish
     runs-on: macos-26
     timeout-minutes: 150
-    # The secrets live in this environment, limited to v*.*.* tags (DEVELOPMENT.md). Any run
-    # started by such a tag can read them, so anyone who can push one can: a tag ruleset lets
-    # only the owner create or update v* tags.
+    # The secrets live in this environment, limited to main and v*.*.* tags (DEVELOPMENT.md).
+    # Rulesets keep both to the owner and Release Please: main takes only reviewed, checked
+    # changes, and only they may create or move a v* tag.
     environment: release
     permissions:
       contents: write # create the release and upload its files
@@ -96,9 +110,9 @@ jobs:
           (( missing == 0 )) || exit 1
 
           # Checked before it is written to GITHUB_ENV.
-          version="${GITHUB_REF_NAME#v}"
-          if [[ ! "$version" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
-            echo "::error::The tag $GITHUB_REF_NAME is not a version like v1.2.3; no release was made."
+          version="${TAG#v}"
+          if [[ "$TAG" != v* || ! "$version" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+            echo "::error::The tag $TAG is not a version like v1.2.3; no release was made."
             exit 1
           fi
           echo "VERSION=$version" >>"$GITHUB_ENV"
@@ -109,31 +123,31 @@ jobs:
       - name: Check out
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: refs/tags/${{ inputs.tag }}
           fetch-depth: 0
           persist-credentials: false
 
-      # Before any secret is touched: release.sh would refuse the first, and gh release create
-      # the second, but only after the signing and notarizing.
+      # Before any secret is touched: release.sh would refuse the first, and the upload the
+      # second, but only after the signing and notarizing.
       - name: Check the tagged commit and the release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           branches="$(git branch -r --contains HEAD --list 'origin/main' 'origin/release/*')"
           if [[ -z "$branches" ]]; then
-            echo "::error::The tag $GITHUB_REF_NAME is on a commit that is not on main or a release/* branch; no release was made."
+            echo "::error::The tag $TAG is on a commit that is not on main or a release/* branch; no release was made."
             exit 1
           fi
           printf 'The tagged commit is on:\n%s\n' "$branches"
-          if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --json tagName >/dev/null 2>"$RUNNER_TEMP/release-view.err"; then
-            echo "::error::A GitHub release for $GITHUB_REF_NAME already exists; no release was made. Delete it first to make it again."
+          if ! assets="$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets | length')"; then
+            echo "::error::There is no GitHub release for $TAG; Release Please creates it when its release pull request is merged."
             exit 1
           fi
-          if ! grep -q 'release not found' "$RUNNER_TEMP/release-view.err"; then
-            cat "$RUNNER_TEMP/release-view.err"
-            echo "::error::Could not check whether a release for $GITHUB_REF_NAME exists; no release was made."
+          if (( assets > 0 )); then
+            echo "::error::The release $TAG already has files; delete them on GitHub to build it again."
             exit 1
           fi
-          echo "No release for $GITHUB_REF_NAME yet."
+          echo "The release $TAG is waiting for its files."
 
       - name: Select Xcode 26
         run: |
@@ -298,15 +312,9 @@ jobs:
         run: |
           out=build/release
           notes="$RUNNER_TEMP/release-notes.md"
-          previous="$(git describe --tags --abbrev=0 --match 'v*.*.*' HEAD^ 2>/dev/null || true)"
           {
-            if [[ -n "$previous" ]]; then
-              echo "## Changes since $previous"
-              echo
-              git log --no-merges --format='- %s' "$previous..HEAD"
-            else
-              echo "The first release of Helmr."
-            fi
+            # Release Please's changelog for this version, then how to install it.
+            gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json body --jq .body
             echo
             echo "## Install"
             echo
@@ -330,6 +338,6 @@ jobs:
             cat "$out/SHA256SUMS"
             echo '```'
           } >"$notes"
-          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag \
-            --title "Helmr $VERSION" --notes-file "$notes" \
+          gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" \
             "$out/Helmr-$VERSION.dmg" "$out/Helmr-$VERSION.zip" "$out/SHA256SUMS"
+          gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --title "Helmr $VERSION" --notes-file "$notes"

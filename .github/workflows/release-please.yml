@@ -1,0 +1,50 @@
+# Keeps a release pull request open that bumps the version and adds the Conventional Commits on
+# main to CHANGELOG.md. Merging it tags vX.Y.Z and creates the GitHub release with those notes;
+# the build job then attaches the app (release.yml).
+#
+# A tag or pull request made with the workflow's own token starts no other workflow, so the
+# build is called from here rather than started by the tag, and CI does not run on the release
+# pull request (it changes only CHANGELOG.md, version.txt and the manifest; main's CI runs after
+# the merge).
+
+name: Release Please
+
+on:
+  push:
+    branches: [main]
+
+permissions: {}
+
+concurrency:
+  group: release-please
+  cancel-in-progress: false
+
+jobs:
+  release-please:
+    name: Release pull request and tag
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write # the release branch, the tag and the release
+      pull-requests: write # the release pull request
+      issues: write # its labels
+    outputs:
+      release_created: ${{ steps.release.outputs.release_created }}
+      tag_name: ${{ steps.release.outputs.tag_name }}
+    steps:
+      - id: release
+        uses: googleapis/release-please-action@45996ed1f6d02564a971a2fa1b5860e934307cf7 # v5.0.0
+        with:
+          config-file: release-please-config.json
+          manifest-file: .release-please-manifest.json
+
+  build:
+    name: Build and attach the app
+    needs: release-please
+    if: needs.release-please.outputs.release_created == 'true'
+    uses: ./.github/workflows/release.yml
+    with:
+      tag: ${{ needs.release-please.outputs.tag_name }}
+    secrets: inherit
+    permissions:
+      contents: write

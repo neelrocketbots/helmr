@@ -71,30 +71,42 @@ version, pick another Xcode 26 from the image's list in
 
 ## Making a release
 
-Push a version tag; `.github/workflows/release.yml` does the rest:
+Releases are made by [Release Please](https://github.com/googleapis/release-please) from the
+[Conventional Commits](https://www.conventionalcommits.org) on `main`; nobody tags by hand.
 
-    git switch main && git pull
-    git tag -s v0.1.0 -m "Helmr 0.1.0"
-    git push origin v0.1.0
+1. On every push to `main`, `.github/workflows/release-please.yml` opens or updates a release
+   pull request, "chore(main): release X.Y.Z". It bumps `version.txt` and
+   `.release-please-manifest.json`, and adds the new commits to `CHANGELOG.md`. While Helmr is
+   below 1.0, `feat` bumps the minor version, `fix` and `perf` the patch, and a breaking change
+   (`feat!:` or a `BREAKING CHANGE:` footer) also only the minor. `docs` commits are listed;
+   `chore`, `ci`, `test` and `refactor` are not, and do not start a release on their own.
+2. Merge that pull request when you want to release. CI does not run on it (a pull request
+   made with a workflow's own token starts no workflow), so merge it with the admin bypass; it
+   changes only the version files and the changelog, and CI runs on `main` after the merge.
+3. Release Please then tags the merge `vX.Y.Z` and creates the GitHub release with the
+   changelog as its notes, and calls `.github/workflows/release.yml`, which builds the app and
+   attaches `Helmr-X.Y.Z.dmg`, `Helmr-X.Y.Z.zip` and `SHA256SUMS`, adding install steps and the
+   checksums to the notes.
 
-The tagged commit must be on `main` or a `release/*` branch. The workflow first checks the
-secrets below, and stops before building anything if they are not a complete set:
+To build an existing release again, for example after a failed run, delete any files it already
+has on GitHub and run the Release workflow by hand (Actions, Release, Run workflow) with its
+tag. To force a version number, put `Release-As: 1.0.0` in a commit message's footer.
+
+`release.yml` first checks the secrets below, and stops before building anything if they are
+not a complete set:
 
 - **None**: the app is signed ad hoc and not notarized. This is how Helmr is released today,
   without a paid Apple Developer Program membership.
 - **The two certificate secrets**: signed with Developer ID, not notarized.
 - **All five**: signed with Developer ID and notarized.
 
-A release that is not notarized tells users in its notes how to open it.
-It also stops there if the tagged commit is not on `main` or a `release/*` branch, or if a
-GitHub release for the tag already exists. It then imports the certificate (its private key
-marked non-exportable), when it is set, into a keychain that exists only for that job,
-stores the notary profile in it if the notary secrets are set, runs `Scripts/release.sh 0.1.0` with `HELMR_KEYCHAIN` set to it, deletes
-the keychain (also when a step failed), and creates the GitHub release for the tag with
-`Helmr-0.1.0.dmg`, `Helmr-0.1.0.zip` and `SHA256SUMS` attached, its notes listing the commits
-since the previous tag. If a run fails before the release is created, fix the cause and re-run
-the job from the Actions tab; if the fix needs a new commit, delete the tag
-(`git push origin :refs/tags/v0.1.0 && git tag -d v0.1.0`) and tag the new commit.
+A release that is not notarized tells users in its notes how to open it. The workflow also
+stops there if the tagged commit is not on `main` or a `release/*` branch, if there is no
+GitHub release for the tag, or if the release already has files. It then imports the
+certificate (its private key marked non-exportable), when it is set, into a keychain that
+exists only for that job, stores the notary profile in it if the notary secrets are set, runs
+`Scripts/release.sh X.Y.Z` with `HELMR_KEYCHAIN` set to it, deletes the keychain (also when a
+step failed), and attaches the files.
 
 ### Before the first release
 
@@ -104,7 +116,7 @@ Do these in this order:
    should not become public, and deal with it first. Rewriting history changes every commit.
 2. Make the repository public.
 3. Create the `release` environment, its secrets and the `v*` tag ruleset (below).
-4. Push a version tag.
+4. Merge the first release pull request.
 
 The order matters because of what a private repository can use. From GitHub's documentation,
 checked on 2026-11-30:
@@ -124,11 +136,14 @@ checked on 2026-11-30:
 ### Release secrets
 
 Create an environment named `release` (Settings, Environments), and under "Deployment branches
-and tags" allow only the tag pattern `v*.*.*`. Then only a run started by such a tag can read
-its secrets, but any such run can, so anyone who can push a `v*.*.*` tag can. Close that with
-a tag ruleset (Settings, Rules, Rulesets, New tag ruleset): target tags matching `v*`, turn on
-"Restrict creations", "Restrict updates" and "Restrict deletions", and add only yourself (the
-repository admin role) to the bypass list, so only you can create or move a version tag.
+and tags" allow the branch `main` (Release Please runs there) and the tag pattern `v*.*.*`.
+Then only runs on those refs can read its secrets. Keep both to yourself and Release Please: a
+branch ruleset on `main` that requires a pull request and passing checks, and a tag ruleset
+(Settings, Rules, Rulesets, New tag ruleset) that targets tags matching `v*`, turns on
+"Restrict creations", "Restrict updates" and "Restrict deletions", and lists only the
+repository admin role and GitHub Actions (for Release Please) in its bypass list. Release
+Please also needs "Allow GitHub Actions to create and approve pull requests" (Settings,
+Actions, General).
 
 Store these secrets in the environment, or none of them to release signed ad hoc. The
 certificate needs a paid Apple Developer Program membership; notarizing needs the certificate
