@@ -106,7 +106,11 @@ GitHub release for the tag, or if the release already has files. It then imports
 certificate (its private key marked non-exportable), when it is set, into a keychain that
 exists only for that job, stores the notary profile in it if the notary secrets are set, runs
 `Scripts/release.sh X.Y.Z` with `HELMR_KEYCHAIN` set to it, deletes the keychain (also when a
-step failed), and attaches the files.
+step failed), records a signed build provenance attestation for the disk image and the zip
+(`actions/attest`; users check it with `gh attestation verify`), and attaches the files.
+
+Dependabot (`.github/dependabot.yml`) opens one pull request a week that updates the pinned
+actions, as `ci:` commits, so they never start a release on their own.
 
 ### Before the first release
 

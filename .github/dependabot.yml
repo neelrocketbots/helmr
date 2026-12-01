@@ -1,0 +1,13 @@
+# Keeps the actions the workflows use, pinned by commit SHA, up to date: one pull request a week
+# for all of them, with the version in the comment beside each SHA.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      actions:
+        patterns: ["*"]
+    commit-message:
+      prefix: ci

@@ -96,6 +96,14 @@ To check what you downloaded before opening it, compare it with the release's `S
 cd ~/Downloads && shasum -a 256 -c SHA256SUMS --ignore-missing
 ```
 
+Releases after 0.1.1 also carry a signed build provenance attestation, which proves the file
+was built by this repository's release workflow from the release's commit. With the
+[GitHub CLI](https://cli.github.com):
+
+```sh
+gh attestation verify ~/Downloads/Helmr-<version>.dmg -R neelrocketbots/helmr
+```
+
 Or build Helmr yourself (below).
 
 ### Build from source
@@ -180,6 +188,10 @@ things behind, which you can remove yourself:
 ## Contributing
 
 See [DEVELOPMENT.md](DEVELOPMENT.md) for building, running the tests and the project layout.
+
+## Security
+
+To report a vulnerability, see [SECURITY.md](SECURITY.md). Please do not open a public issue.
 
 ## License
 

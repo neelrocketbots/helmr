@@ -59,7 +59,10 @@ jobs:
     # changes, and only they may create or move a v* tag.
     environment: release
     permissions:
-      contents: write # create the release and upload its files
+      contents: write # upload the release's files and edit its notes
+      id-token: write # sign the build provenance (Sigstore, through GitHub's OIDC token)
+      attestations: write # store the build provenance
+      artifact-metadata: write # record the attested files
     steps:
       - name: Check the secrets and the tag
         env:
@@ -306,6 +309,16 @@ jobs:
           security list-keychains -d user
           [[ ! -e "$keychain" && ! -e "$RUNNER_TEMP/$SECRETS_DIR" ]]
 
+      # A signed record that these files were built by this workflow, in this repository, from
+      # the tagged commit: `gh attestation verify <file> -R <owner>/<repo>` checks it. It matters
+      # most while releases are signed ad hoc, which says nothing about who built them.
+      - name: Attest the build provenance
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: |
+            build/release/Helmr-${{ env.VERSION }}.dmg
+            build/release/Helmr-${{ env.VERSION }}.zip
+
       - name: Publish the release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -331,6 +344,13 @@ jobs:
               echo "and click **Open Anyway** next to the message about Helmr. The"
               echo "[README](https://github.com/$GITHUB_REPOSITORY#install) has the details."
             fi
+            echo
+            echo "To check that a download was built by this repository's release workflow from this"
+            echo "release's commit:"
+            echo
+            echo '```sh'
+            echo "gh attestation verify Helmr-$VERSION.dmg -R $GITHUB_REPOSITORY"
+            echo '```'
             echo
             echo "SHA-256:"
             echo
