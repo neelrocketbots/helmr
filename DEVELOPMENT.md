@@ -31,6 +31,9 @@ It is untracked. Without it, add `CODE_SIGN_IDENTITY=-` to the `xcodebuild` comm
     # the menu bar icon in every state, on light and dark menu bars (menubar-icon.png)
     HELMR_MENUBAR_ICON_DIR="$PWD/.worktrees/_bench/icon" swift test --package-path Packages/HelmrCore --filter rendersTheMenuBarIconSheet
 
+    # the app icon, the same ship's wheel, into the asset catalog (commit the PNGs it writes)
+    HELMR_APP_ICON_DIR="$PWD/App/Assets.xcassets/AppIcon.appiconset" swift test --package-path Packages/HelmrCore --filter rendersTheAppIcon
+
     # idle benchmark: the real fleet and app model, headless, against in-process fakes of
     # GitHub and launchd; reports CPU, memory, wake-ups and panel build time against the
     # performance budgets. Takes the given minutes plus a few seconds. Run it from the repo root.

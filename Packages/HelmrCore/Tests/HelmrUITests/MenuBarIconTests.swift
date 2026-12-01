@@ -1,4 +1,5 @@
 import AppKit
+import ImageIO
 import HelmrCore
 import Testing
 @testable import HelmrUI
@@ -41,12 +42,13 @@ private let tones: [Answer.Tone] = [.good, .working, .paused, .unknown, .warning
     }
 }
 
-/// With a badge the glyph's ring must stay (nearly) closed: sample its centreline and count the ink.
-@MainActor @Test func aBadgeLeavesTheRingMostlyWhole() throws {
+/// The badge and its cleared margin sit beside the shrunken wheel, never on its rim: sample the
+/// rim's centreline and count the ink.
+@MainActor @Test func aBadgeLeavesTheRimWhole() throws {
     let scale: CGFloat = 4
     let s = MenuBarIcon.badgedScale
-    let centre = NSPoint(x: 9 * s, y: 18 * (1 - s) + 6.3 * s), radius = 4.1 * s
-    let badge = MenuBarIcon.badgeRect.insetBy(dx: -MenuBarIcon.clearMargin, dy: -MenuBarIcon.clearMargin)
+    let rim = MenuBarIcon.menuWheel.radius
+    let centre = NSPoint(x: 9 * s, y: 18 * (1 - s) + 9 * s), radius = rim * s
     for tone in tones.dropFirst() {
         let pixels = try alpha(MenuBarIcon.image(for: tone), scale: scale)
         let width = Int(18 * scale)
@@ -56,17 +58,17 @@ private let tones: [Answer.Tone] = [.good, .working, .paused, .unknown, .warning
             let angle = CGFloat(i) / CGFloat(samples) * 2 * .pi
             let point = NSPoint(x: centre.x + radius * cos(angle), y: centre.y + radius * sin(angle))
             let column = Int(point.x * scale), row = Int((18 - point.y) * scale)
-            if pixels[row * width + column] > 128 && !badge.contains(point) { ink += 1 }
+            if pixels[row * width + column] > 128 { ink += 1 }
         }
         let fraction = Double(ink) / Double(samples)
-        #expect(fraction >= 0.75, "\(tone) keeps the ring: \(fraction)")
+        #expect(fraction >= 0.98, "\(tone) keeps the rim: \(fraction)")
     }
-    // Unbadged, the whole ring is there.
+    // Unbadged, the whole rim is there.
     let pixels = try alpha(MenuBarIcon.image(for: .good), scale: scale)
     let width = Int(18 * scale)
     let whole = (0..<144).filter { i in
         let angle = CGFloat(i) / 144 * 2 * .pi
-        return pixels[Int((18 - (6.3 + 4.1 * sin(angle))) * scale) * width + Int((9 + 4.1 * cos(angle)) * scale)] > 128
+        return pixels[Int((18 - (9 + rim * sin(angle))) * scale) * width + Int((9 + rim * cos(angle)) * scale)] > 128
     }.count
     #expect(whole == 144)
 }
@@ -135,14 +137,50 @@ func rendersTheMenuBarIconSheet() throws {
     NSGraphicsContext.restoreGraphicsState()
     try #require(rep.representation(using: .png, properties: [:])).write(to: directory.appendingPathComponent("menubar-icon.png"))
 
-    // The README logo: 128 pt at 2x, transparent.
-    let logoRep = try #require(NSBitmapImageRep(
-        bitmapDataPlanes: nil, pixelsWide: 256, pixelsHigh: 256, bitsPerSample: 8, samplesPerPixel: 4,
-        hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))
-    logoRep.size = NSSize(width: 128, height: 128)
-    NSGraphicsContext.saveGraphicsState()
-    NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: logoRep)
-    MenuBarIcon.logo(size: 128).draw(in: NSRect(x: 0, y: 0, width: 128, height: 128))
-    NSGraphicsContext.restoreGraphicsState()
-    try #require(logoRep.representation(using: .png, properties: [:])).write(to: directory.appendingPathComponent("logo.png"))
+}
+
+/// RGBA bytes of a CGImage, top row first.
+private func rgba(_ image: CGImage) throws -> [UInt8] {
+    var bytes = [UInt8](repeating: 0, count: image.width * image.height * 4)
+    let context = try #require(CGContext(
+        data: &bytes, width: image.width, height: image.height, bitsPerComponent: 8, bytesPerRow: image.width * 4,
+        space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+    context.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
+    return bytes
+}
+
+@MainActor @Test func theAppIconIsTheWheelOnOchre() throws {
+    let image = try #require(MenuBarIcon.appIcon(pixels: 1024))
+    #expect(image.width == 1024 && image.height == 1024)
+    let bytes = try rgba(image)
+    func pixel(_ x: Int, _ yFromBottom: Int) -> (r: UInt8, g: UInt8, b: UInt8, a: UInt8) {
+        let i = ((1023 - yFromBottom) * 1024 + x) * 4
+        return (bytes[i], bytes[i + 1], bytes[i + 2], bytes[i + 3])
+    }
+    func isOlive(_ p: (r: UInt8, g: UInt8, b: UInt8, a: UInt8)) -> Bool { p.a == 255 && p.r < 80 && p.g < 90 && p.b < 80 }
+    func isOchre(_ p: (r: UInt8, g: UInt8, b: UInt8, a: UInt8)) -> Bool { p.a == 255 && p.r > 200 && p.g > 160 && p.b < 150 }
+    // Outside the body: transparent.
+    #expect(pixel(20, 1000).a == 0)
+    // The wheel is centred at (512, 535) at 41.5 pixels a unit: an olive hub and rim, ochre between
+    // the spokes (which sit at 30, 90, 150... degrees, so 0 degrees falls between two).
+    #expect(isOlive(pixel(512, 535)))
+    #expect(isOlive(pixel(512 + Int(4.9 * 41.5), 535)))
+    #expect(isOchre(pixel(512 + Int(2.5 * 41.5), 535)))
+    // No badge: the lower right of the body, where the old check sat, is plain ochre.
+    #expect(isOchre(pixel(800, 180)))
+}
+
+/// Writes the asset catalog's app icon files, and a 1024-pixel preview, into HELMR_APP_ICON_DIR.
+/// Point it at App/Assets.xcassets/AppIcon.appiconset to update the app's icon.
+@MainActor @Test(.enabled(if: ProcessInfo.processInfo.environment["HELMR_APP_ICON_DIR"] != nil))
+func rendersTheAppIcon() throws {
+    let directory = URL(fileURLWithPath: try #require(ProcessInfo.processInfo.environment["HELMR_APP_ICON_DIR"]))
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    for file in MenuBarIcon.appIconFiles {
+        let image = try #require(MenuBarIcon.appIcon(pixels: file.pixels))
+        let destination = try #require(CGImageDestinationCreateWithURL(
+            directory.appendingPathComponent("\(file.name).png") as CFURL, "public.png" as CFString, 1, nil))
+        CGImageDestinationAddImage(destination, image, nil)
+        #expect(CGImageDestinationFinalize(destination))
+    }
 }

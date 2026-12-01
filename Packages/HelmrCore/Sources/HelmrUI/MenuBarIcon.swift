@@ -1,12 +1,12 @@
 import AppKit
 import HelmrCore
 
-/// Helmr's menu bar icon: the sign of Taurus, a ring under a crescent of horns.
+/// Helmr's menu bar icon: a ship's wheel, with a heavy rim, six spokes, round grips and a solid hub.
 ///
 /// Drawn as vectors, so it is sharp at every scale, and returned as a template image, so macOS
 /// tints it for any menu bar and either appearance. The worst state among all runners shows as a
 /// badge in the lower right, with its own shape for each state, so colour is never the signal.
-/// When every runner will run, there is no badge: just the glyph.
+/// When every runner will run, there is no badge: just the wheel.
 public enum MenuBarIcon {
     /// The size of a menu bar image, in points.
     public static let size = NSSize(width: 18, height: 18)
@@ -30,20 +30,19 @@ public enum MenuBarIcon {
         }
         let image = NSImage(size: size, flipped: false) { _ in
             guard let context = NSGraphicsContext.current else { return false }
-            NSColor.black.setFill()
-            NSColor.black.setStroke()
             if badge != nil {
-                // Make room: the glyph shrinks toward the upper left, so the badge only nicks its ring.
+                // Make room: the wheel shrinks toward the upper left, so the badge only nicks its grips.
                 context.saveGraphicsState()
                 badgedTransform.concat()
-                drawTaurus()
+                draw(menuWheel, in: context.cgContext, color: .black)
                 context.restoreGraphicsState()
             } else {
-                drawTaurus()
+                draw(menuWheel, in: context.cgContext, color: .black)
             }
             context.compositingOperation = .sourceOver
             if let badge {
-                // A ring of empty space around the badge, so it reads apart from the glyph.
+                // A ring of empty space around the badge, so it reads apart from the wheel.
+                NSColor.black.setFill()
                 context.compositingOperation = .clear
                 NSBezierPath(ovalIn: badgeRect.insetBy(dx: -clearMargin, dy: -clearMargin)).fill()
                 context.compositingOperation = .sourceOver
@@ -65,10 +64,10 @@ public enum MenuBarIcon {
     /// The empty space around the badge, in points.
     static let clearMargin: CGFloat = 0.9
 
-    /// How much the glyph shrinks, toward the upper left, to make room for a badge.
+    /// How much the wheel shrinks, toward the upper left, to make room for a badge.
     static let badgedScale: CGFloat = 0.85
 
-    /// The glyph's placement when badged: shrunk toward the upper left corner.
+    /// The wheel's placement when badged: shrunk toward the upper left corner.
     static var badgedTransform: NSAffineTransform {
         let transform = NSAffineTransform()
         transform.translateX(by: 0, yBy: 18 * (1 - badgedScale))
@@ -79,49 +78,130 @@ public enum MenuBarIcon {
     /// Where the badge sits: the lower right corner.
     static let badgeRect = NSRect(x: 11, y: 0, width: 7, height: 7)
 
-    private static func stroked(_ path: NSBezierPath, width: CGFloat) {
-        path.lineWidth = width
-        path.lineCapStyle = .round
-        path.lineJoinStyle = .round
-        path.stroke()
+    /// A ship's wheel on the 18-point grid, centred at (9, 9). Six spokes run from the hub past the
+    /// rim to round grips.
+    struct Wheel {
+        /// The first spoke's angle, in degrees anticlockwise from three o'clock.
+        var rotation: CGFloat
+        var radius: CGFloat
+        var rimWidth: CGFloat
+        var spokeWidth: CGFloat
+        var hub: CGFloat
+        /// How far the spokes reach from the centre; the grips sit at their ends.
+        var reach: CGFloat
+        /// The grips' radius.
+        var grip: CGFloat
     }
 
-    private static func arc(center: NSPoint, radius: CGFloat, from: CGFloat, to: CGFloat) -> NSBezierPath {
-        let path = NSBezierPath()
-        path.appendArc(withCenter: center, radius: radius, startAngle: from, endAngle: to)
-        return path
-    }
+    /// The menu bar wheel: heavy enough that rim, spokes and grips stay apart at 18 points, at 1x,
+    /// and when shrunk for a badge.
+    static let menuWheel = Wheel(rotation: 20, radius: 4.75, rimWidth: 1.75, spokeWidth: 1.10, hub: 1.50,
+                                 reach: 7.65, grip: 0.85)
 
-    /// The same glyph as a full-colour logo: filled with a gradient from bright teal to deep indigo,
-    /// with a soft highlight along the horns, on a transparent background.
-    public static func logo(size: CGFloat) -> NSImage {
-        NSImage(size: NSSize(width: size, height: size), flipped: false) { rect in
-            let scale = size / 18
-            let transform = NSAffineTransform()
-            transform.scale(by: scale)
-            transform.translateX(by: 0, yBy: 0.6) // centre the glyph's ink on the canvas
-            transform.concat()
-            NSColor.black.setFill()
-            NSColor.black.setStroke()
-            drawTaurus()
-            // Colour only where the glyph has ink.
-            NSGraphicsContext.current?.compositingOperation = .sourceAtop
-            let bounds = NSRect(x: 0, y: 0, width: 18, height: 18)
-            NSGradient(colors: [
-                NSColor(srgbRed: 0.42, green: 0.93, blue: 0.86, alpha: 1),
-                NSColor(srgbRed: 0.13, green: 0.68, blue: 0.80, alpha: 1),
-                NSColor(srgbRed: 0.27, green: 0.31, blue: 0.82, alpha: 1),
-            ], atLocations: [0, 0.45, 1], colorSpace: .sRGB)?.draw(in: bounds, angle: -90)
-            NSGradient(colors: [NSColor(white: 1, alpha: 0.35), NSColor(white: 1, alpha: 0)])?
-                .draw(in: NSRect(x: 0, y: 9, width: 18, height: 9), angle: 90 - 180)
-            NSGraphicsContext.current?.compositingOperation = .sourceOver
-            return true
+    static func draw(_ wheel: Wheel, in context: CGContext, color: CGColor) {
+        context.saveGState()
+        context.setStrokeColor(color)
+        context.setFillColor(color)
+        context.setLineCap(.round)
+        context.setLineJoin(.round)
+        context.setLineWidth(wheel.rimWidth)
+        context.strokeEllipse(in: CGRect(x: 9 - wheel.radius, y: 9 - wheel.radius,
+                                         width: wheel.radius * 2, height: wheel.radius * 2))
+        context.fillEllipse(in: CGRect(x: 9 - wheel.hub, y: 9 - wheel.hub, width: wheel.hub * 2, height: wheel.hub * 2))
+        for spoke in 0..<6 {
+            let angle = (wheel.rotation + CGFloat(spoke) * 60) * .pi / 180
+            func point(_ distance: CGFloat) -> CGPoint {
+                CGPoint(x: 9 + cos(angle) * distance, y: 9 + sin(angle) * distance)
+            }
+            context.setLineWidth(wheel.spokeWidth)
+            context.move(to: CGPoint(x: 9, y: 9))
+            context.addLine(to: point(wheel.reach))
+            context.strokePath()
+            // A grip: a short, thick stroke with round ends at the end of the spoke.
+            context.setLineWidth(wheel.grip * 2)
+            context.move(to: point(wheel.reach - 0.2))
+            context.addLine(to: point(wheel.reach))
+            context.strokePath()
         }
+        context.restoreGState()
     }
 
-    /// The Taurus sign: a ring, crowned with a crescent of horns that opens upward.
-    private static func drawTaurus() {
-        stroked(NSBezierPath(ovalIn: NSRect(x: 9 - 4.1, y: 6.2 - 4.1 + 0.2, width: 8.2, height: 8.2)), width: 1.9)
-        stroked(arc(center: NSPoint(x: 9, y: 16.4), radius: 6.0, from: 197, to: 343), width: 1.9)
+    /// The app icon: the same wheel in olive on an ochre rounded square that follows the macOS icon
+    /// grid (an 824-pixel body on a 1024-pixel canvas). At 32 pixels and below it is the bolder
+    /// menu bar wheel, and at 64 and below it has no shadow, so it stays legible.
+    public static func appIcon(pixels: Int) -> CGImage? {
+        guard let space = CGColorSpace(name: CGColorSpace.sRGB),
+              let context = CGContext(data: nil, width: pixels, height: pixels, bitsPerComponent: 8,
+                                      bytesPerRow: 0, space: space,
+                                      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+        else { return nil }
+        let tiny = pixels <= 32
+        context.scaleBy(x: CGFloat(pixels) / 1024, y: CGFloat(pixels) / 1024)
+        context.interpolationQuality = .high
+        let body = appIconBody(CGRect(x: 100, y: 100, width: 824, height: 824), radius: 185)
+
+        context.saveGState()
+        context.setShadow(offset: CGSize(width: 0, height: -12), blur: 28, color: CGColor(gray: 0, alpha: 0.3))
+        context.setFillColor(ochreDeep)
+        context.addPath(body)
+        context.fillPath()
+        context.restoreGState()
+
+        context.saveGState()
+        context.addPath(body)
+        context.clip()
+        if let gradient = CGGradient(colorsSpace: space, colors: [ochreLight, ochreDeep] as CFArray, locations: [0, 1]) {
+            context.drawLinearGradient(gradient, start: CGPoint(x: 512, y: 924), end: CGPoint(x: 512, y: 100), options: [])
+        }
+        if pixels > 64 {
+            context.setShadow(offset: CGSize(width: 0, height: -6), blur: 14, color: CGColor(gray: 0, alpha: 0.23))
+        }
+        context.beginTransparencyLayer(auxiliaryInfo: nil)
+        let unit: CGFloat = pixels <= 16 ? 47 : (tiny ? 45 : 41.5)
+        let centreY: CGFloat = tiny ? 512 : 535
+        context.translateBy(x: 512 - 9 * unit, y: centreY - 9 * unit)
+        context.scaleBy(x: unit, y: unit)
+        let wheel: Wheel = switch pixels {
+        case ...16: Wheel(rotation: 0, radius: 4.80, rimWidth: 1.25, spokeWidth: 1.40, hub: 1.25, reach: 7.30, grip: 0.88)
+        case ...32: Wheel(rotation: 20, radius: 4.75, rimWidth: 1.45, spokeWidth: 1.20, hub: 1.40, reach: 7.45, grip: 0.96)
+        default: Wheel(rotation: 30, radius: 4.90, rimWidth: 1.12, spokeWidth: 0.65, hub: 1.35, reach: 6.90, grip: 0.62)
+        }
+        draw(wheel, in: context, color: olive)
+        context.endTransparencyLayer()
+        context.restoreGState()
+        return context.makeImage()
+    }
+
+    private static let ochreLight = CGColor(srgbRed: 0xF2 / 255, green: 0xD4 / 255, blue: 0x7E / 255, alpha: 1)
+    private static let ochreDeep = CGColor(srgbRed: 0xDD / 255, green: 0xB7 / 255, blue: 0x57 / 255, alpha: 1)
+    private static let olive = CGColor(srgbRed: 0x2C / 255, green: 0x3D / 255, blue: 0x32 / 255, alpha: 1)
+
+    /// The app icon's file names in the asset catalog, with their sizes in pixels.
+    public static let appIconFiles: [(name: String, pixels: Int)] = [
+        ("icon_16x16", 16), ("icon_16x16@2x", 32), ("icon_32x32", 32), ("icon_32x32@2x", 64),
+        ("icon_128x128", 128), ("icon_128x128@2x", 256), ("icon_256x256", 256), ("icon_256x256@2x", 512),
+        ("icon_512x512", 512), ("icon_512x512@2x", 1024),
+    ]
+
+    /// A rounded square with continuous corners, like a macOS app icon's.
+    private static func appIconBody(_ r: CGRect, radius: CGFloat) -> CGPath {
+        let path = CGMutablePath()
+        let k = radius * 1.25
+        let (x0, y0, x1, y1) = (r.minX, r.minY, r.maxX, r.maxY)
+        path.move(to: CGPoint(x: x0 + k, y: y0))
+        path.addLine(to: CGPoint(x: x1 - k, y: y0))
+        path.addCurve(to: CGPoint(x: x1, y: y0 + k), control1: CGPoint(x: x1 - k * 0.45, y: y0),
+                      control2: CGPoint(x: x1, y: y0 + k * 0.45))
+        path.addLine(to: CGPoint(x: x1, y: y1 - k))
+        path.addCurve(to: CGPoint(x: x1 - k, y: y1), control1: CGPoint(x: x1, y: y1 - k * 0.45),
+                      control2: CGPoint(x: x1 - k * 0.45, y: y1))
+        path.addLine(to: CGPoint(x: x0 + k, y: y1))
+        path.addCurve(to: CGPoint(x: x0, y: y1 - k), control1: CGPoint(x: x0 + k * 0.45, y: y1),
+                      control2: CGPoint(x: x0, y: y1 - k * 0.45))
+        path.addLine(to: CGPoint(x: x0, y: y0 + k))
+        path.addCurve(to: CGPoint(x: x0 + k, y: y0), control1: CGPoint(x: x0, y: y0 + k * 0.45),
+                      control2: CGPoint(x: x0 + k * 0.45, y: y0))
+        path.closeSubpath()
+        return path
     }
 }

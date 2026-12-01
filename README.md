@@ -1,4 +1,4 @@
-<p align="center"><img src=".github/images/logo.png" alt="Helmr's logo: the Taurus sign, a ring under a pair of horns" width="128"></p>
+<p align="center"><img src=".github/images/logo.png" alt="Helmr's app icon: a ship's wheel in dark olive on an ochre rounded square" width="128"></p>
 
 # Helmr
 
@@ -8,8 +8,6 @@ bar: **will my next job run?**
 
 Helmr sets up and supervises GitHub's official [actions/runner](https://github.com/actions/runner).
 It does not modify or replace it.
-
-> **Status: the first release is coming.** Until it is out, build Helmr from source (below).
 
 ## Screenshots
 
@@ -99,8 +97,6 @@ cd ~/Downloads && shasum -a 256 -c SHA256SUMS --ignore-missing
 ```
 
 Or build Helmr yourself (below).
-
-The first release is coming; until it is out, build Helmr from source.
 
 ### Build from source
 
