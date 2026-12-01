@@ -105,7 +105,7 @@ private func panelCard<Content: View>(@ViewBuilder _ content: () -> Content) -> 
     }
 }
 
-/// Writes the README images into HELMR_SCREENSHOT_DIR, each in light and dark.
+/// Writes the README images into HELMR_SCREENSHOT_DIR, in the dark appearance.
 @MainActor @Test(.enabled(if: ProcessInfo.processInfo.environment["HELMR_SCREENSHOT_DIR"] != nil))
 func rendersTheReadmeScreenshots() async throws {
     let directory = URL(fileURLWithPath: try #require(ProcessInfo.processInfo.environment["HELMR_SCREENSHOT_DIR"]))
@@ -148,8 +148,9 @@ func rendersTheReadmeScreenshots() async throws {
     account.lookupSucceeded("example-user")
     account.source = .githubCLI
 
-    for dark in [false, true] {
-        let suffix = dark ? "dark" : "light"
+    do {
+        let dark = true
+        let suffix = "dark"
         func write(_ name: String, _ data: Data) throws {
             try data.write(to: directory.appendingPathComponent("\(name)-\(suffix).png"))
             #expect(data.count > 10_000, "\(name) \(suffix) looks empty")
