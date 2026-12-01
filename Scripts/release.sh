@@ -2,13 +2,13 @@
 #
 # Builds, signs, notarizes, staples and packages Helmr for release.
 #
-#   Scripts/release.sh <version> [--dry-run | --no-notarize]
+#   Scripts/release.sh <version> [--dry-run | --ad-hoc | --no-notarize]
 #
 # Writes Helmr.app, Helmr-<version>.zip, Helmr-<version>.dmg and SHA256SUMS to build/release/,
 # with the archive and the build logs beside them, then prints the commands that publish them.
 # It never tags, pushes or publishes anything itself.
 #
-# Needs (not with --dry-run): a "Developer ID Application" identity in your keychains, and,
+# Needs (not with --dry-run or --ad-hoc): a "Developer ID Application" identity in your keychains, and,
 # unless --no-notarize, a notarytool profile named "helmr" (xcrun notarytool store-credentials
 # helmr ...).
 #
@@ -31,6 +31,11 @@
 # replaces real release files; its files must not be published. It also reports, without
 # requiring, the branch, the identity and the notary profile.
 #
+# --ad-hoc makes release files signed ad hoc and not notarized, for a release without an Apple
+# Developer ID: no identity or notary profile is needed. Gatekeeper blocks the first open until
+# the user allows it in System Settings, and macOS sees each build as a different app, so the
+# Keychain asks again for a pasted token after an update.
+#
 # --no-notarize signs with Developer ID as a real release does but skips notarization and
 # stapling, and needs no notary profile. Gatekeeper then blocks the first open until the user
 # allows it in System Settings; the README says how.
@@ -41,7 +46,7 @@ readonly NOTARY_PROFILE="helmr"
 readonly APP_NAME="Helmr"
 
 usage() {
-    echo "usage: Scripts/release.sh <version> [--dry-run | --no-notarize]    (version like 1.2.3)"
+    echo "usage: Scripts/release.sh <version> [--dry-run | --ad-hoc | --no-notarize]    (version like 1.2.3)"
 }
 
 die() {
@@ -62,10 +67,12 @@ note() {
 VERSION=""
 DRY_RUN=0
 NOTARIZE=1
+AD_HOC=0
 for arg in "$@"; do
     case "$arg" in
         --dry-run) DRY_RUN=1 ;;
         --no-notarize) NOTARIZE=0 ;;
+        --ad-hoc) AD_HOC=1 ;;
         -h | --help) usage; exit 0 ;;
         -*) usage >&2; die "unknown option: $arg" ;;
         *)
@@ -76,6 +83,8 @@ for arg in "$@"; do
 done
 [[ -n "$VERSION" ]] || { usage >&2; exit 2; }
 (( ! DRY_RUN || NOTARIZE )) || { usage >&2; die "--dry-run already skips notarization; give one or the other"; }
+(( ! DRY_RUN || ! AD_HOC )) || { usage >&2; die "--dry-run already signs ad hoc; give one or the other"; }
+(( ! AD_HOC )) || NOTARIZE=0
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 cd "$ROOT"
@@ -222,7 +231,9 @@ fi
 SIGN_HASH=""
 SIGN_NAME=""
 TEAM_ID=""
-if [[ -n "$KEYCHAIN" && ! -f "$KEYCHAIN" ]]; then
+if (( AD_HOC )); then
+    note "signing: ad hoc (--ad-hoc); no identity or notary profile needed"
+elif [[ -n "$KEYCHAIN" && ! -f "$KEYCHAIN" ]]; then
     missing+=("the keychain $KEYCHAIN does not exist")
 else
     if [[ -n "$KEYCHAIN" ]]; then
@@ -285,7 +296,7 @@ dirty="$(git status --porcelain)"
 [[ -z "$dirty" ]] || die "xcodegen changed tracked files; regenerate and commit them first:
 $dirty"
 
-if (( DRY_RUN )); then
+if (( DRY_RUN || AD_HOC )); then
     signing=(CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY=- DEVELOPMENT_TEAM=
         "OTHER_CODE_SIGN_FLAGS=--timestamp=none")
 else
@@ -303,10 +314,10 @@ note "archived to ${ARCHIVE#"$ROOT"/}"
 
 # --- 3. Sign ----------------------------------------------------------------------------------
 
-if (( DRY_RUN )); then
-    step "Sign ad hoc (dry run)"
+if (( DRY_RUN || AD_HOC )); then
+    step "Sign ad hoc"
     # The archive is already signed ad hoc with the hardened runtime; Developer ID export
-    # needs the real identity, so a dry run takes the app straight from the archive.
+    # needs the real identity, so an ad hoc build takes the app straight from the archive.
     ditto "$ARCHIVE/Products/Applications/$APP_NAME.app" "$APP"
 else
     step "Sign with Developer ID"
@@ -343,7 +354,7 @@ entitlements="$(codesign --display --entitlements - --xml "$APP" 2>"$LOGS/entitl
     die "codesign could not read the app's entitlements: $(cat "$LOGS/entitlements.err")"
 [[ "$entitlements" != *get-task-allow* ]] ||
     die "the app carries the get-task-allow entitlement, which notarization rejects"
-if (( ! DRY_RUN )); then
+if (( ! DRY_RUN && ! AD_HOC )); then
     grep -q "^Authority=Developer ID Application: " <<<"$details" ||
         die "the app is not signed with a Developer ID Application identity"
     grep -q "^TeamIdentifier=$TEAM_ID\$" <<<"$details" || die "the app is not signed for team $TEAM_ID"
@@ -361,6 +372,8 @@ note "Info.plist: $built_version ($built_number)"
 
 if (( DRY_RUN )); then
     step "Notarize: skipped (dry run)"
+elif (( AD_HOC )); then
+    step "Notarize: skipped (--ad-hoc)"
 elif (( ! NOTARIZE )); then
     step "Notarize: skipped (--no-notarize)"
 else
@@ -403,7 +416,7 @@ for attempt in 1 2 3; do
     sleep 5
 done
 
-if (( ! DRY_RUN )); then
+if (( ! DRY_RUN && ! AD_HOC )); then
     # Sign and notarize the disk image too, so Gatekeeper accepts it offline when it is opened.
     run_logged codesign-dmg codesign --sign "$SIGN_HASH" --timestamp \
         ${keychain_opt[@]+"${keychain_opt[@]}"} "$DMG"
@@ -427,7 +440,11 @@ if (( DRY_RUN )); then
     note "Run Scripts/release.sh $VERSION without --dry-run to make the release files."
 else
     step "Ready to publish $APP_NAME $VERSION"
-    (( NOTARIZE )) || note "Signed with Developer ID but not notarized: Gatekeeper blocks the first open."
+    if (( AD_HOC )); then
+        note "Signed ad hoc and not notarized: Gatekeeper blocks the first open."
+    elif (( ! NOTARIZE )); then
+        note "Signed with Developer ID but not notarized: Gatekeeper blocks the first open."
+    fi
     if [[ "${GITHUB_ACTIONS:-}" == "true" ]]; then
         note "The release workflow publishes these files next."
         exit 0

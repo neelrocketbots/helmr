@@ -74,15 +74,19 @@ Push a version tag; `.github/workflows/release.yml` does the rest:
     git tag -s v0.1.0 -m "Helmr 0.1.0"
     git push origin v0.1.0
 
-The tagged commit must be on `main` or a `release/*` branch. The workflow first checks that
-the two certificate secrets below are set, and stops before building anything, naming each one
-that is missing. The three notary secrets are optional, but come as a set: with all three the
-release is notarized; with none it is signed with Developer ID only, and its notes tell users
-how to open it; with some but not all, the workflow stops.
+The tagged commit must be on `main` or a `release/*` branch. The workflow first checks the
+secrets below, and stops before building anything if they are not a complete set:
+
+- **None**: the app is signed ad hoc and not notarized. This is how Helmr is released today,
+  without a paid Apple Developer Program membership.
+- **The two certificate secrets**: signed with Developer ID, not notarized.
+- **All five**: signed with Developer ID and notarized.
+
+A release that is not notarized tells users in its notes how to open it.
 It also stops there if the tagged commit is not on `main` or a `release/*` branch, or if a
 GitHub release for the tag already exists. It then imports the certificate (its private key
-marked non-exportable) into a keychain that exists only for that job, stores the
-notary profile in it if the notary secrets are set, runs `Scripts/release.sh 0.1.0` with `HELMR_KEYCHAIN` set to it, deletes
+marked non-exportable), when it is set, into a keychain that exists only for that job,
+stores the notary profile in it if the notary secrets are set, runs `Scripts/release.sh 0.1.0` with `HELMR_KEYCHAIN` set to it, deletes
 the keychain (also when a step failed), and creates the GitHub release for the tag with
 `Helmr-0.1.0.dmg`, `Helmr-0.1.0.zip` and `SHA256SUMS` attached, its notes listing the commits
 since the previous tag. If a run fails before the release is created, fix the cause and re-run
@@ -123,8 +127,9 @@ a tag ruleset (Settings, Rules, Rulesets, New tag ruleset): target tags matching
 "Restrict creations", "Restrict updates" and "Restrict deletions", and add only yourself (the
 repository admin role) to the bypass list, so only you can create or move a version tag.
 
-Store these secrets in the environment. The first two are required; the three notary
-secrets are optional (leave all three out to release without notarizing). `gh secret set` reads the value from its standard input, or
+Store these secrets in the environment, or none of them to release signed ad hoc. The
+certificate needs a paid Apple Developer Program membership; notarizing needs the certificate
+too. `gh secret set` reads the value from its standard input, or
 asks for it, so no secret is typed on a command line:
 
 | Secret | What it is |
@@ -163,6 +168,9 @@ The release workflow runs the same script; you can also run it yourself.
 
     # a rehearsal: signs ad hoc, skips notarization, needs no certificate or credentials
     Scripts/release.sh 0.1.0 --dry-run
+
+    # release files signed ad hoc, not notarized; needs no certificate or credentials
+    Scripts/release.sh 0.1.0 --ad-hoc
 
     # signs with Developer ID but skips notarization; needs no notary profile
     Scripts/release.sh 0.1.0 --no-notarize

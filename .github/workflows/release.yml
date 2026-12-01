@@ -1,6 +1,7 @@
 # Builds, signs, notarizes and publishes a release when a version tag (v1.2.3) is pushed.
-# Notarization runs only when the three notary secrets are set; without them the release is
-# signed with Developer ID but not notarized, and its notes say how to open it.
+# With the two certificate secrets the app is signed with Developer ID, and notarized too when
+# the three notary secrets are set. With no secrets at all it is signed ad hoc. A release that
+# is not notarized says in its notes how to open it.
 #
 # GitHub-hosted runners only: this repository is public, so its jobs must never run on a
 # self-hosted runner. The secrets it needs, and how to create them, are in DEVELOPMENT.md.
@@ -55,18 +56,31 @@ jobs:
           HELMR_NOTARY_ISSUER_ID: ${{ secrets.HELMR_NOTARY_ISSUER_ID }}
         run: |
           missing=0
+          # The certificate secrets come as a pair: both sign with Developer ID, none ad hoc.
+          cert=()
           for name in HELMR_DEVELOPER_ID_P12 HELMR_DEVELOPER_ID_PASSWORD; do
-            if [[ -z "${!name}" ]]; then
-              echo "::error title=Missing secret::The secret $name is not set; no release was made. DEVELOPMENT.md says how to create it."
-              missing=1
-            fi
+            [[ -z "${!name}" ]] || cert+=("$name")
           done
+          if (( ${#cert[@]} == 2 )); then
+            echo "SIGNING=developer-id" >>"$GITHUB_ENV"
+          elif (( ${#cert[@]} == 0 )); then
+            echo "::notice title=Signed ad hoc::No certificate secrets are set, so this release is signed ad hoc and not notarized."
+            echo "SIGNING=ad-hoc" >>"$GITHUB_ENV"
+          else
+            echo "::error title=Missing secret::Only ${cert[*]} is set; set both certificate secrets, or neither to sign ad hoc. No release was made."
+            missing=1
+          fi
           # The notary secrets come as a set: all three notarize, none signs only.
           notary=()
           for name in HELMR_NOTARY_KEY_P8 HELMR_NOTARY_KEY_ID HELMR_NOTARY_ISSUER_ID; do
             [[ -z "${!name}" ]] || notary+=("$name")
           done
-          if (( ${#notary[@]} == 3 )); then
+          if (( ${#notary[@]} > 0 && ${#cert[@]} == 0 )); then
+            echo "::error title=Missing secret::Notarizing needs a Developer ID certificate; set the certificate secrets, or remove the notary secrets to sign ad hoc. No release was made."
+            missing=1
+          elif (( ${#cert[@]} == 0 )); then
+            echo "NOTARIZE=0" >>"$GITHUB_ENV"
+          elif (( ${#notary[@]} == 3 )); then
             echo "NOTARIZE=1" >>"$GITHUB_ENV"
           elif (( ${#notary[@]} == 0 )); then
             echo "::notice title=Not notarized::No notary secrets are set, so this release is signed with Developer ID but not notarized."
@@ -155,6 +169,7 @@ jobs:
           echo "XCODEGEN=$dir/xcodegen/bin/xcodegen" >>"$GITHUB_ENV"
 
       - name: Set up the signing keychain and the notary profile
+        if: env.SIGNING == 'developer-id'
         env:
           HELMR_DEVELOPER_ID_P12: ${{ secrets.HELMR_DEVELOPER_ID_P12 }}
           HELMR_DEVELOPER_ID_PASSWORD: ${{ secrets.HELMR_DEVELOPER_ID_PASSWORD }}
@@ -245,7 +260,9 @@ jobs:
       # HELMR_KEYCHAIN (set above) makes the script sign and notarize from that keychain only.
       - name: Build, sign, notarize and package
         run: |
-          if [[ "$NOTARIZE" == 1 ]]; then
+          if [[ "$SIGNING" == ad-hoc ]]; then
+            Scripts/release.sh "$VERSION" --ad-hoc
+          elif [[ "$NOTARIZE" == 1 ]]; then
             Scripts/release.sh "$VERSION"
           else
             Scripts/release.sh "$VERSION" --no-notarize
@@ -297,7 +314,11 @@ jobs:
             if [[ "$NOTARIZE" == 1 ]]; then
               echo "Helmr is signed with Developer ID and notarized by Apple."
             else
-              echo "Helmr is signed with Developer ID but not yet notarized by Apple, so macOS blocks it"
+              if [[ "$SIGNING" == ad-hoc ]]; then
+                echo "Helmr is signed ad hoc and not notarized by Apple, so macOS blocks it"
+              else
+                echo "Helmr is signed with Developer ID but not yet notarized by Apple, so macOS blocks it"
+              fi
               echo "the first time you open it. Open it once, then go to System Settings, Privacy & Security,"
               echo "and click **Open Anyway** next to the message about Helmr. The"
               echo "[README](https://github.com/$GITHUB_REPOSITORY#install) has the details."

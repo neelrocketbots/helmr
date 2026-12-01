@@ -76,25 +76,29 @@ Helmr notices each of these and repairs or explains it.
 2. Open it and drag Helmr to Applications.
 3. Open Helmr from Applications.
 
-Helmr is signed with a Developer ID certificate but is not yet notarized by Apple, so the first
-time you open it macOS says it could not verify that Helmr is free of malware. Allow it once:
+Helmr is signed ad hoc, not with an Apple Developer ID, and is not notarized by Apple, so the
+first time you open it macOS says it could not verify that Helmr is free of malware. Allow it
+once:
 
 1. Click **Done** (not Move to Trash).
 2. Open System Settings, Privacy & Security, and scroll down to Security.
 3. Next to "Helmr was blocked to protect your Mac", click **Open Anyway**, then confirm with
    your password or Touch ID.
 
-After that Helmr opens normally, including at login.
+After that Helmr opens normally, including at login. Repeat this after each update.
 
-To check what you downloaded before opening it, compare it with the release's `SHA256SUMS`,
-and look at who signed the app:
+If you connected Helmr with a pasted token, macOS also asks after each update whether Helmr may
+use the `app.helmr.token` Keychain item: an ad hoc signature changes with every build, so macOS
+sees a new app. Enter your password and choose **Always Allow**. With the GitHub CLI there is no
+Keychain item to ask about.
+
+To check what you downloaded before opening it, compare it with the release's `SHA256SUMS`:
 
 ```sh
 cd ~/Downloads && shasum -a 256 -c SHA256SUMS --ignore-missing
-codesign --display --verbose=2 /Applications/Helmr.app 2>&1 | grep Authority
 ```
 
-The first line of `Authority` should read `Developer ID Application: …`.
+Or build Helmr yourself (below).
 
 The first release is coming; until it is out, build Helmr from source.
 
