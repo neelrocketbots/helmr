@@ -1,4 +1,6 @@
 # Builds, signs, notarizes and publishes a release when a version tag (v1.2.3) is pushed.
+# Notarization runs only when the three notary secrets are set; without them the release is
+# signed with Developer ID but not notarized, and its notes say how to open it.
 #
 # GitHub-hosted runners only: this repository is public, so its jobs must never run on a
 # self-hosted runner. The secrets it needs, and how to create them, are in DEVELOPMENT.md.
@@ -34,7 +36,7 @@ env:
 
 jobs:
   release:
-    name: Build, notarize and publish
+    name: Build, sign and publish
     runs-on: macos-26
     timeout-minutes: 150
     # The secrets live in this environment, limited to v*.*.* tags (DEVELOPMENT.md). Any run
@@ -53,13 +55,26 @@ jobs:
           HELMR_NOTARY_ISSUER_ID: ${{ secrets.HELMR_NOTARY_ISSUER_ID }}
         run: |
           missing=0
-          for name in HELMR_DEVELOPER_ID_P12 HELMR_DEVELOPER_ID_PASSWORD \
-            HELMR_NOTARY_KEY_P8 HELMR_NOTARY_KEY_ID HELMR_NOTARY_ISSUER_ID; do
+          for name in HELMR_DEVELOPER_ID_P12 HELMR_DEVELOPER_ID_PASSWORD; do
             if [[ -z "${!name}" ]]; then
               echo "::error title=Missing secret::The secret $name is not set; no release was made. DEVELOPMENT.md says how to create it."
               missing=1
             fi
           done
+          # The notary secrets come as a set: all three notarize, none signs only.
+          notary=()
+          for name in HELMR_NOTARY_KEY_P8 HELMR_NOTARY_KEY_ID HELMR_NOTARY_ISSUER_ID; do
+            [[ -z "${!name}" ]] || notary+=("$name")
+          done
+          if (( ${#notary[@]} == 3 )); then
+            echo "NOTARIZE=1" >>"$GITHUB_ENV"
+          elif (( ${#notary[@]} == 0 )); then
+            echo "::notice title=Not notarized::No notary secrets are set, so this release is signed with Developer ID but not notarized."
+            echo "NOTARIZE=0" >>"$GITHUB_ENV"
+          else
+            echo "::error title=Missing secret::Only ${notary[*]} of the three notary secrets is set; set all three to notarize, or none to sign only. No release was made."
+            missing=1
+          fi
           if [[ "$HELMR_DEVELOPER_ID_PASSWORD" == *$'\n'* ]]; then
             echo "::error::HELMR_DEVELOPER_ID_PASSWORD must be a single line."
             missing=1
@@ -200,6 +215,11 @@ jobs:
           security list-keychains -d user -s "$keychain" ${saved[@]+"${saved[@]}"}
           security find-identity -v -p codesigning "$keychain"
 
+          if [[ "$NOTARIZE" != 1 ]]; then
+            echo "No notary secrets; the release is signed only."
+            exit 0
+          fi
+
           # The App Store Connect API key, stored as the notary profile "helmr" in the keychain.
           # notarytool copies the key into the keychain, so the file is deleted at once.
           key="$secrets/notary-key.p8"
@@ -224,7 +244,12 @@ jobs:
 
       # HELMR_KEYCHAIN (set above) makes the script sign and notarize from that keychain only.
       - name: Build, sign, notarize and package
-        run: Scripts/release.sh "$VERSION"
+        run: |
+          if [[ "$NOTARIZE" == 1 ]]; then
+            Scripts/release.sh "$VERSION"
+          else
+            Scripts/release.sh "$VERSION" --no-notarize
+          fi
 
       # Runs even when an earlier step failed. Fails, and so blocks publishing, only if the
       # keychain or a secret file is still there afterwards.
@@ -269,7 +294,14 @@ jobs:
             echo "## Install"
             echo
             echo "Download Helmr-$VERSION.dmg, open it and drag Helmr to Applications."
-            echo "Helmr is signed with Developer ID and notarized by Apple."
+            if [[ "$NOTARIZE" == 1 ]]; then
+              echo "Helmr is signed with Developer ID and notarized by Apple."
+            else
+              echo "Helmr is signed with Developer ID but not yet notarized by Apple, so macOS blocks it"
+              echo "the first time you open it. Open it once, then go to System Settings, Privacy & Security,"
+              echo "and click **Open Anyway** next to the message about Helmr. The"
+              echo "[README](https://github.com/$GITHUB_REPOSITORY#install) has the details."
+            fi
             echo
             echo "SHA-256:"
             echo

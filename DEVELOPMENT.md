@@ -75,11 +75,14 @@ Push a version tag; `.github/workflows/release.yml` does the rest:
     git push origin v0.1.0
 
 The tagged commit must be on `main` or a `release/*` branch. The workflow first checks that
-every secret below is set, and stops before building anything, naming each one that is missing.
+the two certificate secrets below are set, and stops before building anything, naming each one
+that is missing. The three notary secrets are optional, but come as a set: with all three the
+release is notarized; with none it is signed with Developer ID only, and its notes tell users
+how to open it; with some but not all, the workflow stops.
 It also stops there if the tagged commit is not on `main` or a `release/*` branch, or if a
 GitHub release for the tag already exists. It then imports the certificate (its private key
 marked non-exportable) into a keychain that exists only for that job, stores the
-notary profile in it, runs `Scripts/release.sh 0.1.0` with `HELMR_KEYCHAIN` set to it, deletes
+notary profile in it if the notary secrets are set, runs `Scripts/release.sh 0.1.0` with `HELMR_KEYCHAIN` set to it, deletes
 the keychain (also when a step failed), and creates the GitHub release for the tag with
 `Helmr-0.1.0.dmg`, `Helmr-0.1.0.zip` and `SHA256SUMS` attached, its notes listing the commits
 since the previous tag. If a run fails before the release is created, fix the cause and re-run
@@ -93,7 +96,7 @@ Do these in this order:
 1. If the repository is private, decide whether anything in its files or its git history
    should not become public, and deal with it first. Rewriting history changes every commit.
 2. Make the repository public.
-3. Create the `release` environment, its five secrets and the `v*` tag ruleset (below).
+3. Create the `release` environment, its secrets and the `v*` tag ruleset (below).
 4. Push a version tag.
 
 The order matters because of what a private repository can use. From GitHub's documentation,
@@ -120,7 +123,8 @@ a tag ruleset (Settings, Rules, Rulesets, New tag ruleset): target tags matching
 "Restrict creations", "Restrict updates" and "Restrict deletions", and add only yourself (the
 repository admin role) to the bypass list, so only you can create or move a version tag.
 
-Store these five secrets in the environment. `gh secret set` reads the value from its standard input, or
+Store these secrets in the environment. The first two are required; the three notary
+secrets are optional (leave all three out to release without notarizing). `gh secret set` reads the value from its standard input, or
 asks for it, so no secret is typed on a command line:
 
 | Secret | What it is |
@@ -160,6 +164,9 @@ The release workflow runs the same script; you can also run it yourself.
     # a rehearsal: signs ad hoc, skips notarization, needs no certificate or credentials
     Scripts/release.sh 0.1.0 --dry-run
 
+    # signs with Developer ID but skips notarization; needs no notary profile
+    Scripts/release.sh 0.1.0 --no-notarize
+
     # the real thing, from a clean main or release/* branch
     Scripts/release.sh 0.1.0
 
@@ -177,7 +184,7 @@ A real run needs, once per Mac:
 - A **Developer ID Application** certificate with its private key in your keychain (Xcode,
   Settings, Accounts, Manage Certificates, or the developer website). Only the account holder
   of the team can create one.
-- A notarization profile named `helmr` in the same keychain. It prompts for an app-specific
+- A notarization profile named `helmr` in the same keychain (not with `--no-notarize`). It prompts for an app-specific
   password (appleid.apple.com, Sign-In and Security), so the password never appears on a
   command line:
 

@@ -2,14 +2,15 @@
 #
 # Builds, signs, notarizes, staples and packages Helmr for release.
 #
-#   Scripts/release.sh <version> [--dry-run]
+#   Scripts/release.sh <version> [--dry-run | --no-notarize]
 #
 # Writes Helmr.app, Helmr-<version>.zip, Helmr-<version>.dmg and SHA256SUMS to build/release/,
 # with the archive and the build logs beside them, then prints the commands that publish them.
 # It never tags, pushes or publishes anything itself.
 #
-# Needs (not with --dry-run): a "Developer ID Application" identity in your keychains, and a
-# notarytool profile named "helmr" (xcrun notarytool store-credentials helmr ...).
+# Needs (not with --dry-run): a "Developer ID Application" identity in your keychains, and,
+# unless --no-notarize, a notarytool profile named "helmr" (xcrun notarytool store-credentials
+# helmr ...).
 #
 # Environment:
 #   HELMR_KEYCHAIN  one keychain to take the identity and the notary profile from, as CI does.
@@ -29,6 +30,10 @@
 # --dry-run signs ad hoc, skips notarization, and writes to build/release/dry-run/ so it never
 # replaces real release files; its files must not be published. It also reports, without
 # requiring, the branch, the identity and the notary profile.
+#
+# --no-notarize signs with Developer ID as a real release does but skips notarization and
+# stapling, and needs no notary profile. Gatekeeper then blocks the first open until the user
+# allows it in System Settings; the README says how.
 
 set -euo pipefail
 
@@ -36,7 +41,7 @@ readonly NOTARY_PROFILE="helmr"
 readonly APP_NAME="Helmr"
 
 usage() {
-    echo "usage: Scripts/release.sh <version> [--dry-run]    (version like 1.2.3)"
+    echo "usage: Scripts/release.sh <version> [--dry-run | --no-notarize]    (version like 1.2.3)"
 }
 
 die() {
@@ -56,9 +61,11 @@ note() {
 
 VERSION=""
 DRY_RUN=0
+NOTARIZE=1
 for arg in "$@"; do
     case "$arg" in
         --dry-run) DRY_RUN=1 ;;
+        --no-notarize) NOTARIZE=0 ;;
         -h | --help) usage; exit 0 ;;
         -*) usage >&2; die "unknown option: $arg" ;;
         *)
@@ -68,6 +75,7 @@ for arg in "$@"; do
     esac
 done
 [[ -n "$VERSION" ]] || { usage >&2; exit 2; }
+(( ! DRY_RUN || NOTARIZE )) || { usage >&2; die "--dry-run already skips notarization; give one or the other"; }
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 cd "$ROOT"
@@ -179,7 +187,7 @@ for tool in git "$XCODEGEN" xcodebuild xcrun codesign security plutil ditto disk
     command -v "$tool" >/dev/null || die "$tool is not installed"
 done
 note "xcodegen: $(command -v "$XCODEGEN"), $("$XCODEGEN" --version)"
-if (( ! DRY_RUN )); then
+if (( ! DRY_RUN && NOTARIZE )); then
     command -v spctl >/dev/null || die "spctl is not installed"
 fi
 
@@ -241,7 +249,9 @@ else
         (( count == 1 )) || note "found $count Developer ID identities; using the first"
     fi
     # The output (the submission history) is shown only if the call fails, to say why.
-    if notary_error="$(xcrun notarytool history --keychain-profile "$NOTARY_PROFILE" \
+    if (( ! NOTARIZE )); then
+        note "notary profile: not needed (--no-notarize)"
+    elif notary_error="$(xcrun notarytool history --keychain-profile "$NOTARY_PROFILE" \
         ${keychain_opt[@]+"${keychain_opt[@]}"} --output-format json 2>&1)"; then
         note "notary profile \"$NOTARY_PROFILE\" works"
     else
@@ -254,7 +264,7 @@ if (( ${#missing[@]} )); then
         for problem in "${missing[@]}"; do note "not ready for a real release: $problem"; done
     else
         printf '%s\n' "${missing[@]}" | sed 's/^/    /' >&2
-        die "not ready to sign and notarize"
+        if (( NOTARIZE )); then die "not ready to sign and notarize"; else die "not ready to sign"; fi
     fi
 fi
 
@@ -351,6 +361,8 @@ note "Info.plist: $built_version ($built_number)"
 
 if (( DRY_RUN )); then
     step "Notarize: skipped (dry run)"
+elif (( ! NOTARIZE )); then
+    step "Notarize: skipped (--no-notarize)"
 else
     step "Notarize"
     ditto -c -k --keepParent "$APP" "$TMP/$APP_NAME-notary.zip"
@@ -395,9 +407,11 @@ if (( ! DRY_RUN )); then
     # Sign and notarize the disk image too, so Gatekeeper accepts it offline when it is opened.
     run_logged codesign-dmg codesign --sign "$SIGN_HASH" --timestamp \
         ${keychain_opt[@]+"${keychain_opt[@]}"} "$DMG"
-    notarize "$DMG" dmg
-    run_logged staple-dmg xcrun stapler staple "$DMG"
-    run_logged spctl-dmg spctl --assess --type open --context context:primary-signature --verbose=2 "$DMG"
+    if (( NOTARIZE )); then
+        notarize "$DMG" dmg
+        run_logged staple-dmg xcrun stapler staple "$DMG"
+        run_logged spctl-dmg spctl --assess --type open --context context:primary-signature --verbose=2 "$DMG"
+    fi
 fi
 note "${DMG#"$ROOT"/}"
 
@@ -413,6 +427,7 @@ if (( DRY_RUN )); then
     note "Run Scripts/release.sh $VERSION without --dry-run to make the release files."
 else
     step "Ready to publish $APP_NAME $VERSION"
+    (( NOTARIZE )) || note "Signed with Developer ID but not notarized: Gatekeeper blocks the first open."
     if [[ "${GITHUB_ACTIONS:-}" == "true" ]]; then
         note "The release workflow publishes these files next."
         exit 0

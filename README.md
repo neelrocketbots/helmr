@@ -72,9 +72,29 @@ Helmr notices each of these and repairs or explains it.
 
 ## Install
 
-Download `Helmr-<version>.dmg` from the [Releases page](https://github.com/neelrocketbots/helmr/releases),
-open it and drag Helmr to Applications. Each release is signed with Developer ID and notarized
-by Apple, and lists the files' SHA-256 checksums in `SHA256SUMS`.
+1. Download `Helmr-<version>.dmg` from the [Releases page](https://github.com/neelrocketbots/helmr/releases).
+2. Open it and drag Helmr to Applications.
+3. Open Helmr from Applications.
+
+Helmr is signed with a Developer ID certificate but is not yet notarized by Apple, so the first
+time you open it macOS says it could not verify that Helmr is free of malware. Allow it once:
+
+1. Click **Done** (not Move to Trash).
+2. Open System Settings, Privacy & Security, and scroll down to Security.
+3. Next to "Helmr was blocked to protect your Mac", click **Open Anyway**, then confirm with
+   your password or Touch ID.
+
+After that Helmr opens normally, including at login.
+
+To check what you downloaded before opening it, compare it with the release's `SHA256SUMS`,
+and look at who signed the app:
+
+```sh
+cd ~/Downloads && shasum -a 256 -c SHA256SUMS --ignore-missing
+codesign --display --verbose=2 /Applications/Helmr.app 2>&1 | grep Authority
+```
+
+The first line of `Authority` should read `Developer ID Application: …`.
 
 The first release is coming; until it is out, build Helmr from source.
 
