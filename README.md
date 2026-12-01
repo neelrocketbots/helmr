@@ -117,6 +117,22 @@ xcodebuild -project Helmr.xcodeproj -scheme Helmr -configuration Debug \
 open build/Build/Products/Debug/Helmr.app
 ```
 
+## Updating
+
+Helmr does not update itself yet. To hear about new versions, watch the repository for
+releases on GitHub (Watch, Custom, Releases).
+
+To install a new version:
+
+1. Quit Helmr from Settings, About. Your runners keep running and taking jobs without it.
+2. Download the new `Helmr-<version>.dmg` from the
+   [Releases page](https://github.com/neelrocketbots/helmr/releases), open it and drag Helmr to
+   Applications, replacing the old copy.
+3. Open Helmr, and allow it once more with **Open Anyway** (see Install).
+
+Helmr picks up your runners, settings and history where it left off. GitHub's runner software
+updates itself; that does not need a new version of Helmr.
+
 ## First run
 
 Helmr opens the setup window on its first launch. Afterwards, use the plus in the menu bar
