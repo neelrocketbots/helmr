@@ -171,8 +171,9 @@ func rendersTheReadmeScreenshots() async throws {
         try write("setup-done", screenshot(panelCard { SetupView(model: done, onClose: {}) }, dark: dark))
         try write("settings-general", screenshot(panelCard {
             SettingsView(model: appModel, account: account, version: "0.1.0", onSignIn: {}, onShowLogs: {}, onQuit: {})
-                .general.frame(width: 400, height: 250)
+                .general.frame(width: 384)
         }, dark: dark))
     }
 }
 #endif
+
