@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.0](https://github.com/neelrocketbots/helmr/compare/v0.1.2...v0.2.0) (2026-12-02)
+
+
+### Features
+
+* say when only GitHub lists a runner offline ([a4e9a78](https://github.com/neelrocketbots/helmr/commit/a4e9a78e10b90993cec173acfbc8694b1b5735de))
+
 ## [0.1.2](https://github.com/neelrocketbots/helmr/compare/v0.1.1...v0.1.2) (2026-12-01)
 
 
