@@ -101,3 +101,18 @@ private func answer(_ state: RunnerState, _ context: AnswerContext = context()) 
     #expect(answer(.offline).fix == .start) // nothing runs: Start Runner can help
     #expect(context().processRunning == false) // the default
 }
+
+@Test func offlineWhileThePollingListenerSaysGitHubIsBehind() {
+    var polling = context()
+    polling.processRunning = true
+    polling.listenerPolling = true
+    let hint = answer(.offline, polling)
+    #expect(hint.tone == .bad && hint.headline == "No" && hint.fix == .checkAgain)
+    #expect(hint.reason?.contains("restarting the runner won’t help") == true)
+
+    // Without a process, the log's last word is stale: Start Runner is still the fix.
+    var stale = context()
+    stale.listenerPolling = true
+    #expect(answer(.offline, stale).fix == .start)
+    #expect(answer(.offline, stale).reason == "The runner is not connected to GitHub.")
+}

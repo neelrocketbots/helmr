@@ -277,6 +277,7 @@ public actor Fleet {
         }
         var details = snapshot.details
         details.logLine = reading.snapshot.lastProblem
+        details.listenerPolling = reading.snapshot.isPolling(at: environment.now())
         let pid = details.pid
         if !entry.factsRead || pid != entry.factsPid {
             entry.factsRead = true
@@ -352,9 +353,11 @@ public actor Fleet {
         defer { releaseTurn(entry) }
         guard entries[label] === entry else { return }
         let reading = entry.tailer.poll()
-        // Nothing Helmr knows: no event, the same file, and no new error line for Details.
+        // Nothing Helmr knows: no event, the same file, no new error line for Details, and no
+        // change in whether the listener's requests are getting through.
         if reading.events.isEmpty, entry.tailer.currentFile == entry.watchedFile,
-           reading.snapshot.lastProblem == entry.status.details.logLine { return }
+           reading.snapshot.lastProblem == entry.status.details.logLine,
+           reading.snapshot.isPolling(at: environment.now()) == entry.status.details.listenerPolling { return }
         await process(entry, reading: reading, check: .tick(forceRemote: false))
     }
 

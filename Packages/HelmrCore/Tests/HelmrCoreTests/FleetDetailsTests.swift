@@ -97,3 +97,17 @@ private final class FactsRig: @unchecked Sendable {
 
     #expect(await fleet.statuses().first?.details.logLine == "Failed to connect")
 }
+
+@Test func aPollingListenerReachesItsDetails() async throws {
+    let rig = FactsRig()
+    let dir = rig.paths.diagDir(rig.config)
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    try "[2026-11-26 14:41:54Z INFO BrokerMessageListener] Session created.\n"
+        .write(to: dir.appendingPathComponent("Runner_20261126-144100-utc.log"), atomically: true, encoding: .utf8)
+
+    let fleet = rig.fleet()
+    await fleet.add(rig.config, paused: false, watchQueue: false)
+    await fleet.refresh(rig.config.serviceLabel)
+
+    #expect(await fleet.statuses().first?.details.listenerPolling == true)
+}

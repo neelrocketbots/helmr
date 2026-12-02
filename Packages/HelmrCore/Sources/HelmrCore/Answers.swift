@@ -60,10 +60,13 @@ public struct AnswerContext: Sendable {
     public var attention: AttentionKind?
     /// The runner's service has a running process. Start cannot help an offline runner then.
     public var processRunning: Bool
+    /// The runner's own log shows its requests to GitHub getting through.
+    public var listenerPolling: Bool
 
     public init(job: JobLink?, repairedAt: Date?, now: Date, onACPower: Bool, keepsAwakeOnBattery: Bool,
                 formatTime: @escaping @Sendable (Date) -> String, attention: AttentionKind? = nil,
-                processRunning: Bool = false) {
+                processRunning: Bool = false, listenerPolling: Bool = false) {
+        self.listenerPolling = listenerPolling
         self.job = job
         self.repairedAt = repairedAt
         self.now = now
@@ -113,6 +116,13 @@ public enum AnswerBuilder {
             }
             return Answer(tone: .bad, headline: "No", reason: message, fix: fix)
         case .offline:
+            if context.processRunning, context.listenerPolling {
+                // Seen after a Mac wakes: the listener polls happily and GitHub still lists it
+                // offline. A restart does not help; GitHub catches up on its own.
+                return Answer(tone: .bad, headline: "No",
+                              reason: "GitHub lists the runner as offline, but it is connected and still checking for jobs. This is likely on GitHub’s side, so restarting the runner won’t help. Helmr keeps checking.",
+                              fix: .checkAgain)
+            }
             // Start Runner only when there is nothing running to start; otherwise look again.
             return Answer(tone: .bad, headline: "No", reason: "The runner is not connected to GitHub.",
                           fix: context.processRunning ? .checkAgain : .start)

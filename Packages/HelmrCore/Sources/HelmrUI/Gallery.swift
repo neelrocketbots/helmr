@@ -31,7 +31,8 @@ public enum GalleryData {
             processStartedAt: now.addingTimeInterval(-11_520))
         let context = AnswerContext(job: job, repairedAt: repairedAt, now: now, onACPower: onACPower,
                                     keepsAwakeOnBattery: false, formatTime: { _ in "14:43" }, attention: attention,
-                                    processRunning: status.details.pid != nil)
+                                    processRunning: status.details.pid != nil,
+                                    listenerPolling: status.details.listenerPolling)
         return AppModel.Runner(status: status, answer: AnswerBuilder.answer(for: state, context: context),
                                history: history)
     }
@@ -71,6 +72,11 @@ public enum GalleryData {
             details: RunnerDetails(pid: nil, lastExitCode: 1, loaded: true,
                                    remote: .runner(RemoteRunner(id: 9, name: "x", isOnline: false, busy: false)),
                                    remoteCheckedAt: now.addingTimeInterval(-125)))),
+        GalleryScene(title: "Offline on GitHub only", runner: runner(
+            "widget", .offline,
+            details: RunnerDetails(pid: 4242, loaded: true,
+                                   remote: .runner(RemoteRunner(id: 9, name: "x", isOnline: false, busy: false)),
+                                   remoteCheckedAt: now.addingTimeInterval(-20), listenerPolling: true))),
         GalleryScene(title: "Paused", runner: runner("widget", .stopped, details: .empty)),
         GalleryScene(title: "Can’t tell", runner: runner(
             "widget", .unknown(GitHubError.transport("The Internet connection appears to be offline.").explanation))),

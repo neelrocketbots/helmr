@@ -47,10 +47,14 @@ public struct RunnerDetails: Sendable, Equatable {
     public var repairAttempts: [Date]
     /// The newest error line in the runner's own log, until it listens again.
     public var logLine: String?
+    /// The runner's own log shows it connected and its requests to GitHub getting through.
+    public var listenerPolling: Bool
 
     public init(pid: Int? = nil, lastExitCode: Int? = nil, loaded: Bool = false, remote: RemoteResult = .notAsked,
-                remoteCheckedAt: Date? = nil, repairAttempts: [Date] = [], logLine: String? = nil) {
+                remoteCheckedAt: Date? = nil, repairAttempts: [Date] = [], logLine: String? = nil,
+                listenerPolling: Bool = false) {
         self.logLine = logLine
+        self.listenerPolling = listenerPolling
         self.pid = pid
         self.lastExitCode = lastExitCode
         self.loaded = loaded

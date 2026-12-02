@@ -74,3 +74,39 @@ private let noise = "[2026-11-29 00:32:30Z INFO JobDispatcher] Job request 96886
     #expect(LogSnapshot(text: [error, listening].joined(separator: "\n")).lastProblem == nil)
     #expect(LogSnapshot(text: listening).lastProblem == nil)
 }
+
+private let session = "[2026-12-02 02:32:02Z INFO BrokerMessageListener] Session created."
+private let timedOut = "[2026-12-02 02:31:50Z WARN GitHubActionsService] GET request to https://broker.actions.githubusercontent.com/message?sessionId=4edf timed out after 100 seconds."
+private let caught = "[2026-12-02 02:31:58Z ERR  BrokerMessageListener] Catch exception during get next message."
+private let laterFailure = "[2026-12-02 03:00:00Z ERR  BrokerServer] Catch exception during request"
+
+private func utc(_ text: String) -> Date {
+    ISO8601DateFormatter().date(from: text)!
+}
+
+@Test func readsTheConnectionSignalsWithTheirTimes() {
+    #expect(RunnerLogParser.polling(fromLine: session)! == (utc("2026-12-02T02:32:02Z"), .sessionCreated))
+    #expect(RunnerLogParser.polling(fromLine: timedOut)! == (utc("2026-12-02T02:31:50Z"), .failed))
+    #expect(RunnerLogParser.polling(fromLine: caught)! == (utc("2026-12-02T02:31:58Z"), .failed))
+    #expect(RunnerLogParser.polling(fromLine: noise) == nil)
+    #expect(RunnerLogParser.polling(fromLine: "Session created. no timestamp") == nil)
+    #expect(RunnerLogParser.polling(fromLine: "[2026-12-0x 02:32:02Z INFO X] Session created.") == nil)
+}
+
+@Test func pollingMeansASessionAndNoRecentFailure() {
+    let now = utc("2026-12-02T03:25:00Z")
+    #expect(!LogSnapshot.empty.isPolling(at: now)) // no session seen
+
+    // The session expired while the Mac slept; the listener opened a new one and went quiet.
+    let recovered = LogSnapshot(text: [timedOut, caught, session].joined(separator: "\n"))
+    #expect(recovered.isPolling(at: now))
+
+    // A failure after the session counts until a failing listener would have logged again.
+    let failing = LogSnapshot(text: [session, laterFailure].joined(separator: "\n"))
+    #expect(!failing.isPolling(at: utc("2026-12-02T03:04:00Z")))
+    #expect(failing.isPolling(at: utc("2026-12-02T03:05:01Z")))
+
+    // Listening for Jobs starts a clean snapshot but keeps the session that preceded it.
+    let started = LogSnapshot(text: [session, listening].joined(separator: "\n"))
+    #expect(started.isPolling(at: now))
+}
