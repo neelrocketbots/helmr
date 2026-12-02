@@ -339,7 +339,8 @@ jobs:
           [[ ! -e "$keychain" && ! -e "$RUNNER_TEMP/$SECRETS_DIR" ]]
 
       # The Sparkle key reaches only this step, and appcast.sh only on its standard input. The
-      # update window shows the release's changelog, rendered by GitHub.
+      # update window shows the release's changelog, shortened by release-notes.sh and rendered by
+      # GitHub; the release page shows the same changelog.
       - name: Sign the update and write the appcast
         env:
           GH_TOKEN: ${{ github.token }}
@@ -347,7 +348,7 @@ jobs:
         run: |
           body="$RUNNER_TEMP/changelog.md"
           notes="$RUNNER_TEMP/changelog.html"
-          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json body --jq .body >"$body"
+          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json body --jq .body | Scripts/release-notes.sh >"$body"
           gh api markdown -f mode=gfm -f context="$GITHUB_REPOSITORY" -F text=@"$body" >"$notes"
           printf '%s' "$SPARKLE_ED_PRIVATE_KEY" | Scripts/appcast.sh "$VERSION" \
             --sign-update "$SIGN_UPDATE" \
@@ -372,38 +373,16 @@ jobs:
           out=build/release
           notes="$RUNNER_TEMP/release-notes.md"
           {
-            # Release Please's changelog for this version, then how to install it.
-            gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json body --jq .body
+            # The changelog the update window shows, then one line on installing.
+            cat "$RUNNER_TEMP/changelog.md"
             echo
-            echo "## Install"
-            echo
-            echo "Helmr 0.3 and later offer this update themselves (Settings, About, Check for Updates)."
-            echo "Otherwise download Helmr-$VERSION.dmg, open it and drag Helmr to Applications."
             if [[ "$NOTARIZE" == 1 ]]; then
-              echo "Helmr is signed with Developer ID and notarized by Apple."
+              echo "Download **Helmr-$VERSION.dmg** below and drag Helmr to Applications. Helmr 0.3 and later update themselves."
             else
-              if [[ "$SIGNING" == ad-hoc ]]; then
-                echo "Helmr is signed ad hoc and not notarized by Apple, so macOS blocks it"
-              else
-                echo "Helmr is signed with Developer ID but not yet notarized by Apple, so macOS blocks it"
-              fi
-              echo "the first time you open it. Open it once, then go to System Settings, Privacy & Security,"
-              echo "and click **Open Anyway** next to the message about Helmr. The"
-              echo "[README](https://github.com/$GITHUB_REPOSITORY#install) has the details."
+              echo "Download **Helmr-$VERSION.dmg** below and drag Helmr to Applications. This release isn't"
+              echo "notarized by Apple, so the first time you open it, macOS blocks it: go to System Settings,"
+              echo "Privacy & Security, and click **Open Anyway**."
             fi
-            echo
-            echo "To check that a download was built by this repository's release workflow from this"
-            echo "release's commit:"
-            echo
-            echo '```sh'
-            echo "gh attestation verify Helmr-$VERSION.dmg -R $GITHUB_REPOSITORY"
-            echo '```'
-            echo
-            echo "SHA-256:"
-            echo
-            echo '```'
-            cat "$out/SHA256SUMS"
-            echo '```'
           } >"$notes"
           # The appcast last: it names the zip, which must be there first.
           gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" \
