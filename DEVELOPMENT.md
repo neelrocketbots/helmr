@@ -123,7 +123,7 @@ Do these in this order:
 1. If the repository is private, decide whether anything in its files or its git history
    should not become public, and deal with it first. Rewriting history changes every commit.
 2. Make the repository public.
-3. Create the `release` environment, its secrets and the `v*` tag ruleset (below).
+3. Create the `release` environment, the repository secrets and the `v*` tag ruleset (below).
 4. Merge the first release pull request.
 
 The order matters because of what a private repository can use. From GitHub's documentation,
@@ -145,7 +145,7 @@ checked on 2026-11-30:
 
 Create an environment named `release` (Settings, Environments), and under "Deployment branches
 and tags" allow the branch `main` (Release Please runs there) and the tag pattern `v*.*.*`.
-Then only runs on those refs can read its secrets. Keep both to yourself and Release Please: a
+Then the release job runs only on those refs. Keep both to yourself and Release Please: a
 branch ruleset on `main` that requires a pull request and passing checks, and a tag ruleset
 (Settings, Rules, Rulesets, New tag ruleset) that targets tags matching `v*`, turns on
 "Restrict updates" and "Restrict deletions", and lists only the repository admin role in its
@@ -156,27 +156,29 @@ needs write access, which only you and workflows on `main` have; pull requests f
 a read-only token. Release Please also needs "Allow GitHub Actions to create and approve pull
 requests" (Settings, Actions, General).
 
-Store these secrets in the environment. The update key is always needed; leave out all five
-signing secrets to release signed ad hoc. The certificate needs a paid Apple Developer Program
-membership; notarizing needs the certificate too. `gh secret set` reads the value from its
-standard input, or asks for it, so no secret is typed on a command line:
+The secrets are repository secrets (Settings, Secrets and variables, Actions), not secrets of
+the environment. The signing secrets belong to the Apple Developer team, not to Helmr: the same
+certificate and notary key sign and notarize every app of the team, so they carry no `HELMR_`
+prefix and have the same names in every repository that uses them. Store all five, or none of
+them to release signed ad hoc. The certificate needs a paid
+Apple Developer Program membership; notarizing needs the certificate too. `gh secret set` reads
+the value from its standard input, or asks for it, so no secret is typed on a command line:
 
 | Secret | What it is |
 |---|---|
-| `SPARKLE_ED_PRIVATE_KEY` | The private half of Helmr's Sparkle update key, base64, as `generate_keys -x` exports it. |
-| `HELMR_DEVELOPER_ID_P12` | The Developer ID Application certificate with its private key, as a base64-encoded `.p12` file. |
-| `HELMR_DEVELOPER_ID_PASSWORD` | The password of that `.p12` file. |
-| `HELMR_NOTARY_KEY_P8` | An App Store Connect API key with the Developer role, as a base64-encoded `.p8` file. |
-| `HELMR_NOTARY_KEY_ID` | That key's Key ID. |
-| `HELMR_NOTARY_ISSUER_ID` | The Issuer ID of your App Store Connect team. |
+| `DEVELOPER_ID_P12_BASE64` | The Developer ID Application certificate with its private key, as a base64-encoded `.p12` file. |
+| `DEVELOPER_ID_P12_PASSWORD` | The password of that `.p12` file. |
+| `NOTARY_API_KEY_P8_BASE64` | An App Store Connect API key with the Developer role, as a base64-encoded `.p8` file. |
+| `NOTARY_API_KEY_ID` | That key's Key ID. |
+| `NOTARY_API_ISSUER_ID` | The Issuer ID of your App Store Connect team. |
 
 The certificate: on a Mac that has the **Developer ID Application** certificate and its private
 key (see below), open Keychain Access, choose My Certificates, select "Developer ID Application:
 *name* (*team id*)", choose File, Export Items, and save it as a Personal Information Exchange
 (`.p12`) file with a strong password. Then:
 
-    base64 -i DeveloperID.p12 | gh secret set HELMR_DEVELOPER_ID_P12 --env release
-    gh secret set HELMR_DEVELOPER_ID_PASSWORD --env release     # asks for the password
+    base64 -i DeveloperID.p12 | gh secret set DEVELOPER_ID_P12_BASE64
+    gh secret set DEVELOPER_ID_P12_PASSWORD     # asks for the password
     rm DeveloperID.p12
 
 The notary key: in App Store Connect, open Users and Access, Integrations, App Store Connect
@@ -184,13 +186,14 @@ API, Team Keys, and generate a key with the **Developer** role (only the Account
 Admin can). Download `AuthKey_<key id>.p8`; it can be downloaded only once. The Key ID is in
 the list of keys and the Issuer ID above it. Then:
 
-    base64 -i AuthKey_<key id>.p8 | gh secret set HELMR_NOTARY_KEY_P8 --env release
-    gh secret set HELMR_NOTARY_KEY_ID --env release             # asks for the Key ID
-    gh secret set HELMR_NOTARY_ISSUER_ID --env release          # asks for the Issuer ID
+    base64 -i AuthKey_<key id>.p8 | gh secret set NOTARY_API_KEY_P8_BASE64
+    gh secret set NOTARY_API_KEY_ID             # asks for the Key ID
+    gh secret set NOTARY_API_ISSUER_ID          # asks for the Issuer ID
 
 Keep the `.p8` file somewhere safe, or delete it and revoke the key when you replace it.
 
-The update key: Sparkle's `generate_keys` (in `bin/` of the
+The update key, `SPARKLE_ED_PRIVATE_KEY`, belongs to Helmr alone and is always needed: the
+private half of Helmr's Sparkle key in base64. Sparkle's `generate_keys` (in `bin/` of the
 [Sparkle release](https://github.com/sparkle-project/Sparkle/releases) whose version
 `project.yml` pins) makes an EdDSA key pair, keeps the private half in your login keychain
 under the account `helmr`, and prints the public half. The public half goes into `project.yml`
@@ -198,7 +201,7 @@ as `HELMR_SPARKLE_PUBLIC_KEY`, and from there into the app's Info.plist as `SUPu
 
     ./bin/generate_keys --account helmr
     ./bin/generate_keys --account helmr -x helmr-sparkle.key
-    gh secret set SPARKLE_ED_PRIVATE_KEY --env release < helmr-sparkle.key
+    gh secret set SPARKLE_ED_PRIVATE_KEY < helmr-sparkle.key
     rm helmr-sparkle.key
 
 Do not replace this key. Installed copies accept only updates signed with the key they carry
