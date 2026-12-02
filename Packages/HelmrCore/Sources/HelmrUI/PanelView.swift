@@ -91,6 +91,8 @@ struct IconButton: View {
     var disabled = false
     let action: () -> Void
 
+    @State private var hovering = false
+
     var body: some View {
         Button(role: role, action: action) {
             Image(systemName: symbol)
@@ -98,27 +100,62 @@ struct IconButton: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(.borderless)
-        .foregroundStyle(role == .destructive ? AnyShapeStyle(.red) : AnyShapeStyle(.secondary))
+        // Grey like its neighbours at rest; a destructive one turns red only under the pointer.
+        .foregroundStyle(role == .destructive && hovering && !disabled
+                         ? AnyShapeStyle(.red) : AnyShapeStyle(.secondary))
+        .onHover { hovering = $0 }
         .disabled(disabled)
         .help(label)
         .accessibilityLabel(label)
     }
 }
 
-/// Text that opens a page on GitHub. Looks like a link and says so to assistive technology.
+/// Text that opens a page on GitHub, marked by a small ↗ and saying so to assistive technology.
+/// Quiet by default: the words keep the text colour and turn to the tint under the pointer, so a
+/// page of links does not become a wall of blue. `prominent` keeps the tint for the one link that
+/// matters most, the running job.
 struct LinkText: View {
     let text: String
+    var prominent = false
+    /// The small mark after the words: ↗ for a page on GitHub, a folder for a file in Finder.
+    var symbol = "arrow.up.right"
+    var hint = "Opens on GitHub"
+    var tooltip = "Open on GitHub"
     let action: () -> Void
 
+    @State private var hovering = false
+
     var body: some View {
+        let lit = prominent || hovering
         Button(action: action) {
-            Text("\(text) \(Image(systemName: "arrow.up.right"))")
+            (Text(text).foregroundStyle(lit ? AnyShapeStyle(.tint) : AnyShapeStyle(.primary))
+                + Text(" ")
+                + Text(Image(systemName: symbol))
+                .foregroundStyle(lit ? AnyShapeStyle(.tint) : AnyShapeStyle(.tertiary)))
                 .lineLimit(1)
                 .truncationMode(.middle)
+                .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .foregroundStyle(.tint)
-        .accessibilityHint("Opens on GitHub")
+        .onHover { hovering = $0 }
+        .help(tooltip)
+        .accessibilityHint(hint)
+    }
+}
+
+/// The highlight under a clickable row while the pointer is over it: rounded and inset from the
+/// panel's edges like a menu item's, so the row's text keeps the panel's inset.
+struct RowHighlight: ViewModifier {
+    let hovering: Bool
+
+    func body(content: Content) -> some View {
+        content
+            .padding(.horizontal, PanelMetrics.inset - PanelMetrics.highlightInset)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(hovering ? AnyShapeStyle(.quaternary) : AnyShapeStyle(.clear),
+                        in: RoundedRectangle(cornerRadius: 6))
+            .contentShape(Rectangle())
+            .padding(.horizontal, PanelMetrics.highlightInset)
     }
 }
 
@@ -263,15 +300,10 @@ struct RunnerRow: View {
                     .foregroundStyle(.tertiary)
                     .accessibilityHidden(true)
             }
-            .padding(.horizontal, PanelMetrics.inset - PanelMetrics.highlightInset)
             .padding(.vertical, 6)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(hovering ? AnyShapeStyle(.quaternary) : AnyShapeStyle(.clear),
-                        in: RoundedRectangle(cornerRadius: 6))
-            .contentShape(Rectangle())
+            .modifier(RowHighlight(hovering: hovering))
         }
         .buttonStyle(.plain)
-        .padding(.horizontal, PanelMetrics.highlightInset)
         .onHover { hovering = $0 }
         .accessibilityLabel("\(runner.name), \(runner.rowSubtitle(now: now))")
     }

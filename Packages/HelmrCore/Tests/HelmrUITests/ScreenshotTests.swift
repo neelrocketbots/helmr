@@ -169,10 +169,11 @@ func rendersTheReadmeScreenshots() async throws {
         }, dark: dark))
         try write("setup-choose", screenshot(panelCard { SetupView(model: choose, onClose: {}) }, dark: dark))
         try write("setup-done", screenshot(panelCard { SetupView(model: done, onClose: {}) }, dark: dark))
-        try write("settings-general", screenshot(panelCard {
-            SettingsView(model: appModel, account: account, version: "0.1.0", onSignIn: {}, onShowLogs: {}, onQuit: {})
-                .general.frame(width: 384)
-        }, dark: dark))
+        // The whole Settings window's content, as the window shows it: no card around it.
+        try write("settings", screenshot(
+            SettingsView(model: appModel, account: account, version: "0.1.0", onSignIn: {}, onShowLogs: {},
+                         onQuit: {}),
+            dark: dark, margin: 0))
     }
 }
 #endif

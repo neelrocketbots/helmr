@@ -25,6 +25,21 @@ public struct HistoryEntry: Codable, Sendable, Equatable {
     }
 }
 
+public extension HistoryEntry {
+    /// A finished job's entry split into the job's name and how it ended (`succeeded`, `failed`,
+    /// `canceled`), from its text, which Helmr writes as "<name> <result>". Nil for other entries,
+    /// so the panel can show the outcome once, as a symbol, instead of also in words.
+    var jobOutcome: (name: String, result: String)? {
+        guard kind == .jobSucceeded || kind == .jobFailed, let space = text.lastIndex(of: " ") else {
+            return nil
+        }
+        let name = text[..<space].trimmingCharacters(in: .whitespaces)
+        let result = text[text.index(after: space)...]
+        guard !name.isEmpty, !result.isEmpty else { return nil }
+        return (name, String(result))
+    }
+}
+
 public extension HelmrPaths {
     var historyFile: URL { home.appendingPathComponent("Library/Application Support/Helmr/history.json") }
 }
