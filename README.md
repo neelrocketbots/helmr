@@ -70,46 +70,15 @@ Helmr notices each of these and repairs or explains it.
 
 ## Install
 
-1. Download `Helmr-<version>.dmg` from the [Releases page](https://github.com/neelrocketbots/helmr/releases).
-2. Open it and drag Helmr to Applications.
-3. Open Helmr from Applications.
+Download `Helmr-<version>.dmg` from the [Releases page](https://github.com/neelrocketbots/helmr/releases),
+open it, and drag Helmr to Applications.
 
-Helmr is signed ad hoc, not with an Apple Developer ID, and is not notarized by Apple, so the
-first time you open it macOS says it could not verify that Helmr is free of malware. Allow it
-once:
-
-1. Click **Done** (not Move to Trash).
-2. Open System Settings, Privacy & Security, and scroll down to Security.
-3. Next to "Helmr was blocked to protect your Mac", click **Open Anyway**, then confirm with
-   your password or Touch ID.
-
-After that Helmr opens normally, including at login. Repeat this after each update.
-
-If you connected Helmr with a pasted token, macOS also asks after each update whether Helmr may
-use the `app.helmr.token` Keychain item: an ad hoc signature changes with every build, so macOS
-sees a new app. Enter your password and choose **Always Allow**. With the GitHub CLI there is no
-Keychain item to ask about.
-
-To check what you downloaded before opening it, compare it with the release's `SHA256SUMS`:
-
-```sh
-cd ~/Downloads && shasum -a 256 -c SHA256SUMS --ignore-missing
-```
-
-Releases after 0.1.1 also carry a signed build provenance attestation, which proves the file
-was built by this repository's release workflow from the release's commit. With the
-[GitHub CLI](https://cli.github.com):
-
-```sh
-gh attestation verify ~/Downloads/Helmr-<version>.dmg -R neelrocketbots/helmr
-```
-
-Or build Helmr yourself (below).
+Each release lists its `SHA256SUMS`, and `gh attestation verify Helmr-<version>.dmg -R neelrocketbots/helmr`
+checks that it was built by this repository's release workflow.
 
 ### Build from source
 
-You need Xcode with Swift 6.2 or later (Xcode 26 or later) and
-[XcodeGen](https://github.com/yonaskolb/XcodeGen).
+You need Xcode 26 or later and [XcodeGen](https://github.com/yonaskolb/XcodeGen).
 
 ```sh
 brew install xcodegen
@@ -123,27 +92,11 @@ open build/Build/Products/Debug/Helmr.app
 
 ## Updating
 
-Helmr 0.3 and later update themselves with [Sparkle](https://sparkle-project.org). Once a day
-Helmr checks the latest release on GitHub, and when there is a new version it shows the
-release notes and asks before installing anything. To check now, open Settings, About, and
-click **Check for Updates**. To stop the daily check, turn off "Check for updates
-automatically" in Settings, General.
+Helmr checks for a new version once a day and asks before installing it. To check now: Settings,
+About, **Check for Updates**. Your runners keep taking jobs while Helmr updates.
 
-The check downloads the latest release's `appcast.xml`. The request names Helmr and its
-version, and nothing about you or your Mac. Each update is signed with Helmr's own update key,
-and Helmr installs only one whose signature matches the key it carries. Your runners keep
-running and taking jobs while Helmr updates and restarts.
-
-Helmr 0.2 and earlier do not update themselves. To install a new version by hand:
-
-1. Quit Helmr from Settings, About. Your runners keep running and taking jobs without it.
-2. Download the new `Helmr-<version>.dmg` from the
-   [Releases page](https://github.com/neelrocketbots/helmr/releases), open it and drag Helmr to
-   Applications, replacing the old copy.
-3. Open Helmr, and allow it once more with **Open Anyway** if macOS asks (see Install).
-
-Helmr picks up your runners, settings and history where it left off. GitHub's runner software
-updates itself; that does not need a new version of Helmr.
+Versions before 0.3 don't update themselves: quit Helmr from Settings, About, and install the
+new dmg over it.
 
 ## First run
 
@@ -178,20 +131,10 @@ Remove a runner with the trash icon on its page in the panel. Helmr stops it, re
 registration from GitHub and, if you choose, deletes its folder.
 
 To remove Helmr, remove each runner first, then quit Helmr from Settings, About, and delete
-the app. Quitting Helmr alone leaves your runners running. Deleting the app leaves a few
-things behind, which you can remove yourself:
-
-- **The download cache**, the runner releases Helmr downloaded:
-  `rm -r ~/.helmr/_cache` (and `rmdir ~/.helmr` once it is empty).
-- **The history file**: `rm ~/Library/Application\ Support/Helmr/history.json` (and `rmdir` its
-  folder once it is empty).
-- **The runners' log folders**: `~/Library/Logs/actions.runner.<owner>-<repo>.<name>`, one for
-  each runner you set up.
-- **Helmr's preferences**: `defaults delete app.helmr.Helmr`.
-- **The Keychain item**, if you pasted a token: in Keychain Access, search for `app.helmr.token`
-  and delete it, or run `security delete-generic-password -s app.helmr.token`.
-- **The login item**: turn off "Open at login" in Helmr's Settings before you delete the app, or
-  remove Helmr in System Settings, General, Login Items.
+the app. Quitting Helmr alone leaves your runners running. What stays behind, if you want it
+gone: `~/.helmr/`, `~/Library/Application Support/Helmr/`, the runners' folders in
+`~/Library/Logs/`, `defaults delete app.helmr.Helmr`, and the `app.helmr.token` Keychain item
+if you pasted a token.
 
 ## Contributing
 
