@@ -56,7 +56,8 @@ jobs:
     name: Build, sign and publish
     runs-on: macos-26
     timeout-minutes: 150
-    # The secrets live in this environment, limited to main and v*.*.* tags (DEVELOPMENT.md).
+    # The environment limits this job to main and v*.*.* tags; the secrets are repository secrets
+    # (DEVELOPMENT.md, Release secrets).
     # Rulesets keep both to the owner and Release Please: main takes only reviewed, checked
     # changes, and only they may create or move a v* tag.
     environment: release
@@ -68,11 +69,11 @@ jobs:
     steps:
       - name: Check the secrets and the tag
         env:
-          HELMR_DEVELOPER_ID_P12: ${{ secrets.HELMR_DEVELOPER_ID_P12 }}
-          HELMR_DEVELOPER_ID_PASSWORD: ${{ secrets.HELMR_DEVELOPER_ID_PASSWORD }}
-          HELMR_NOTARY_KEY_P8: ${{ secrets.HELMR_NOTARY_KEY_P8 }}
-          HELMR_NOTARY_KEY_ID: ${{ secrets.HELMR_NOTARY_KEY_ID }}
-          HELMR_NOTARY_ISSUER_ID: ${{ secrets.HELMR_NOTARY_ISSUER_ID }}
+          DEVELOPER_ID_P12_BASE64: ${{ secrets.DEVELOPER_ID_P12_BASE64 }}
+          DEVELOPER_ID_P12_PASSWORD: ${{ secrets.DEVELOPER_ID_P12_PASSWORD }}
+          NOTARY_API_KEY_P8_BASE64: ${{ secrets.NOTARY_API_KEY_P8_BASE64 }}
+          NOTARY_API_KEY_ID: ${{ secrets.NOTARY_API_KEY_ID }}
+          NOTARY_API_ISSUER_ID: ${{ secrets.NOTARY_API_ISSUER_ID }}
           SPARKLE_ED_PRIVATE_KEY: ${{ secrets.SPARKLE_ED_PRIVATE_KEY }}
         run: |
           missing=0
@@ -83,7 +84,7 @@ jobs:
           fi
           # The certificate secrets come as a pair: both sign with Developer ID, none ad hoc.
           cert=()
-          for name in HELMR_DEVELOPER_ID_P12 HELMR_DEVELOPER_ID_PASSWORD; do
+          for name in DEVELOPER_ID_P12_BASE64 DEVELOPER_ID_P12_PASSWORD; do
             [[ -z "${!name}" ]] || cert+=("$name")
           done
           if (( ${#cert[@]} == 2 )); then
@@ -97,7 +98,7 @@ jobs:
           fi
           # The notary secrets come as a set: all three notarize, none signs only.
           notary=()
-          for name in HELMR_NOTARY_KEY_P8 HELMR_NOTARY_KEY_ID HELMR_NOTARY_ISSUER_ID; do
+          for name in NOTARY_API_KEY_P8_BASE64 NOTARY_API_KEY_ID NOTARY_API_ISSUER_ID; do
             [[ -z "${!name}" ]] || notary+=("$name")
           done
           if (( ${#notary[@]} > 0 && ${#cert[@]} == 0 )); then
@@ -114,8 +115,8 @@ jobs:
             echo "::error title=Missing secret::Only ${notary[*]} of the three notary secrets is set; set all three to notarize, or none to sign only. No release was made."
             missing=1
           fi
-          if [[ "$HELMR_DEVELOPER_ID_PASSWORD" == *$'\n'* ]]; then
-            echo "::error::HELMR_DEVELOPER_ID_PASSWORD must be a single line."
+          if [[ "$DEVELOPER_ID_P12_PASSWORD" == *$'\n'* ]]; then
+            echo "::error::DEVELOPER_ID_P12_PASSWORD must be a single line."
             missing=1
           fi
           (( missing == 0 )) || exit 1
@@ -196,11 +197,11 @@ jobs:
       - name: Set up the signing keychain and the notary profile
         if: env.SIGNING == 'developer-id'
         env:
-          HELMR_DEVELOPER_ID_P12: ${{ secrets.HELMR_DEVELOPER_ID_P12 }}
-          HELMR_DEVELOPER_ID_PASSWORD: ${{ secrets.HELMR_DEVELOPER_ID_PASSWORD }}
-          HELMR_NOTARY_KEY_P8: ${{ secrets.HELMR_NOTARY_KEY_P8 }}
-          HELMR_NOTARY_KEY_ID: ${{ secrets.HELMR_NOTARY_KEY_ID }}
-          HELMR_NOTARY_ISSUER_ID: ${{ secrets.HELMR_NOTARY_ISSUER_ID }}
+          DEVELOPER_ID_P12_BASE64: ${{ secrets.DEVELOPER_ID_P12_BASE64 }}
+          DEVELOPER_ID_P12_PASSWORD: ${{ secrets.DEVELOPER_ID_P12_PASSWORD }}
+          NOTARY_API_KEY_P8_BASE64: ${{ secrets.NOTARY_API_KEY_P8_BASE64 }}
+          NOTARY_API_KEY_ID: ${{ secrets.NOTARY_API_KEY_ID }}
+          NOTARY_API_ISSUER_ID: ${{ secrets.NOTARY_API_ISSUER_ID }}
         run: |
           umask 077
           keychain="$RUNNER_TEMP/$KEYCHAIN_FILE"
@@ -226,9 +227,9 @@ jobs:
 
           # The Developer ID certificate and its private key.
           p12="$secrets/developer-id.p12"
-          if ! printf '%s' "$HELMR_DEVELOPER_ID_P12" | tr -d '[:space:]' | base64 --decode >"$p12" ||
+          if ! printf '%s' "$DEVELOPER_ID_P12_BASE64" | tr -d '[:space:]' | base64 --decode >"$p12" ||
             [[ ! -s "$p12" ]]; then
-            echo "::error::HELMR_DEVELOPER_ID_P12 is not a base64-encoded .p12 file."
+            echo "::error::DEVELOPER_ID_P12_BASE64 is not a base64-encoded .p12 file."
             exit 1
           fi
           # -x asks for a non-exportable private key. What keeps later processes in the job (such
@@ -236,8 +237,8 @@ jobs:
           # the partition list below. Anything else, `security export` included, needs a
           # confirmation that no one is here to give.
           if ! sec import "$(q "$p12")" -k "$(q "$keychain")" -f pkcs12 -x \
-            -P "$(q "$HELMR_DEVELOPER_ID_PASSWORD")" -T /usr/bin/codesign; then
-            echo "::error::Could not import HELMR_DEVELOPER_ID_P12; check HELMR_DEVELOPER_ID_PASSWORD."
+            -P "$(q "$DEVELOPER_ID_P12_PASSWORD")" -T /usr/bin/codesign; then
+            echo "::error::Could not import DEVELOPER_ID_P12_BASE64; check DEVELOPER_ID_P12_PASSWORD."
             exit 1
           fi
           rm -f "$p12"
@@ -263,9 +264,9 @@ jobs:
           # The App Store Connect API key, stored as the notary profile "helmr" in the keychain.
           # notarytool copies the key into the keychain, so the file is deleted at once.
           key="$secrets/notary-key.p8"
-          if ! printf '%s' "$HELMR_NOTARY_KEY_P8" | tr -d '[:space:]' | base64 --decode >"$key" ||
+          if ! printf '%s' "$NOTARY_API_KEY_P8_BASE64" | tr -d '[:space:]' | base64 --decode >"$key" ||
             ! grep -q -- '-----BEGIN PRIVATE KEY-----' "$key"; then
-            echo "::error::HELMR_NOTARY_KEY_P8 is not a base64-encoded .p8 key file."
+            echo "::error::NOTARY_API_KEY_P8_BASE64 is not a base64-encoded .p8 key file."
             exit 1
           fi
           while IFS= read -r line; do
@@ -274,10 +275,10 @@ jobs:
           # The key and issuer IDs name the key; they are not secret, and notarytool takes them
           # only as arguments. Whitespace, such as a pasted newline, is dropped.
           if ! xcrun notarytool store-credentials helmr --key "$key" \
-            --key-id "${HELMR_NOTARY_KEY_ID//[[:space:]]/}" \
-            --issuer "${HELMR_NOTARY_ISSUER_ID//[[:space:]]/}" \
+            --key-id "${NOTARY_API_KEY_ID//[[:space:]]/}" \
+            --issuer "${NOTARY_API_ISSUER_ID//[[:space:]]/}" \
             --keychain "$keychain" </dev/null; then
-            echo "::error::The notary service did not accept HELMR_NOTARY_KEY_P8, HELMR_NOTARY_KEY_ID and HELMR_NOTARY_ISSUER_ID."
+            echo "::error::The notary service did not accept NOTARY_API_KEY_P8_BASE64, NOTARY_API_KEY_ID and NOTARY_API_ISSUER_ID."
             exit 1
           fi
           rm -f "$key"
