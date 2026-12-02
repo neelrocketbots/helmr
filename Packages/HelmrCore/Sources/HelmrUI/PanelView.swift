@@ -22,9 +22,60 @@ public struct PanelActions {
     public static var none: PanelActions { PanelActions() }
 }
 
+/// One set of measures for every piece of the panel, so insets and hairlines line up.
 public enum PanelMetrics {
     public static let width: CGFloat = 320
+    /// Left and right inset of all text. Hairlines run the full width.
     static let inset: CGFloat = 14
+    /// The icon buttons at the top sit this far from the right edge, so their glyphs line up
+    /// with the inset text below.
+    static let trailingControls: CGFloat = 8
+    /// Space between a status mark and the text it belongs to.
+    static let markSpacing: CGFloat = 8
+}
+
+/// The panel's few text styles, so each level of the hierarchy looks the same everywhere.
+enum PanelType {
+    /// The small grey name or back link at the top.
+    static let top = Font.body.weight(.semibold)
+    /// The question above an answer, and section heads such as Recent and Details.
+    static let caps = Font.caption2.weight(.medium)
+    /// The one-line answer.
+    static let answer = Font.title2.weight(.bold)
+    /// Second lines and small values.
+    static let small = Font.subheadline
+    /// Values from the runner itself, such as process ids and versions.
+    static let mono = Font.subheadline.monospaced()
+}
+
+/// A small uppercase label: the question above an answer, or a section head.
+struct CapsText: View {
+    let text: String
+
+    init(_ text: String) { self.text = text }
+
+    var body: some View {
+        Text(text.uppercased())
+            .font(PanelType.caps)
+            .tracking(0.5)
+            .foregroundStyle(.secondary)
+            .lineLimit(1)
+            .truncationMode(.middle)
+    }
+}
+
+/// The coloured mark for an answer. A symbol rather than a plain dot, so the shape says the
+/// same as the colour.
+struct StatusMark: View {
+    let answer: Answer
+    var size: CGFloat = 12
+
+    var body: some View {
+        Image(systemName: answer.symbolName)
+            .font(.system(size: size, weight: .semibold))
+            .foregroundStyle(answer.tone.color)
+            .accessibilityHidden(true)
+    }
 }
 
 /// An icon-only button. Always has a tooltip and an accessibility label.
@@ -38,7 +89,7 @@ struct IconButton: View {
     var body: some View {
         Button(role: role, action: action) {
             Image(systemName: symbol)
-                .frame(width: 24, height: 22)
+                .frame(width: 26, height: 24)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.borderless)
@@ -66,26 +117,67 @@ struct LinkText: View {
     }
 }
 
+/// A button as wide as the panel's text, for the one action an answer or a screen offers.
+struct WideButton: View {
+    let title: String
+    var role: ButtonRole?
+    var prominent = false
+    let action: () -> Void
+
+    var body: some View {
+        let button = Button(role: role, action: action) {
+            Text(title).frame(maxWidth: .infinity)
+        }
+        .controlSize(.large)
+        if prominent {
+            button.buttonStyle(.borderedProminent)
+        } else {
+            button.buttonStyle(.bordered)
+        }
+    }
+}
+
+/// The row at the top of every screen: a name or a back link on the left, icon buttons on the right.
+struct TopBar<Leading: View, Controls: View>: View {
+    @ViewBuilder let leading: Leading
+    @ViewBuilder let controls: Controls
+
+    var body: some View {
+        HStack(spacing: 0) {
+            leading
+            Spacer(minLength: 8)
+            HStack(spacing: 2) { controls }
+        }
+        .frame(minHeight: 26)
+        .padding(.leading, PanelMetrics.inset)
+        .padding(.trailing, PanelMetrics.trailingControls)
+        .padding(.top, 8)
+    }
+}
+
+/// The app's name, where there is nothing to go back to.
+struct PanelName: View {
+    var body: some View {
+        Text("Helmr").font(PanelType.top).foregroundStyle(.secondary)
+    }
+}
+
 /// The question, the answer in one sentence, the reason, and at most one button.
-struct AnswerHeader: View {
+struct AnswerHeader<Extra: View>: View {
     let question: String
     let answer: Answer
     var onFix: ((FixAction) -> Void)?
+    /// More about the answer under the reason, such as links to the running job.
+    @ViewBuilder var extra: Extra
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            VStack(alignment: .leading, spacing: 4) {
-                Text(question.uppercased())
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-                HStack(alignment: .firstTextBaseline, spacing: 7) {
-                    Image(systemName: answer.symbolName)
-                        .foregroundStyle(answer.tone.color)
-                        .accessibilityHidden(true)
+        VStack(alignment: .leading, spacing: 0) {
+            VStack(alignment: .leading, spacing: 3) {
+                CapsText(question)
+                HStack(alignment: .center, spacing: PanelMetrics.markSpacing) {
+                    StatusMark(answer: answer, size: 13)
                     Text(answer.headline)
-                        .font(.title3.weight(.bold))
+                        .font(PanelType.answer)
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 if let reason = answer.reason {
@@ -93,29 +185,64 @@ struct AnswerHeader: View {
                         .foregroundStyle(.secondary)
                         .lineLimit(5)
                         .fixedSize(horizontal: false, vertical: true)
+                        .padding(.top, 1)
                 }
             }
             .accessibilityElement(children: .combine)
+            if Extra.self != EmptyView.self {
+                extra.padding(.top, 3)
+            }
             if let fix = answer.fix, let onFix {
-                fixButton(fix, onFix)
-                    .padding(.top, 4)
+                WideButton(title: fix.title, prominent: fix.isPrimary) { onFix(fix) }
+                    .padding(.top, 10)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, PanelMetrics.inset)
-        .padding(.vertical, 10)
+        .padding(.top, 6)
+        .padding(.bottom, 12)
     }
+}
 
-    @ViewBuilder private func fixButton(_ fix: FixAction, _ onFix: @escaping (FixAction) -> Void) -> some View {
-        if fix.isPrimary {
-            Button(fix.title) { onFix(fix) }
-                .buttonStyle(.borderedProminent)
-                .frame(maxWidth: .infinity)
-        } else {
-            Button(fix.title) { onFix(fix) }
-                .buttonStyle(.bordered)
-                .frame(maxWidth: .infinity)
+extension AnswerHeader where Extra == EmptyView {
+    init(question: String, answer: Answer, onFix: ((FixAction) -> Void)? = nil) {
+        self.init(question: question, answer: answer, onFix: onFix) { EmptyView() }
+    }
+}
+
+/// One runner in the list: its mark, its name, one line about it, and a chevron.
+struct RunnerRow: View {
+    let runner: AppModel.Runner
+    let now: Date
+    let select: () -> Void
+
+    @State private var hovering = false
+
+    var body: some View {
+        Button(action: select) {
+            HStack(spacing: PanelMetrics.markSpacing) {
+                StatusMark(answer: runner.answer)
+                    .frame(width: 16)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(runner.name).fontWeight(.semibold).lineLimit(1).truncationMode(.middle)
+                    Text(runner.rowSubtitle(now: now)).font(PanelType.small).foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 4)
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(.tertiary)
+                    .accessibilityHidden(true)
+            }
+            .padding(.horizontal, PanelMetrics.inset)
+            .padding(.vertical, 8)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(hovering ? AnyShapeStyle(.quaternary.opacity(0.6)) : AnyShapeStyle(.clear))
+            .contentShape(Rectangle())
         }
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
+        .accessibilityLabel("\(runner.name), \(runner.rowSubtitle(now: now))")
     }
 }
 
@@ -135,50 +262,24 @@ public struct RunnerListContent: View {
 
     public var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            HStack {
-                Text("Helmr").font(.headline).foregroundStyle(.secondary)
-                Spacer()
+            TopBar {
+                PanelName()
+            } controls: {
                 IconButton(symbol: "plus", label: "Add Runner", action: actions.add)
                 IconButton(symbol: "gearshape", label: "Settings", action: actions.settings)
             }
-            .padding(.leading, PanelMetrics.inset)
-            .padding(.trailing, 8)
-            .padding(.top, 8)
 
             AnswerHeader(question: runners.count == 1 ? "Will my next job run?" : "Will my next jobs run?",
                          answer: overall)
 
             if runners.isEmpty {
-                Button("Add a Runner", action: actions.add)
-                    .buttonStyle(.borderedProminent)
-                    .frame(maxWidth: .infinity)
+                WideButton(title: "Add a Runner", prominent: true, action: actions.add)
                     .padding(.horizontal, PanelMetrics.inset)
-                    .padding(.bottom, 12)
+                    .padding(.bottom, 14)
             }
             ForEach(runners) { runner in
                 Divider()
-                Button {
-                    actions.select(runner.id)
-                } label: {
-                    HStack(spacing: 9) {
-                        Image(systemName: runner.answer.symbolName)
-                            .foregroundStyle(runner.answer.tone.color)
-                            .frame(width: 18)
-                            .accessibilityHidden(true)
-                        VStack(alignment: .leading, spacing: 1) {
-                            Text(runner.name).fontWeight(.semibold).lineLimit(1).truncationMode(.middle)
-                            Text(runner.rowSubtitle(now: now)).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                        }
-                        Spacer(minLength: 4)
-                        Image(systemName: "chevron.right").font(.caption).foregroundStyle(.tertiary)
-                            .accessibilityHidden(true)
-                    }
-                    .padding(.horizontal, PanelMetrics.inset)
-                    .padding(.vertical, 8)
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("\(runner.name), \(runner.rowSubtitle(now: now))")
+                RunnerRow(runner: runner, now: now) { actions.select(runner.id) }
             }
             if !runners.isEmpty { Spacer().frame(height: 6) }
         }
@@ -234,14 +335,15 @@ public struct PanelView: View {
                 }
                 if let error = model.actionError {
                     Divider()
-                    HStack(alignment: .firstTextBaseline) {
+                    HStack(alignment: .firstTextBaseline, spacing: PanelMetrics.markSpacing) {
                         Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
                             .accessibilityHidden(true)
-                        Text(Phrase.clip(error)).font(.caption).fixedSize(horizontal: false, vertical: true)
+                        Text(Phrase.clip(error)).font(PanelType.small).fixedSize(horizontal: false, vertical: true)
                         Spacer(minLength: 4)
                         IconButton(symbol: "xmark", label: "Dismiss") { model.actionError = nil }
                     }
-                    .padding(.horizontal, PanelMetrics.inset)
+                    .padding(.leading, PanelMetrics.inset)
+                    .padding(.trailing, PanelMetrics.trailingControls)
                     .padding(.vertical, 6)
                 }
             }
