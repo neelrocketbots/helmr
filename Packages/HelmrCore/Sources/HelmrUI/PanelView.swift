@@ -32,6 +32,11 @@ public enum PanelMetrics {
     static let trailingControls: CGFloat = 8
     /// Space between a status mark and the text it belongs to.
     static let markSpacing: CGFloat = 8
+    /// A list row's hover highlight stops this far from the panel's edges, like a menu item's;
+    /// the row's text keeps the full `inset`.
+    static let highlightInset: CGFloat = 6
+    /// Space between groups, which the panel separates with space rather than lines.
+    static let groupSpacing: CGFloat = 14
 }
 
 /// The panel's few text styles, so each level of the hierarchy looks the same everywhere.
@@ -118,6 +123,7 @@ struct LinkText: View {
 }
 
 /// A button as wide as the panel's text, for the one action an answer or a screen offers.
+/// Prominent for a fix; bordered for the remove question's choices.
 struct WideButton: View {
     let title: String
     var role: ButtonRole?
@@ -134,6 +140,23 @@ struct WideButton: View {
         } else {
             button.buttonStyle(.bordered)
         }
+    }
+}
+
+/// A borderless button in the tint colour, for actions that explain rather than fix.
+struct QuietButton: View {
+    let title: String
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Text("\(title) \(Image(systemName: "chevron.right"))")
+                .fontWeight(.medium)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(.tint)
+        .accessibilityLabel(title)
     }
 }
 
@@ -193,8 +216,14 @@ struct AnswerHeader<Extra: View>: View {
                 extra.padding(.top, 3)
             }
             if let fix = answer.fix, let onFix {
-                WideButton(title: fix.title, prominent: fix.isPrimary) { onFix(fix) }
-                    .padding(.top, 10)
+                if fix.isPrimary {
+                    WideButton(title: fix.title, prominent: true) { onFix(fix) }
+                        .padding(.top, 10)
+                } else {
+                    // A fix that only explains needs no box: it reads as a link under the reason.
+                    QuietButton(title: fix.title) { onFix(fix) }
+                        .padding(.top, 6)
+                }
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -234,13 +263,15 @@ struct RunnerRow: View {
                     .foregroundStyle(.tertiary)
                     .accessibilityHidden(true)
             }
-            .padding(.horizontal, PanelMetrics.inset)
-            .padding(.vertical, 8)
+            .padding(.horizontal, PanelMetrics.inset - PanelMetrics.highlightInset)
+            .padding(.vertical, 6)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(hovering ? AnyShapeStyle(.quaternary.opacity(0.6)) : AnyShapeStyle(.clear))
+            .background(hovering ? AnyShapeStyle(.quaternary) : AnyShapeStyle(.clear),
+                        in: RoundedRectangle(cornerRadius: 6))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .padding(.horizontal, PanelMetrics.highlightInset)
         .onHover { hovering = $0 }
         .accessibilityLabel("\(runner.name), \(runner.rowSubtitle(now: now))")
     }
@@ -277,11 +308,13 @@ public struct RunnerListContent: View {
                     .padding(.horizontal, PanelMetrics.inset)
                     .padding(.bottom, 14)
             }
-            ForEach(runners) { runner in
-                Divider()
-                RunnerRow(runner: runner, now: now) { actions.select(runner.id) }
+            // The rows stand apart from the answer and from each other by space alone.
+            VStack(spacing: 0) {
+                ForEach(runners) { runner in
+                    RunnerRow(runner: runner, now: now) { actions.select(runner.id) }
+                }
             }
-            if !runners.isEmpty { Spacer().frame(height: 6) }
+            .padding(.bottom, runners.isEmpty ? 0 : 8)
         }
         .frame(width: PanelMetrics.width)
     }
@@ -334,7 +367,6 @@ public struct PanelView: View {
                                       actions: actions)
                 }
                 if let error = model.actionError {
-                    Divider()
                     HStack(alignment: .firstTextBaseline, spacing: PanelMetrics.markSpacing) {
                         Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
                             .accessibilityHidden(true)

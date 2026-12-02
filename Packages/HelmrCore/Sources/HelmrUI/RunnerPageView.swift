@@ -45,16 +45,20 @@ public struct RunnerPageContent: View {
                              onFix: { fix in actions.fix(fix, runner.id) }) {
                     if runner.status.state.isBusy { jobLine }
                 }
-                Divider()
-                row("Repository") {
-                    LinkText(text: "\(runner.status.config.owner)/\(runner.status.config.repo)") {
-                        actions.openRepository(runner)
+                // The one line on the page: it closes the answer. Everything below is set apart by
+                // space and its small heads.
+                Divider().padding(.horizontal, PanelMetrics.inset)
+                VStack(spacing: 4) {
+                    row("Repository") {
+                        LinkText(text: "\(runner.status.config.owner)/\(runner.status.config.repo)") {
+                            actions.openRepository(runner)
+                        }
+                    }
+                    row("Runner") {
+                        LinkText(text: runner.status.config.runnerName) { actions.openRunnerSettings(runner) }
                     }
                 }
-                Divider()
-                row("Runner") {
-                    LinkText(text: runner.status.config.runnerName) { actions.openRunnerSettings(runner) }
-                }
+                .padding(.top, 10)
                 if !runner.history.isEmpty { recent }
                 details
             }
@@ -118,8 +122,10 @@ public struct RunnerPageContent: View {
                     confirmingRemove = false
                     actions.remove(runner.id, false)
                 }
-                WideButton(title: "Cancel", role: .cancel) { confirmingRemove = false }
+                Button("Cancel", role: .cancel) { confirmingRemove = false }
+                    .buttonStyle(.borderless)
                     .keyboardShortcut(.cancelAction)
+                    .padding(.top, 2)
             }
             .padding(.top, 12)
         }
@@ -151,23 +157,19 @@ public struct RunnerPageContent: View {
             value()
         }
         .padding(.horizontal, PanelMetrics.inset)
-        .padding(.vertical, 6)
     }
 
-    /// A hairline and a small uppercase head, with an optional control on the right.
+    /// A small uppercase head after a gap, with an optional control on the right.
     private func sectionHead(_ title: String, @ViewBuilder trailing: () -> some View = { EmptyView() })
         -> some View {
-        VStack(spacing: 0) {
-            Divider()
-            HStack {
-                CapsText(title)
-                Spacer()
-                trailing()
-            }
-            .padding(.horizontal, PanelMetrics.inset)
-            .padding(.top, 9)
-            .padding(.bottom, 4)
+        HStack {
+            CapsText(title)
+            Spacer()
+            trailing()
         }
+        .padding(.horizontal, PanelMetrics.inset)
+        .padding(.top, PanelMetrics.groupSpacing + 4)
+        .padding(.bottom, 5)
     }
 
     private var recent: some View {
@@ -197,7 +199,6 @@ public struct RunnerPageContent: View {
             }
             .font(.callout)
             .padding(.horizontal, PanelMetrics.inset)
-            .padding(.bottom, 10)
         }
     }
 
@@ -216,7 +217,7 @@ public struct RunnerPageContent: View {
                     }
                     .accessibilityHidden(true)
                 }
-                .padding(.bottom, showsDetails ? 0 : 6)
+                .padding(.bottom, showsDetails ? 0 : 10)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -251,7 +252,7 @@ public struct RunnerPageContent: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, PanelMetrics.inset)
                 .padding(.top, 2)
-                .padding(.bottom, 12)
+                .padding(.bottom, 14)
             }
         }
     }

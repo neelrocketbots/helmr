@@ -104,7 +104,8 @@ public struct SetupView: View {
                 }
             }
             .frame(height: 190)
-            .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(.separator))
+            // A faint fill marks where the list scrolls; no outline.
+            .background(.quinary, in: RoundedRectangle(cornerRadius: 7))
 
             DisclosureGroup("Advanced: runner name and labels", isExpanded: $model.advancedOpen) {
                 VStack(alignment: .leading, spacing: 6) {
