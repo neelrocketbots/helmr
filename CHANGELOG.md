@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.3.0](https://github.com/neelrocketbots/helmr/compare/v0.2.0...v0.3.0) (2026-12-02)
+
+
+### Features
+
+* update Helmr with Sparkle ([f4b16aa](https://github.com/neelrocketbots/helmr/commit/f4b16aaa5e81399b3b7bf49c1c36441b02dc0392))
+
 ## [0.2.0](https://github.com/neelrocketbots/helmr/compare/v0.1.2...v0.2.0) (2026-12-02)
 
 
