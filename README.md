@@ -17,7 +17,7 @@ The panel in the menu bar: one answer for all runners, then a row for each.
 
 One runner while a job runs, with its recent history and details open, and a runner that needs you, with the button that fixes it.
 
-<img src=".github/images/runner-running-dark.png" alt="A runner's page while a job runs. It says “Yes, one is running” with links to the job and run on GitHub, then the repository, the runner name, recent jobs and technical details." width="320">
+<img src=".github/images/runner-running-dark.png" alt="A runner's page while a job runs. It says “Yes, one is running” with a link to the job on GitHub, then the repository, the runner name, recent jobs and technical details." width="320">
 <img src=".github/images/runner-needs-you-dark.png" alt="A runner's page that needs you. It says “No”, explains that GitHub rejected the sign-in, and offers a Sign In to GitHub Again button, with details open below." width="320">
 
 Setup: choose a repository, then paste one line into your workflow.
@@ -27,7 +27,7 @@ Setup: choose a repository, then paste one line into your workflow.
 
 Settings:
 
-<img src=".github/images/settings-general-dark.png" alt="The General settings: open Helmr at login, notify me when a runner needs me, keep this Mac awake for jobs, and also on battery." width="400">
+<img src=".github/images/settings-dark.png" alt="Helmr Settings in one pane. General: open Helmr at login, notify me when a runner needs me, keep this Mac awake for jobs, and also on battery. GitHub: the account and how Helmr is connected, with Sign In Again. About: the version, Show Logs in Finder and Quit Helmr." width="440">
 
 ## Why
 

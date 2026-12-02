@@ -98,73 +98,58 @@ public struct SettingsView: View {
         self.onQuit = onQuit
     }
 
+    /// One pane, no tabs: three short groups sit straight on the window, as in System Settings,
+    /// instead of a tab box around a group box around the rows.
     public var body: some View {
-        TabView {
-            general.tabItem { Label("General", systemImage: "gearshape") }
-            gitHub.tabItem { Label("GitHub", systemImage: "person.crop.circle") }
-            about.tabItem { Label("About", systemImage: "info.circle") }
+        Form {
+            Section("General") { general }
+            Section("GitHub") { gitHub }
+            Section("About") { about }
         }
-        .padding(8)
-        .frame(width: 400)
+        .formStyle(.grouped)
+        .scrollDisabled(true)
+        .fixedSize(horizontal: false, vertical: true)
+        .frame(width: 440)
     }
 
     private func setting(_ title: String, _ caption: String?, isOn: Binding<Bool>) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 12) {
-            VStack(alignment: .leading, spacing: 1) {
-                Text(title)
-                if let caption {
-                    Text(caption).font(.caption).foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-            }
-            Spacer(minLength: 0)
-            // The title stays the switch's accessibility label.
-            Toggle(title, isOn: isOn).toggleStyle(.switch).controlSize(.small).labelsHidden()
+        Toggle(isOn: isOn) {
+            Text(title)
+            if let caption { Text(caption) }
         }
+        .toggleStyle(.switch)
+        // The title stays the switch's name; the caption explains it.
+        .accessibilityLabel(title)
+        .accessibilityHint(caption ?? "")
     }
 
     private func value(_ label: String, _ value: String) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 12) {
-            Text(label)
-            Spacer(minLength: 0)
-            Text(value).foregroundStyle(.secondary).multilineTextAlignment(.trailing).textSelection(.enabled)
-        }
-        .accessibilityElement(children: .combine)
-    }
-
-    /// The General tab. Internal so the README screenshot can draw it without the tab bar, which
-    /// AppKit does not capture offscreen.
-    var general: some View {
-        SettingsCard {
-            setting("Open Helmr at login", "So your runners are watched after a restart.",
-                    isOn: Binding(get: { model.openAtLogin }, set: { model.setOpenAtLogin($0) }))
-            Divider()
-            setting("Notify me when a runner needs me", "Also when Helmr repairs one.", isOn: $model.notify)
-            Divider()
-            setting("Keep this Mac awake for jobs",
-                    "While a job is queued or running. Closing the lid still sleeps the Mac.",
-                    isOn: $model.keepAwake)
-            Divider()
-            setting("Also on battery", nil, isOn: $model.allowOnBattery)
-                .disabled(!model.keepAwake)
-            if let updates {
-                Divider()
-                setting("Check for updates automatically", "Once a day. Helmr asks before installing one.",
-                        isOn: Binding(get: { updates.automaticallyChecks }, set: { updates.setAutomatic($0) }))
-            }
+        LabeledContent(label) {
+            Text(value).multilineTextAlignment(.trailing).textSelection(.enabled)
         }
     }
 
-    private var gitHub: some View {
-        SettingsCard {
-            value("Account", account.line)
-            Divider()
-            value("Connected with", sourceText)
-            Divider()
-            HStack {
-                Spacer()
-                Button("Sign In Again…", action: onSignIn)
-            }
+    @ViewBuilder private var general: some View {
+        setting("Open Helmr at login", "So your runners are watched after a restart.",
+                isOn: Binding(get: { model.openAtLogin }, set: { model.setOpenAtLogin($0) }))
+        setting("Notify me when a runner needs me", "Also when Helmr repairs one.", isOn: $model.notify)
+        setting("Keep this Mac awake for jobs",
+                "While a job is queued or running. Closing the lid still sleeps the Mac.",
+                isOn: $model.keepAwake)
+        setting("Also on battery", nil, isOn: $model.allowOnBattery)
+            .disabled(!model.keepAwake)
+        if let updates {
+            setting("Check for updates automatically", "Once a day. Helmr asks before installing one.",
+                    isOn: Binding(get: { updates.automaticallyChecks }, set: { updates.setAutomatic($0) }))
+        }
+    }
+
+    @ViewBuilder private var gitHub: some View {
+        value("Account", account.line)
+        value("Connected with", sourceText)
+        HStack {
+            Spacer()
+            Button("Sign In Again…", action: onSignIn)
         }
     }
 
@@ -176,44 +161,23 @@ public struct SettingsView: View {
         }
     }
 
-    private var about: some View {
-        SettingsCard {
-            value("Helmr", version)
-            if let updates {
-                HStack {
-                    Spacer()
+    @ViewBuilder private var about: some View {
+        LabeledContent("Helmr") {
+            HStack(spacing: 10) {
+                Text(version).textSelection(.enabled)
+                if let updates {
                     Button("Check for Updates…") { updates.checkNow() }
                         .disabled(!updates.canCheck)
                 }
             }
-            Divider()
-            Text("Helmr wraps GitHub’s official Actions runner (MIT licence) and does not modify it.")
-                .font(.caption).foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-            Divider()
-            HStack {
-                Button("Show Logs in Finder", action: onShowLogs)
-                Spacer()
-                Button("Quit Helmr", action: onQuit)
-            }
-            Text("Quitting Helmr leaves your runners running.")
-                .font(.caption).foregroundStyle(.secondary)
-                .frame(maxWidth: .infinity, alignment: .trailing)
         }
-    }
-}
-
-/// One rounded group of rows, like a grouped form's section but with tight, fixed spacing: the tab
-/// view already frames each tab, and a grouped form's own margins only added space.
-private struct SettingsCard<Content: View>: View {
-    @ViewBuilder let content: Content
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 8) { content }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 10)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(.quinary, in: RoundedRectangle(cornerRadius: 8))
-            .padding(6)
+        HStack {
+            Button("Show Logs in Finder", action: onShowLogs)
+            Spacer()
+            Button("Quit Helmr", action: onQuit)
+        }
+        Text("Quitting Helmr leaves your runners running. Helmr wraps GitHub’s official Actions runner (MIT licence) and does not modify it.")
+            .font(.caption).foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
     }
 }

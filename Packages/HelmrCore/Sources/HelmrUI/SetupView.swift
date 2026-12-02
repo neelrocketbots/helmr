@@ -189,7 +189,10 @@ public struct SetupView: View {
             HStack {
                 Text(model.runsOnLine).font(.body.monospaced()).textSelection(.enabled)
                 Spacer()
+                // Inside the line's own box, so no second box around the button.
                 Button(copiedReset == nil ? "Copy" : "Copied") { copy() }
+                    .buttonStyle(.borderless)
+                    .foregroundStyle(.tint)
             }
             .padding(10)
             .background(.quaternary, in: RoundedRectangle(cornerRadius: 7))
