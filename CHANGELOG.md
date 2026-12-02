@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.5.0](https://github.com/neelrocketbots/helmr/compare/v0.4.0...v0.5.0) (2026-12-02)
+
+
+### Features
+
+* icons in place of words on the runner page ([a99761a](https://github.com/neelrocketbots/helmr/commit/a99761ab76a9e93f767f96912f4c00d7f5d776a7))
+* name the running job once, with quieter links ([3e76367](https://github.com/neelrocketbots/helmr/commit/3e763675c0b2d2f699f50caeb6eda61837396c52))
+* name the running job once; Settings in one pane ([c9809c5](https://github.com/neelrocketbots/helmr/commit/c9809c51d0c3d858f22efb3a482bd0272d999c77))
+* Settings in one pane, without boxes in boxes ([0aefc7e](https://github.com/neelrocketbots/helmr/commit/0aefc7e97212539f80444c656d6df7e47c65404f))
+
 ## [0.4.0](https://github.com/neelrocketbots/helmr/compare/v0.3.0...v0.4.0) (2026-12-02)
 
 
