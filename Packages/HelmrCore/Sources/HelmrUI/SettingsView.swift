@@ -136,7 +136,9 @@ public struct SettingsView: View {
         setting("Keep this Mac awake for jobs",
                 "While a job is queued or running. Closing the lid still sleeps the Mac.",
                 isOn: $model.keepAwake)
+        // Indented: it only refines the switch above it.
         setting("Also on battery", nil, isOn: $model.allowOnBattery)
+            .padding(.leading, 16)
             .disabled(!model.keepAwake)
         if let updates {
             setting("Check for updates automatically", "Once a day. Helmr asks before installing one.",

@@ -202,19 +202,19 @@ public struct RunnerPageContent: View {
                 if isBad { closedWhileBad.toggle() } else { detailsOpen.toggle() }
             } label: {
                 sectionHead("Details") {
-                    HStack(spacing: 3) {
-                        CapsText(showsDetails ? "Hide" : "Show")
-                        Image(systemName: showsDetails ? "chevron.down" : "chevron.right")
-                            .font(.system(size: 8, weight: .bold))
-                            .foregroundStyle(.secondary)
-                            .frame(width: 9)
-                    }
-                    .accessibilityHidden(true)
+                    // A disclosure chevron says open or closed without a second caps word.
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                        .rotationEffect(.degrees(showsDetails ? 90 : 0))
+                        .frame(width: 12, height: 12)
+                        .accessibilityHidden(true)
                 }
                 .padding(.bottom, showsDetails ? 0 : 10)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .help(showsDetails ? "Hide details" : "Show details")
             .accessibilityLabel(showsDetails ? "Hide details" : "Show details")
 
             if showsDetails {
@@ -231,15 +231,12 @@ public struct RunnerPageContent: View {
                     GridRow {
                         Text("Logs").foregroundStyle(.secondary)
                             .frame(width: Self.labelColumn, alignment: .leading)
-                        HStack(spacing: 4) {
-                            Button("Runner log") { actions.revealRunnerLog(runner) }
-                                .accessibilityHint("Shows in Finder")
-                            Text("·").foregroundStyle(.secondary).accessibilityHidden(true)
-                            Button("Service log") { actions.revealServiceLog(runner) }
-                                .accessibilityHint("Shows in Finder")
+                        HStack(spacing: 12) {
+                            LinkText(text: "Runner log", symbol: "folder", hint: "Shows in Finder",
+                                     tooltip: "Show in Finder") { actions.revealRunnerLog(runner) }
+                            LinkText(text: "Service log", symbol: "folder", hint: "Shows in Finder",
+                                     tooltip: "Show in Finder") { actions.revealServiceLog(runner) }
                         }
-                        .buttonStyle(.plain)
-                        .foregroundStyle(.tint)
                     }
                 }
                 .font(PanelType.small)

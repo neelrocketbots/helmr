@@ -91,6 +91,8 @@ struct IconButton: View {
     var disabled = false
     let action: () -> Void
 
+    @State private var hovering = false
+
     var body: some View {
         Button(role: role, action: action) {
             Image(systemName: symbol)
@@ -98,7 +100,10 @@ struct IconButton: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(.borderless)
-        .foregroundStyle(role == .destructive ? AnyShapeStyle(.red) : AnyShapeStyle(.secondary))
+        // Grey like its neighbours at rest; a destructive one turns red only under the pointer.
+        .foregroundStyle(role == .destructive && hovering && !disabled
+                         ? AnyShapeStyle(.red) : AnyShapeStyle(.secondary))
+        .onHover { hovering = $0 }
         .disabled(disabled)
         .help(label)
         .accessibilityLabel(label)
@@ -112,6 +117,10 @@ struct IconButton: View {
 struct LinkText: View {
     let text: String
     var prominent = false
+    /// The small mark after the words: ↗ for a page on GitHub, a folder for a file in Finder.
+    var symbol = "arrow.up.right"
+    var hint = "Opens on GitHub"
+    var tooltip = "Open on GitHub"
     let action: () -> Void
 
     @State private var hovering = false
@@ -121,7 +130,7 @@ struct LinkText: View {
         Button(action: action) {
             (Text(text).foregroundStyle(lit ? AnyShapeStyle(.tint) : AnyShapeStyle(.primary))
                 + Text(" ")
-                + Text(Image(systemName: "arrow.up.right"))
+                + Text(Image(systemName: symbol))
                 .foregroundStyle(lit ? AnyShapeStyle(.tint) : AnyShapeStyle(.tertiary)))
                 .lineLimit(1)
                 .truncationMode(.middle)
@@ -129,8 +138,8 @@ struct LinkText: View {
         }
         .buttonStyle(.plain)
         .onHover { hovering = $0 }
-        .help("Open on GitHub")
-        .accessibilityHint("Opens on GitHub")
+        .help(tooltip)
+        .accessibilityHint(hint)
     }
 }
 
