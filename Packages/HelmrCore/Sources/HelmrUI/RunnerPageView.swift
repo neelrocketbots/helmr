@@ -31,6 +31,14 @@ public struct RunnerPageContent: View {
     /// Details open by themselves when something is wrong.
     private var isBad: Bool { runner.answer.tone == .bad }
     private var showsDetails: Bool { isBad ? !closedWhileBad : detailsOpen }
+    /// While a job runs, the answer's reason is that job's name. The link to the job says it
+    /// already, so the reason gives way to the link rather than repeat it.
+    private var showsJobLink: Bool { runner.status.state.isBusy && runner.status.job != nil }
+    private var shownAnswer: Answer {
+        var answer = runner.answer
+        if showsJobLink { answer.reason = nil }
+        return answer
+    }
 
     /// The width of the label column in Recent and Details, so their values start in one line.
     private static let labelColumn: CGFloat = 92
@@ -41,7 +49,7 @@ public struct RunnerPageContent: View {
             if confirmingRemove {
                 removeConfirmation
             } else {
-                AnswerHeader(question: "\(runner.name) · will my next job run?", answer: runner.answer,
+                AnswerHeader(question: "\(runner.name) · will my next job run?", answer: shownAnswer,
                              onFix: { fix in actions.fix(fix, runner.id) }) {
                     if runner.status.state.isBusy { jobLine }
                 }
@@ -134,19 +142,23 @@ public struct RunnerPageContent: View {
         .padding(.bottom, PanelMetrics.inset)
     }
 
-    private var jobLine: some View {
-        HStack(spacing: 4) {
-            if let job = runner.status.job {
-                LinkText(text: job.name) { actions.openJob(runner) }
+    /// The running job, once: its name links to it on GitHub, then how long it has run and the
+    /// run's number in plain text (they open the same page, so one link is enough).
+    @ViewBuilder private var jobLine: some View {
+        let running = runner.status.jobStartedAt.map { Phrase.running(since: $0, now: now) }
+        if let job = runner.status.job {
+            HStack(spacing: 4) {
+                LinkText(text: job.name, prominent: true) { actions.openJob(runner) }
+                    .layoutPriority(1)
+                Text(([running].compactMap { $0 } + ["run #\(job.runNumber)"]).map { "· \($0)" }
+                    .joined(separator: " "))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .fixedSize()
+                Spacer(minLength: 0)
             }
-            if let startedAt = runner.status.jobStartedAt {
-                Text("· \(Phrase.running(since: startedAt, now: now))").foregroundStyle(.secondary)
-            }
-            if let job = runner.status.job {
-                Text("·").foregroundStyle(.secondary)
-                LinkText(text: "run #\(job.runNumber)") { actions.openJob(runner) }
-            }
-            Spacer(minLength: 0)
+        } else if let running {
+            Text("Running for \(running)").foregroundStyle(.secondary)
         }
     }
 
@@ -175,30 +187,12 @@ public struct RunnerPageContent: View {
     private var recent: some View {
         VStack(alignment: .leading, spacing: 0) {
             sectionHead("Recent")
-            VStack(alignment: .leading, spacing: 4) {
+            VStack(alignment: .leading, spacing: 0) {
                 ForEach(Array(runner.history.enumerated()), id: \.offset) { _, entry in
-                    HStack(alignment: .firstTextBaseline, spacing: 0) {
-                        Text(when(entry.date)).foregroundStyle(.secondary).monospacedDigit()
-                            .frame(width: 58, alignment: .leading)
-                        HStack(alignment: .firstTextBaseline, spacing: 6) {
-                            Image(systemName: symbol(for: entry.kind)).font(.caption2.weight(.semibold))
-                                .foregroundStyle(.secondary)
-                                .accessibilityLabel(accessibilityWord(for: entry.kind))
-                            if entry.url != nil {
-                                LinkText(text: entry.text) { actions.openEntry(entry) }
-                            } else {
-                                Text(entry.text).lineLimit(2)
-                            }
-                            Spacer(minLength: 0)
-                            if let duration = entry.duration {
-                                Text(Phrase.duration(duration)).foregroundStyle(.secondary).monospacedDigit()
-                            }
-                        }
-                    }
+                    HistoryRow(entry: entry, when: when(entry.date)) { actions.openEntry(entry) }
                 }
             }
             .font(.callout)
-            .padding(.horizontal, PanelMetrics.inset)
         }
     }
 
@@ -265,24 +259,6 @@ public struct RunnerPageContent: View {
             ? date.formatted(date: .omitted, time: .shortened)
             : date.formatted(.dateTime.day().month(.abbreviated))
     }
-
-    private func symbol(for kind: HistoryEntry.Kind) -> String {
-        switch kind {
-        case .jobSucceeded: "checkmark"
-        case .jobFailed: "xmark"
-        case .repaired: "wrench.and.screwdriver"
-        case .problem: "exclamationmark.triangle"
-        }
-    }
-
-    private func accessibilityWord(for kind: HistoryEntry.Kind) -> String {
-        switch kind {
-        case .jobSucceeded: "Succeeded"
-        case .jobFailed: "Failed"
-        case .repaired: "Repaired"
-        case .problem: "Problem"
-        }
-    }
 }
 
 /// "‹ All runners": a small chevron close to its words.
@@ -293,5 +269,82 @@ private struct BackLabelStyle: LabelStyle {
             configuration.title
         }
         .font(PanelType.top.weight(.regular))
+    }
+}
+
+/// One line of a runner's history: when, how it ended, what, and how long. The symbol says how a
+/// job ended, so its name is shown without "succeeded" or "failed". A row with a page on GitHub is
+/// one button that highlights under the pointer, rather than another blue link.
+private struct HistoryRow: View {
+    let entry: HistoryEntry
+    let when: String
+    let open: () -> Void
+
+    @State private var hovering = false
+
+    var body: some View {
+        if entry.url != nil {
+            Button(action: open) { line }
+                .buttonStyle(.plain)
+                .onHover { hovering = $0 }
+                .help("Open on GitHub")
+                .accessibilityHint("Opens on GitHub")
+        } else {
+            line
+        }
+    }
+
+    private var outcome: (name: String, result: String)? { entry.jobOutcome }
+
+    private var line: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 0) {
+            Text(when).foregroundStyle(.secondary).monospacedDigit()
+                .frame(width: 58, alignment: .leading)
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Image(systemName: symbol)
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 12)
+                    .accessibilityLabel(accessibilityWord)
+                Text(outcome?.name ?? entry.text)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                // Words only for an ending the symbol cannot say, such as "canceled".
+                if let result = outcome?.result, !["succeeded", "failed"].contains(result) {
+                    Text(result).foregroundStyle(.secondary).lineLimit(1).fixedSize()
+                }
+                Spacer(minLength: 6)
+                if hovering {
+                    Image(systemName: "arrow.up.right").font(.caption2).foregroundStyle(.tint)
+                        .accessibilityHidden(true)
+                }
+                if let duration = entry.duration {
+                    Text(Phrase.duration(duration)).foregroundStyle(.secondary).monospacedDigit()
+                        .fixedSize()
+                }
+            }
+        }
+        .padding(.vertical, 2)
+        .modifier(RowHighlight(hovering: hovering))
+        .accessibilityElement(children: .combine)
+    }
+
+    private var symbol: String {
+        switch entry.kind {
+        case .jobSucceeded: "checkmark"
+        case .jobFailed: outcome?.result == "failed" || outcome == nil ? "xmark" : "minus"
+        case .repaired: "wrench.and.screwdriver"
+        case .problem: "exclamationmark.triangle"
+        }
+    }
+
+    private var accessibilityWord: String {
+        if let result = outcome?.result { return result.prefix(1).uppercased() + result.dropFirst() }
+        return switch entry.kind {
+        case .jobSucceeded: "Succeeded"
+        case .jobFailed: "Failed"
+        case .repaired: "Repaired"
+        case .problem: "Problem"
+        }
     }
 }

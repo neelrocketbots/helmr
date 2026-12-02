@@ -70,3 +70,16 @@ private func entry(_ n: Int, _ kind: HistoryEntry.Kind = .jobSucceeded) -> Histo
     HistoryStore(fileURL: url).append(timed, for: "a")
     #expect(HistoryStore(fileURL: url).entries(for: "a") == [timed])
 }
+
+@Test func splitsAFinishedJobIntoItsNameAndResult() throws {
+    let done = HistoryEntry(date: t0, kind: .jobSucceeded, text: "test, build and zip succeeded")
+    let outcome = try #require(done.jobOutcome)
+    #expect(outcome.name == "test, build and zip")
+    #expect(outcome.result == "succeeded")
+    let canceled = HistoryEntry(date: t0, kind: .jobFailed, text: "lint canceled")
+    #expect(canceled.jobOutcome?.name == "lint")
+    #expect(canceled.jobOutcome?.result == "canceled")
+    // Not a job, or no name to split off: shown as written.
+    #expect(HistoryEntry(date: t0, kind: .repaired, text: "Re-registered by Helmr").jobOutcome == nil)
+    #expect(HistoryEntry(date: t0, kind: .jobFailed, text: "failed").jobOutcome == nil)
+}

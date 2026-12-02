@@ -45,6 +45,8 @@ public enum GalleryData {
                      url: job.url, duration: 152),
         HistoryEntry(date: now.addingTimeInterval(-900), kind: .jobFailed, text: "build and test failed",
                      url: job.url, duration: 59),
+        HistoryEntry(date: now.addingTimeInterval(-1_800), kind: .jobFailed, text: "release build canceled",
+                     url: job.url, duration: 94),
         HistoryEntry(date: now.addingTimeInterval(-90_000), kind: .repaired, text: "Re-registered by Helmr"),
     ]
     static let broken = RunnerDetails(
