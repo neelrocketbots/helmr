@@ -1,6 +1,8 @@
 # Builds, signs, notarizes and attaches Helmr to the GitHub release for a version tag (v1.2.3).
-# Release Please (release-please.yml) creates the tag and the release, with the changelog as its
-# notes, when its release pull request is merged, and then calls this workflow. To build an
+# Release Please (release-please.yml) creates the tag and a draft release, with the changelog as
+# its notes, when its release pull request is merged, and then calls this workflow, which
+# publishes the release once its files, the Sparkle appcast among them, are attached. The app's
+# feed is the latest release's appcast.xml, so it never names a release without one. To build an
 # existing release again, run it by hand (Actions, Release, Run workflow) with the tag.
 # With the two certificate secrets the app is signed with Developer ID, and notarized too when
 # the three notary secrets are set. With no secrets at all it is signed ad hoc. A release that
@@ -71,8 +73,14 @@ jobs:
           HELMR_NOTARY_KEY_P8: ${{ secrets.HELMR_NOTARY_KEY_P8 }}
           HELMR_NOTARY_KEY_ID: ${{ secrets.HELMR_NOTARY_KEY_ID }}
           HELMR_NOTARY_ISSUER_ID: ${{ secrets.HELMR_NOTARY_ISSUER_ID }}
+          SPARKLE_ED_PRIVATE_KEY: ${{ secrets.SPARKLE_ED_PRIVATE_KEY }}
         run: |
           missing=0
+          # Every release carries a signed appcast; installed copies update only from one.
+          if [[ -z "$SPARKLE_ED_PRIVATE_KEY" ]]; then
+            echo "::error title=Missing secret::SPARKLE_ED_PRIVATE_KEY is not set; the release could not be offered as an update (DEVELOPMENT.md, Release secrets). No release was made."
+            missing=1
+          fi
           # The certificate secrets come as a pair: both sign with Developer ID, none ad hoc.
           cert=()
           for name in HELMR_DEVELOPER_ID_P12 HELMR_DEVELOPER_ID_PASSWORD; do
@@ -274,6 +282,26 @@ jobs:
           fi
           rm -f "$key"
 
+      # Sparkle's sign_update, from its release at a pinned SHA-256 (GitHub's digest for the asset).
+      # Keep the version in step with project.yml's Sparkle package.
+      - name: Install Sparkle's tools
+        env:
+          SPARKLE_VERSION: 2.10.1
+          SPARKLE_SHA256: 1a856d2a9edb8e628de88121d7be04cf0e2167f8641650b78fca00b14244cf27
+        run: |
+          dir="$RUNNER_TEMP/sparkle"
+          rm -rf "$dir"
+          mkdir -p "$dir"
+          curl -fsSL --retry 3 -o "$dir/sparkle.tar.xz" \
+            "https://github.com/sparkle-project/Sparkle/releases/download/$SPARKLE_VERSION/Sparkle-$SPARKLE_VERSION.tar.xz"
+          if ! echo "$SPARKLE_SHA256  $dir/sparkle.tar.xz" | shasum -a 256 -c -; then
+            echo "::error::The Sparkle $SPARKLE_VERSION download does not match its pinned SHA-256; no release was made."
+            exit 1
+          fi
+          tar -xf "$dir/sparkle.tar.xz" -C "$dir" bin/sign_update
+          rm -f "$dir/sparkle.tar.xz"
+          echo "SIGN_UPDATE=$dir/bin/sign_update" >>"$GITHUB_ENV"
+
       # HELMR_KEYCHAIN (set above) makes the script sign and notarize from that keychain only.
       - name: Build, sign, notarize and package
         run: |
@@ -309,6 +337,23 @@ jobs:
           security list-keychains -d user
           [[ ! -e "$keychain" && ! -e "$RUNNER_TEMP/$SECRETS_DIR" ]]
 
+      # The Sparkle key reaches only this step, and appcast.sh only on its standard input. The
+      # update window shows the release's changelog, rendered by GitHub.
+      - name: Sign the update and write the appcast
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SPARKLE_ED_PRIVATE_KEY: ${{ secrets.SPARKLE_ED_PRIVATE_KEY }}
+        run: |
+          body="$RUNNER_TEMP/changelog.md"
+          notes="$RUNNER_TEMP/changelog.html"
+          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json body --jq .body >"$body"
+          gh api markdown -f mode=gfm -f context="$GITHUB_REPOSITORY" -F text=@"$body" >"$notes"
+          printf '%s' "$SPARKLE_ED_PRIVATE_KEY" | Scripts/appcast.sh "$VERSION" \
+            --sign-update "$SIGN_UPDATE" \
+            --download-url "https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG/Helmr-$VERSION.zip" \
+            --release-page "https://github.com/$GITHUB_REPOSITORY/releases/tag/$TAG" \
+            --notes-html "$notes"
+
       # A signed record that these files were built by this workflow, in this repository, from
       # the tagged commit: `gh attestation verify <file> -R <owner>/<repo>` checks it. It matters
       # most while releases are signed ad hoc, which says nothing about who built them.
@@ -331,7 +376,8 @@ jobs:
             echo
             echo "## Install"
             echo
-            echo "Download Helmr-$VERSION.dmg, open it and drag Helmr to Applications."
+            echo "Helmr 0.3 and later offer this update themselves (Settings, About, Check for Updates)."
+            echo "Otherwise download Helmr-$VERSION.dmg, open it and drag Helmr to Applications."
             if [[ "$NOTARIZE" == 1 ]]; then
               echo "Helmr is signed with Developer ID and notarized by Apple."
             else
@@ -358,6 +404,10 @@ jobs:
             cat "$out/SHA256SUMS"
             echo '```'
           } >"$notes"
+          # The appcast last: it names the zip, which must be there first.
           gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" \
             "$out/Helmr-$VERSION.dmg" "$out/Helmr-$VERSION.zip" "$out/SHA256SUMS"
-          gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --title "Helmr $VERSION" --notes-file "$notes"
+          gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" "$out/appcast.xml"
+          # Publishing the draft makes it the latest release, and so its appcast the app's feed.
+          gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --title "Helmr $VERSION" --notes-file "$notes" \
+            --draft=false --latest

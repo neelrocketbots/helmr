@@ -30,6 +30,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var credentials: CredentialSwitch!
     private var settings: SettingsStore!
     private let accountInfo = AccountInfo()
+    private let updates = UpdatesModel()
+    private var updater: AppUpdater?
     private let setupWindow = HostedWindow(title: "Add Runner")
     private let settingsWindow = HostedWindow(title: "Helmr Settings")
     private var setupModel: SetupModel?
@@ -98,6 +100,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let inert = smoke || gallery
         if !inert { notifier.requestPermission() }
         let loginItem: any LoginItemControlling = inert ? InertLoginItem() : MainAppLoginItem()
+        updater = AppUpdater.start(updates: updates, inert: inert)
 
         self.settings = settings
         self.credentials = credentials
@@ -183,6 +186,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         settingsWindow.show {
             SettingsView(
                 model: model, account: accountInfo, version: version,
+                updates: updater == nil ? nil : updates,
                 onSignIn: { [weak self] in self?.showSetup(startAtChoose: false) },
                 onShowLogs: { model.revealServiceLogs() },
                 onQuit: { NSApp.terminate(nil) })

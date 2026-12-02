@@ -81,15 +81,18 @@ public struct SettingsView: View {
     @Bindable var model: AppModel
     let account: AccountInfo
     let version: String
+    /// Nil when this build has no updater; the update rows are then left out.
+    let updates: UpdatesModel?
     let onSignIn: () -> Void
     let onShowLogs: () -> Void
     let onQuit: () -> Void
 
-    public init(model: AppModel, account: AccountInfo, version: String, onSignIn: @escaping () -> Void,
-                onShowLogs: @escaping () -> Void, onQuit: @escaping () -> Void) {
+    public init(model: AppModel, account: AccountInfo, version: String, updates: UpdatesModel? = nil,
+                onSignIn: @escaping () -> Void, onShowLogs: @escaping () -> Void, onQuit: @escaping () -> Void) {
         self.model = model
         self.account = account
         self.version = version
+        self.updates = updates
         self.onSignIn = onSignIn
         self.onShowLogs = onShowLogs
         self.onQuit = onQuit
@@ -144,6 +147,11 @@ public struct SettingsView: View {
             Divider()
             setting("Also on battery", nil, isOn: $model.allowOnBattery)
                 .disabled(!model.keepAwake)
+            if let updates {
+                Divider()
+                setting("Check for updates automatically", "Once a day. Helmr asks before installing one.",
+                        isOn: Binding(get: { updates.automaticallyChecks }, set: { updates.setAutomatic($0) }))
+            }
         }
     }
 
@@ -171,6 +179,13 @@ public struct SettingsView: View {
     private var about: some View {
         SettingsCard {
             value("Helmr", version)
+            if let updates {
+                HStack {
+                    Spacer()
+                    Button("Check for Updates…") { updates.checkNow() }
+                        .disabled(!updates.canCheck)
+                }
+            }
             Divider()
             Text("Helmr wraps GitHub’s official Actions runner (MIT licence) and does not modify it.")
                 .font(.caption).foregroundStyle(.secondary)
