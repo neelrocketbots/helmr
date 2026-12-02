@@ -9,6 +9,11 @@ configFiles:
 packages:
   HelmrCore:
     path: Packages/HelmrCore
+  # Updates (Sparkle 2). Pinned exactly; linked and embedded in the app only, never in HelmrCore or
+  # its tests. The app isn't sandboxed, so Sparkle needs none of its XPC services set up.
+  Sparkle:
+    url: https://github.com/sparkle-project/Sparkle
+    exactVersion: 2.10.1
 targets:
   Helmr:
     type: application
@@ -19,6 +24,7 @@ targets:
         product: HelmrCore
       - package: HelmrCore
         product: HelmrUI
+      - package: Sparkle
     info:
       path: App/Info.plist
       properties:
@@ -27,6 +33,15 @@ targets:
         LSApplicationCategoryType: public.app-category.developer-tools
         CFBundleShortVersionString: "$(MARKETING_VERSION)"
         CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
+        # Sparkle: the feed each release attaches, and the public half of the EdDSA key its updates
+        # are signed with (both build settings below, so a test build can point elsewhere). Daily
+        # checks on by default; an update is offered in Sparkle's window, never installed by
+        # itself; no system profile is sent.
+        SUFeedURL: "$(HELMR_FEED_URL)"
+        SUPublicEDKey: "$(HELMR_SPARKLE_PUBLIC_KEY)"
+        SUEnableAutomaticChecks: true
+        SUAutomaticallyUpdate: false
+        SUEnableSystemProfiling: false
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: app.helmr.Helmr
@@ -38,6 +53,11 @@ targets:
         # Scripts/release.sh overrides both: the version it is given, and the commit count.
         MARKETING_VERSION: "0.1.0"
         CURRENT_PROJECT_VERSION: "1"
+        # The newest release's appcast.xml, which the release workflow attaches to every release.
+        HELMR_FEED_URL: https://github.com/neelrocketbots/helmr/releases/latest/download/appcast.xml
+        # The public half of the Sparkle EdDSA key; its private half is the release environment's
+        # SPARKLE_ED_PRIVATE_KEY secret (DEVELOPMENT.md, Release secrets).
+        HELMR_SPARKLE_PUBLIC_KEY: "OqgVRm6YQsTebXWBt0C7Jhxpi+Nub2blxtHYTZW8OoM="
       configs:
         # Release is signed for distribution outside the App Store. Scripts/release.sh
         # passes the exact identity and team; a dry run signs ad hoc instead.

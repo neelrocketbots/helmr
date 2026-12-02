@@ -83,17 +83,21 @@ Releases are made by [Release Please](https://github.com/googleapis/release-plea
 2. Merge that pull request when you want to release. CI does not run on it (a pull request
    made with a workflow's own token starts no workflow), so merge it with the admin bypass; it
    changes only the version files and the changelog, and CI runs on `main` after the merge.
-3. Release Please then tags the merge `vX.Y.Z` and creates the GitHub release with the
-   changelog as its notes, and calls `.github/workflows/release.yml`, which builds the app and
-   attaches `Helmr-X.Y.Z.dmg`, `Helmr-X.Y.Z.zip` and `SHA256SUMS`, adding install steps and the
-   checksums to the notes.
+3. Release Please then tags the merge `vX.Y.Z` and creates a **draft** GitHub release with the
+   changelog as its notes (`draft` and `force-tag-creation` in `release-please-config.json`),
+   and calls `.github/workflows/release.yml`. That builds the app, attaches
+   `Helmr-X.Y.Z.dmg`, `Helmr-X.Y.Z.zip`, `SHA256SUMS` and `appcast.xml`, adds install steps and
+   the checksums to the notes, and only then publishes the release as the latest. The app's
+   update feed is the latest release's `appcast.xml`, so the feed never points at a release
+   whose files are not all there yet. If the build fails, the release stays a draft and
+   installed copies see nothing new.
 
 To build an existing release again, for example after a failed run, delete any files it already
 has on GitHub and run the Release workflow by hand (Actions, Release, Run workflow) with its
 tag. To force a version number, put `Release-As: 1.0.0` in a commit message's footer.
 
 `release.yml` first checks the secrets below, and stops before building anything if they are
-not a complete set:
+not a complete set. `SPARKLE_ED_PRIVATE_KEY` is always needed. For the signing secrets:
 
 - **None**: the app is signed ad hoc and not notarized. This is how Helmr is released today,
   without a paid Apple Developer Program membership.
@@ -152,13 +156,14 @@ needs write access, which only you and workflows on `main` have; pull requests f
 a read-only token. Release Please also needs "Allow GitHub Actions to create and approve pull
 requests" (Settings, Actions, General).
 
-Store these secrets in the environment, or none of them to release signed ad hoc. The
-certificate needs a paid Apple Developer Program membership; notarizing needs the certificate
-too. `gh secret set` reads the value from its standard input, or
-asks for it, so no secret is typed on a command line:
+Store these secrets in the environment. The update key is always needed; leave out all five
+signing secrets to release signed ad hoc. The certificate needs a paid Apple Developer Program
+membership; notarizing needs the certificate too. `gh secret set` reads the value from its
+standard input, or asks for it, so no secret is typed on a command line:
 
 | Secret | What it is |
 |---|---|
+| `SPARKLE_ED_PRIVATE_KEY` | The private half of Helmr's Sparkle update key, base64, as `generate_keys -x` exports it. |
 | `HELMR_DEVELOPER_ID_P12` | The Developer ID Application certificate with its private key, as a base64-encoded `.p12` file. |
 | `HELMR_DEVELOPER_ID_PASSWORD` | The password of that `.p12` file. |
 | `HELMR_NOTARY_KEY_P8` | An App Store Connect API key with the Developer role, as a base64-encoded `.p8` file. |
@@ -184,6 +189,37 @@ the list of keys and the Issuer ID above it. Then:
     gh secret set HELMR_NOTARY_ISSUER_ID --env release          # asks for the Issuer ID
 
 Keep the `.p8` file somewhere safe, or delete it and revoke the key when you replace it.
+
+The update key: Sparkle's `generate_keys` (in `bin/` of the
+[Sparkle release](https://github.com/sparkle-project/Sparkle/releases) whose version
+`project.yml` pins) makes an EdDSA key pair, keeps the private half in your login keychain
+under the account `helmr`, and prints the public half. The public half goes into `project.yml`
+as `HELMR_SPARKLE_PUBLIC_KEY`, and from there into the app's Info.plist as `SUPublicEDKey`:
+
+    ./bin/generate_keys --account helmr
+    ./bin/generate_keys --account helmr -x helmr-sparkle.key
+    gh secret set SPARKLE_ED_PRIVATE_KEY --env release < helmr-sparkle.key
+    rm helmr-sparkle.key
+
+Do not replace this key. Installed copies accept only updates signed with the key they carry
+(Sparkle accepts a new key only when the update is also signed with the same Developer ID as
+the installed copy), so a release signed ad hoc with a new key reaches no one who already has
+Helmr. Keep a copy of the exported private half somewhere safe as well as in the secret. `Scripts/appcast.sh` refuses to sign
+with a key that does not match the app's `SUPublicEDKey`, and `Scripts/release.sh` refuses to
+build a release while `SUPublicEDKey` is not a real key (a dry run only notes it).
+
+### The update feed
+
+`Scripts/appcast.sh <version>` signs `build/release/Helmr-<version>.zip` with the update key,
+read from its standard input, and writes `build/release/appcast.xml`, with one item: this
+release. The release workflow runs it after `release.sh`, with the changelog rendered as HTML
+for Sparkle's update window, and attaches the file to the release. Each copy of Helmr asks
+`https://github.com/neelrocketbots/helmr/releases/latest/download/appcast.xml` (`SUFeedURL`,
+from `HELMR_FEED_URL` in `project.yml`), which GitHub redirects to the latest published
+release's copy.
+
+A Debug build does not check for updates unless it runs with `HELMR_UPDATES=1`, and the
+`--smoke` launch check and the gallery never do.
 
 ### On your Mac
 

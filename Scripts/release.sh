@@ -367,6 +367,15 @@ built_number="$(plutil -extract CFBundleVersion raw -o - "$APP/Contents/Info.pli
 [[ "$built_version" == "$VERSION" && "$built_number" == "$BUILD_NUMBER" ]] ||
     die "the app says version $built_version ($built_number), expected $VERSION ($BUILD_NUMBER)"
 note "Info.plist: $built_version ($built_number)"
+# Sparkle checks every update against this key; a release without a real one could never update.
+ed_key="$(plutil -extract SUPublicEDKey raw -o - "$APP/Contents/Info.plist" 2>/dev/null || true)"
+if [[ "$ed_key" =~ ^[A-Za-z0-9+/]{43}=$ ]]; then
+    note "Sparkle public key: $ed_key"
+elif (( DRY_RUN )); then
+    note "no Sparkle public key yet (allowed for a dry run): set HELMR_SPARKLE_PUBLIC_KEY in project.yml"
+else
+    die "the app's SUPublicEDKey (\"$ed_key\") is not a Sparkle public key; set HELMR_SPARKLE_PUBLIC_KEY in project.yml"
+fi
 
 # --- 4. Notarize ------------------------------------------------------------------------------
 
