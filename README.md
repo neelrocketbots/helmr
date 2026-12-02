@@ -1,5 +1,12 @@
 <p align="center"><img src=".github/images/logo.png" alt="Helmr's app icon: a ship's wheel in dark olive on an ochre rounded square" width="128"></p>
 
+<p align="center">
+  <a href="https://github.com/neelrocketbots/helmr/actions/workflows/ci.yml"><img src="https://github.com/neelrocketbots/helmr/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"></a>
+  <a href="https://github.com/neelrocketbots/helmr/releases/latest"><img src="https://img.shields.io/github/v/release/neelrocketbots/helmr" alt="Latest release"></a>
+  <img src="https://img.shields.io/badge/macOS-14%2B_%C2%B7_Apple_silicon-000000?logo=apple" alt="macOS 14 or later on Apple silicon">
+  <a href="LICENSE"><img src="https://img.shields.io/github/license/neelrocketbots/helmr" alt="MIT License"></a>
+</p>
+
 # Helmr
 
 Helmr is a macOS menu bar app that turns your Mac into a GitHub Actions self-hosted runner
