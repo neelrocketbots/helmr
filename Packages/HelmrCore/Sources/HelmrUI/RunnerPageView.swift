@@ -32,16 +32,19 @@ public struct RunnerPageContent: View {
     private var isBad: Bool { runner.answer.tone == .bad }
     private var showsDetails: Bool { isBad ? !closedWhileBad : detailsOpen }
 
+    /// The width of the label column in Recent and Details, so their values start in one line.
+    private static let labelColumn: CGFloat = 92
+
     public var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             topRow
             if confirmingRemove {
                 removeConfirmation
             } else {
-                AnswerHeader(question: "\(runner.name) · will my next job run?", answer: runner.answer) { fix in
-                    actions.fix(fix, runner.id)
+                AnswerHeader(question: "\(runner.name) · will my next job run?", answer: runner.answer,
+                             onFix: { fix in actions.fix(fix, runner.id) }) {
+                    if runner.status.state.isBusy { jobLine }
                 }
-                if runner.status.state.isBusy { jobLine }
                 Divider()
                 row("Repository") {
                     LinkText(text: "\(runner.status.config.owner)/\(runner.status.config.repo)") {
@@ -65,17 +68,23 @@ public struct RunnerPageContent: View {
     // MARK: Pieces
 
     private var topRow: some View {
-        HStack(spacing: 2) {
+        TopBar {
             if canGoBack {
                 Button(action: actions.back) {
-                    Label("All runners", systemImage: "chevron.left")
+                    Label {
+                        Text("All runners")
+                    } icon: {
+                        Image(systemName: "chevron.left").font(.system(size: 11, weight: .semibold))
+                    }
+                    .labelStyle(BackLabelStyle())
+                    .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .foregroundStyle(.tint)
             } else {
-                Text("Helmr").font(.headline).foregroundStyle(.secondary)
+                PanelName()
             }
-            Spacer()
+        } controls: {
             if !canGoBack {
                 // No list to go back to, so its two controls live here.
                 IconButton(symbol: "plus", label: "Add Runner", action: actions.add)
@@ -91,33 +100,32 @@ public struct RunnerPageContent: View {
                 confirmingRemove = true
             }
         }
-        .padding(.leading, PanelMetrics.inset)
-        .padding(.trailing, 8)
-        .padding(.top, 8)
     }
 
     private var removeConfirmation: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text("Remove this runner?").font(.title3.weight(.bold))
+        VStack(alignment: .leading, spacing: 0) {
+            Text("Remove this runner?").font(PanelType.answer)
             Text("Helmr stops \(runner.name)’s runner and removes its registration from GitHub. Jobs that ask for it will wait until another runner takes them.")
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
-            Button("Remove and Delete Folder", role: .destructive) {
-                confirmingRemove = false
-                actions.remove(runner.id, true)
+                .padding(.top, 4)
+            VStack(spacing: 8) {
+                WideButton(title: "Remove and Delete Folder", role: .destructive) {
+                    confirmingRemove = false
+                    actions.remove(runner.id, true)
+                }
+                WideButton(title: "Remove, Keep Folder") {
+                    confirmingRemove = false
+                    actions.remove(runner.id, false)
+                }
+                WideButton(title: "Cancel", role: .cancel) { confirmingRemove = false }
+                    .keyboardShortcut(.cancelAction)
             }
-            .frame(maxWidth: .infinity)
-            Button("Remove, Keep Folder") {
-                confirmingRemove = false
-                actions.remove(runner.id, false)
-            }
-            .frame(maxWidth: .infinity)
-            Button("Cancel", role: .cancel) { confirmingRemove = false }
-                .frame(maxWidth: .infinity)
-                .keyboardShortcut(.cancelAction)
+            .padding(.top, 12)
         }
-        .buttonStyle(.bordered)
-        .padding(PanelMetrics.inset)
+        .padding(.horizontal, PanelMetrics.inset)
+        .padding(.top, 6)
+        .padding(.bottom, PanelMetrics.inset)
     }
 
     private var jobLine: some View {
@@ -134,8 +142,6 @@ public struct RunnerPageContent: View {
             }
             Spacer(minLength: 0)
         }
-        .padding(.horizontal, PanelMetrics.inset)
-        .padding(.bottom, 10)
     }
 
     private func row(_ label: String, @ViewBuilder value: () -> some View) -> some View {
@@ -148,83 +154,105 @@ public struct RunnerPageContent: View {
         .padding(.vertical, 6)
     }
 
-    private func sectionTitle(_ title: String) -> some View {
-        Text(title.uppercased()).font(.caption2).foregroundStyle(.secondary)
+    /// A hairline and a small uppercase head, with an optional control on the right.
+    private func sectionHead(_ title: String, @ViewBuilder trailing: () -> some View = { EmptyView() })
+        -> some View {
+        VStack(spacing: 0) {
+            Divider()
+            HStack {
+                CapsText(title)
+                Spacer()
+                trailing()
+            }
+            .padding(.horizontal, PanelMetrics.inset)
+            .padding(.top, 9)
+            .padding(.bottom, 4)
+        }
     }
 
     private var recent: some View {
-        VStack(alignment: .leading, spacing: 3) {
-            Divider()
-            sectionTitle("Recent")
-                .padding(.horizontal, PanelMetrics.inset)
-                .padding(.top, 6)
-            ForEach(Array(runner.history.enumerated()), id: \.offset) { _, entry in
-                HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    Text(when(entry.date)).foregroundStyle(.secondary).frame(width: 52, alignment: .leading)
-                    Image(systemName: symbol(for: entry.kind)).font(.caption).foregroundStyle(.secondary)
-                        .accessibilityLabel(accessibilityWord(for: entry.kind))
-                    if entry.url != nil {
-                        LinkText(text: entry.text) { actions.openEntry(entry) }
-                    } else {
-                        Text(entry.text).lineLimit(2)
-                    }
-                    Spacer(minLength: 0)
-                    if let duration = entry.duration {
-                        Text(Phrase.duration(duration)).foregroundStyle(.secondary).monospacedDigit()
+        VStack(alignment: .leading, spacing: 0) {
+            sectionHead("Recent")
+            VStack(alignment: .leading, spacing: 4) {
+                ForEach(Array(runner.history.enumerated()), id: \.offset) { _, entry in
+                    HStack(alignment: .firstTextBaseline, spacing: 0) {
+                        Text(when(entry.date)).foregroundStyle(.secondary).monospacedDigit()
+                            .frame(width: 58, alignment: .leading)
+                        HStack(alignment: .firstTextBaseline, spacing: 6) {
+                            Image(systemName: symbol(for: entry.kind)).font(.caption2.weight(.semibold))
+                                .foregroundStyle(.secondary)
+                                .accessibilityLabel(accessibilityWord(for: entry.kind))
+                            if entry.url != nil {
+                                LinkText(text: entry.text) { actions.openEntry(entry) }
+                            } else {
+                                Text(entry.text).lineLimit(2)
+                            }
+                            Spacer(minLength: 0)
+                            if let duration = entry.duration {
+                                Text(Phrase.duration(duration)).foregroundStyle(.secondary).monospacedDigit()
+                            }
+                        }
                     }
                 }
-                .font(.callout)
-                .padding(.horizontal, PanelMetrics.inset)
             }
-            Spacer().frame(height: 5)
+            .font(.callout)
+            .padding(.horizontal, PanelMetrics.inset)
+            .padding(.bottom, 10)
         }
     }
 
     private var details: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Divider()
+        VStack(alignment: .leading, spacing: 0) {
             Button {
                 if isBad { closedWhileBad.toggle() } else { detailsOpen.toggle() }
             } label: {
-                HStack {
-                    sectionTitle("Details")
-                    Spacer()
-                    Image(systemName: showsDetails ? "chevron.down" : "chevron.right")
-                        .font(.caption2).foregroundStyle(.secondary)
+                sectionHead("Details") {
+                    HStack(spacing: 3) {
+                        CapsText(showsDetails ? "Hide" : "Show")
+                        Image(systemName: showsDetails ? "chevron.down" : "chevron.right")
+                            .font(.system(size: 8, weight: .bold))
+                            .foregroundStyle(.secondary)
+                            .frame(width: 9)
+                    }
+                    .accessibilityHidden(true)
                 }
+                .padding(.bottom, showsDetails ? 0 : 6)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .padding(.horizontal, PanelMetrics.inset)
-            .padding(.top, 6)
             .accessibilityLabel(showsDetails ? "Hide details" : "Show details")
 
             if showsDetails {
-                Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 10, verticalSpacing: 3) {
+                Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 0, verticalSpacing: 4) {
                     ForEach(DetailRows.rows(for: runner.status, now: now, formatTime: formatTime)) { item in
                         GridRow {
                             Text(item.label).foregroundStyle(.secondary)
-                            Text(item.value).font(.callout.monospaced()).textSelection(.enabled)
+                                .frame(width: Self.labelColumn, alignment: .leading)
+                            Text(item.value).font(PanelType.mono).textSelection(.enabled)
                                 .frame(maxWidth: .infinity, alignment: .leading)
                                 .fixedSize(horizontal: false, vertical: true)
                         }
                     }
                     GridRow {
                         Text("Logs").foregroundStyle(.secondary)
-                        HStack(spacing: 10) {
+                            .frame(width: Self.labelColumn, alignment: .leading)
+                        HStack(spacing: 4) {
                             Button("Runner log") { actions.revealRunnerLog(runner) }
+                                .accessibilityHint("Shows in Finder")
+                            Text("·").foregroundStyle(.secondary).accessibilityHidden(true)
                             Button("Service log") { actions.revealServiceLog(runner) }
+                                .accessibilityHint("Shows in Finder")
                         }
                         .buttonStyle(.plain)
                         .foregroundStyle(.tint)
-                        .accessibilityHint("Shows in Finder")
                     }
                 }
-                .font(.callout)
+                .font(PanelType.small)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, PanelMetrics.inset)
+                .padding(.top, 2)
+                .padding(.bottom, 12)
             }
-            Spacer().frame(height: 8)
         }
     }
 
@@ -253,5 +281,16 @@ public struct RunnerPageContent: View {
         case .repaired: "Repaired"
         case .problem: "Problem"
         }
+    }
+}
+
+/// "‹ All runners": a small chevron close to its words.
+private struct BackLabelStyle: LabelStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        HStack(spacing: 3) {
+            configuration.icon
+            configuration.title
+        }
+        .font(PanelType.top.weight(.regular))
     }
 }
