@@ -123,16 +123,24 @@ open build/Build/Products/Debug/Helmr.app
 
 ## Updating
 
-Helmr does not update itself yet. To hear about new versions, watch the repository for
-releases on GitHub (Watch, Custom, Releases).
+Helmr 0.3 and later update themselves with [Sparkle](https://sparkle-project.org). Once a day
+Helmr checks the latest release on GitHub, and when there is a new version it shows the
+release notes and asks before installing anything. To check now, open Settings, About, and
+click **Check for Updates**. To stop the daily check, turn off "Check for updates
+automatically" in Settings, General.
 
-To install a new version:
+The check downloads the latest release's `appcast.xml`. The request names Helmr and its
+version, and nothing about you or your Mac. Each update is signed with Helmr's own update key,
+and Helmr installs only one whose signature matches the key it carries. Your runners keep
+running and taking jobs while Helmr updates and restarts.
+
+Helmr 0.2 and earlier do not update themselves. To install a new version by hand:
 
 1. Quit Helmr from Settings, About. Your runners keep running and taking jobs without it.
 2. Download the new `Helmr-<version>.dmg` from the
    [Releases page](https://github.com/neelrocketbots/helmr/releases), open it and drag Helmr to
    Applications, replacing the old copy.
-3. Open Helmr, and allow it once more with **Open Anyway** (see Install).
+3. Open Helmr, and allow it once more with **Open Anyway** if macOS asks (see Install).
 
 Helmr picks up your runners, settings and history where it left off. GitHub's runner software
 updates itself; that does not need a new version of Helmr.
