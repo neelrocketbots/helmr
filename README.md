@@ -7,6 +7,11 @@
   <a href="LICENSE"><img src="https://img.shields.io/github/license/neelrocketbots/helmr" alt="MIT License"></a>
 </p>
 
+<p align="center">
+  <a href="https://neelrocketbots.github.io/helmr/">Website</a> ·
+  <a href="https://github.com/neelrocketbots/helmr/releases/latest">Download</a>
+</p>
+
 # Helmr
 
 Helmr is a macOS menu bar app that turns your Mac into a GitHub Actions self-hosted runner
