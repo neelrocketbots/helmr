@@ -50,6 +50,7 @@ targets:
         ENABLE_HARDENED_RUNTIME: YES
         CODE_SIGN_STYLE: Automatic
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
         # Scripts/release.sh overrides both: the version it is given, and the commit count.
         MARKETING_VERSION: "0.1.0"
         CURRENT_PROJECT_VERSION: "1"

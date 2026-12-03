@@ -78,7 +78,7 @@ public struct SetupView: View {
                 Spacer()
                 if model.isConnecting { ProgressView().controlSize(.small) }
                 Button("Continue") { Task { await model.connect() } }
-                    .buttonStyle(.borderedProminent)
+                    .prominentAction()
                     .keyboardShortcut(.defaultAction)
                     .disabled(model.isConnecting)
             }
@@ -122,7 +122,7 @@ public struct SetupView: View {
                 }
                 Spacer()
                 Button("Add Runner") { Task { await model.addRunner() } }
-                    .buttonStyle(.borderedProminent)
+                    .prominentAction()
                     .keyboardShortcut(.defaultAction)
                     .disabled(!model.canAdd)
             }
@@ -136,7 +136,7 @@ public struct SetupView: View {
         } label: {
             HStack {
                 Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
-                    .foregroundStyle(isSelected ? AnyShapeStyle(.tint) : AnyShapeStyle(.tertiary))
+                    .foregroundStyle(isSelected ? AnyShapeStyle(Brand.accent) : AnyShapeStyle(.tertiary))
                     .accessibilityHidden(true)
                 Text(choice.id).lineLimit(1).truncationMode(.middle)
                 Spacer(minLength: 8)
@@ -192,7 +192,7 @@ public struct SetupView: View {
                 // Inside the line's own box, so no second box around the button.
                 Button(copiedReset == nil ? "Copy" : "Copied") { copy() }
                     .buttonStyle(.borderless)
-                    .foregroundStyle(.tint)
+                    .foregroundStyle(Brand.accent)
             }
             .padding(10)
             .background(.quaternary, in: RoundedRectangle(cornerRadius: 7))
@@ -200,7 +200,7 @@ public struct SetupView: View {
             HStack {
                 Button("Add Another") { model.addAnother() }
                 Spacer()
-                Button("Done", action: onClose).buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)
+                Button("Done", action: onClose).prominentAction().keyboardShortcut(.defaultAction)
             }
         }
     }
@@ -232,7 +232,7 @@ public struct SetupView: View {
                 Spacer()
                 Button("Back") { model.back() }
                 Button("Try Again") { Task { await model.tryAgain() } }
-                    .buttonStyle(.borderedProminent)
+                    .prominentAction()
                     .keyboardShortcut(.defaultAction)
             }
         }
