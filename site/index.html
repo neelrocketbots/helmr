@@ -1,0 +1,270 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Helmr: a GitHub Actions runner on your Mac that keeps working</title>
+<meta name="description" content="Helmr is a free macOS menu bar app that turns your Mac into a GitHub Actions self-hosted runner for your private repositories, and keeps it working. No Terminal.">
+<link rel="canonical" href="https://neelrocketbots.github.io/helmr/">
+<meta name="color-scheme" content="dark">
+<meta name="theme-color" content="#101511">
+
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Helmr">
+<meta property="og:title" content="Helmr: a GitHub Actions runner on your Mac that keeps working">
+<meta property="og:description" content="A macOS menu bar app that sets up a self-hosted runner for your private repositories, repairs it when GitHub drops it, and tells you whether your next job will run.">
+<meta property="og:url" content="https://neelrocketbots.github.io/helmr/">
+<meta property="og:image" content="https://neelrocketbots.github.io/helmr/og.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="Helmr's icon, a ship's wheel on ochre, next to its menu bar panel answering “Yes, on all 3 runners”.">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="Helmr: a GitHub Actions runner on your Mac that keeps working">
+<meta name="twitter:description" content="A macOS menu bar app that sets up a self-hosted runner for your private repositories, repairs it when GitHub drops it, and tells you whether your next job will run.">
+<meta name="twitter:image" content="https://neelrocketbots.github.io/helmr/og.png">
+<meta name="twitter:image:alt" content="Helmr's icon, a ship's wheel on ochre, next to its menu bar panel answering “Yes, on all 3 runners”.">
+
+<link rel="icon" type="image/png" sizes="64x64" href="favicon.png">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<!--
+THESIS: The page opens where Helmr lives, in the menu bar, with its panel already open and answering. Refuses the SaaS hero-plus-feature-cards template.
+OWN-WORLD: Night desktop. Deep olive-black ground, a translucent menu bar as the nav, real dark panels floating with soft shadows, ochre only for the wheel and the one action, the app's own red and green status marks for failures and fixes.
+STORY: A developer sees it is a Mac runner that keeps working, sees the three quiet failures it fixes, sees setup and the panel, downloads.
+FIRST VIEWPORT: Sticky menu bar (nav, wheel status item lit). Left: icon, promise, lead, Download and Homebrew. Right: the panel hanging under the wheel.
+FORM: macOS desktop at night, brief-pinned (native, quiet Mac app page); no seed roll.
+-->
+<a class="skip" href="#main">Skip to content</a>
+
+<header class="menubar">
+  <nav class="menubar-inner" aria-label="Main">
+    <a class="menubar-app" href="#top">Helmr</a>
+    <ul class="menubar-menus">
+      <li><a href="#why">Why</a></li>
+      <li><a href="#setup">Setup</a></li>
+      <li><a href="#panel">The panel</a></li>
+      <li><a href="#install">Install</a></li>
+      <li><a href="https://github.com/neelrocketbots/helmr">GitHub</a></li>
+    </ul>
+    <span class="menubar-status" aria-hidden="true">
+      <svg class="wheel" viewBox="0 0 18 18" width="18" height="18"><use href="#wheel"/></svg>
+    </span>
+  </nav>
+</header>
+
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <defs>
+    <symbol id="wheel" viewBox="0 0 18 18">
+      <circle cx="9" cy="9" r="4.75" fill="none" stroke="currentColor" stroke-width="1.75"/>
+      <path d="M9 9L16.19 6.38M9 9L10.33 1.47M9 9L3.14 4.08M9 9L1.81 11.62M9 9L7.67 16.53M9 9L14.86 13.92" stroke="currentColor" stroke-width="1.1"/>
+      <g fill="currentColor">
+        <circle cx="9" cy="9" r="1.5"/>
+        <circle cx="16.19" cy="6.38" r="0.95"/><circle cx="10.33" cy="1.47" r="0.95"/><circle cx="3.14" cy="4.08" r="0.95"/>
+        <circle cx="1.81" cy="11.62" r="0.95"/><circle cx="7.67" cy="16.53" r="0.95"/><circle cx="14.86" cy="13.92" r="0.95"/>
+      </g>
+    </symbol>
+    <symbol id="no" viewBox="0 0 20 20">
+      <path fill="#ff453a" d="M6.3 1h7.4L19 6.3v7.4L13.7 19H6.3L1 13.7V6.3z"/>
+      <path d="m7 7 6 6m0-6-6 6" stroke="#fff" stroke-width="1.9" stroke-linecap="round"/>
+    </symbol>
+    <symbol id="yes" viewBox="0 0 20 20">
+      <circle cx="10" cy="10" r="9" fill="#30d158"/>
+      <path d="m5.8 10.3 2.8 2.8 5.6-6" fill="none" stroke="#fff" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/>
+    </symbol>
+  </defs>
+</svg>
+
+<main id="main">
+  <section class="hero" id="top">
+    <div class="wrap hero-grid">
+      <div class="hero-copy">
+        <div class="lockup">
+          <img src="images/icon.png" width="76" height="76" alt="">
+          <span>Helmr</span>
+        </div>
+        <h1>A GitHub Actions runner on your Mac that keeps working.</h1>
+        <p class="lead">Helmr sets up GitHub’s official runner for your private repositories without Terminal, repairs it when GitHub drops it, and answers one question from the menu bar: <strong>will my next job run?</strong></p>
+        <div class="actions">
+          <a class="button" href="https://github.com/neelrocketbots/helmr/releases/latest">
+            <svg viewBox="0 0 20 20" width="18" height="18" aria-hidden="true"><path d="M10 3v10m-4-4 4 4 4-4M4 16.5h12" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            Download for Mac
+          </a>
+        </div>
+        <div class="command hero-command">
+          <pre class="code"><code>brew install --cask neelrocketbots/tap/helmr</code></pre>
+          <button class="copy" type="button" data-copy="brew install --cask neelrocketbots/tap/helmr" hidden>Copy</button>
+        </div>
+        <p class="fineprint">Free and open source (MIT). macOS 14 or later on Apple silicon. Notarized by Apple. Updates itself.</p>
+      </div>
+      <figure class="hero-panel">
+        <img src="images/panel-dark.webp" width="321" height="227" alt="The Helmr menu bar panel. It asks “Will my next jobs run?”, answers “Yes, on all 3 runners”, and lists three runners: widget running a job, gadget idle, and docs-site idle." fetchpriority="high">
+        <div class="notification" role="img" aria-label="A macOS notification from Helmr: Helmr repaired widget. GitHub dropped this runner’s registration at 3:12 AM. Helmr re-registered it at 3:13 AM.">
+          <img src="images/icon.png" width="36" height="36" alt="">
+          <div>
+            <p class="notification-title">Helmr repaired widget <span>3:13 AM</span></p>
+            <p>GitHub dropped this runner’s registration at 3:12&nbsp;AM. Helmr re-registered it at 3:13&nbsp;AM.</p>
+          </div>
+        </div>
+      </figure>
+    </div>
+  </section>
+
+  <section class="section" id="why" aria-labelledby="why-title">
+    <div class="wrap">
+      <h2 id="why-title">A runner on a Mac fails quietly.</h2>
+      <p class="section-lead">Nothing tells you until a job sits in the queue. Helmr notices each of these and repairs or explains it.</p>
+      <ol class="failures">
+        <li>
+          <div class="failure">
+            <svg width="20" height="20" aria-hidden="true"><use href="#no"/></svg>
+            <p><strong>GitHub drops the registration.</strong> A runner that has not connected for a while is deleted. It then exits at every start, and queued jobs wait until GitHub cancels them after 24 hours.</p>
+          </div>
+          <div class="fix">
+            <svg width="20" height="20" aria-hidden="true"><use href="#yes"/></svg>
+            <p>Helmr registers it again and tells you.</p>
+          </div>
+        </li>
+        <li>
+          <div class="failure">
+            <svg width="20" height="20" aria-hidden="true"><use href="#no"/></svg>
+            <p><strong>Code signing fails.</strong> GitHub’s service template sets <code>SessionCreate</code>, which starts the runner without your login keychain, so signing in a job fails with <code>errSecInternalComponent</code>.</p>
+          </div>
+          <div class="fix">
+            <svg width="20" height="20" aria-hidden="true"><use href="#yes"/></svg>
+            <p>Helmr’s launch agent leaves out <code>SessionCreate</code>, so jobs can use your login keychain.</p>
+          </div>
+        </li>
+        <li>
+          <div class="failure">
+            <svg width="20" height="20" aria-hidden="true"><use href="#no"/></svg>
+            <p><strong>The Mac falls asleep.</strong> A sleeping Mac cannot see new jobs.</p>
+          </div>
+          <div class="fix">
+            <svg width="20" height="20" aria-hidden="true"><use href="#yes"/></svg>
+            <p>Helmr can keep it awake while jobs are queued or running, on battery too if you allow it.</p>
+          </div>
+        </li>
+      </ol>
+    </div>
+  </section>
+
+  <section class="section" id="setup" aria-labelledby="setup-title">
+    <div class="wrap split">
+      <div class="split-copy">
+        <h2 id="setup-title">Set up without Terminal.</h2>
+        <ol class="steps">
+          <li><strong>Connect GitHub</strong> with the GitHub CLI you already use, or a fine-grained token.</li>
+          <li><strong>Choose a repository.</strong> Helmr downloads the runner, checks its SHA-256, registers it and starts it.</li>
+          <li><strong>Put one line in your workflow.</strong>
+            <pre class="code"><code><span class="code-key">runs-on:</span> [self-hosted, widget]</code></pre>
+          </li>
+        </ol>
+        <p class="note">One runner per repository, all running jobs at the same time. Public repositories are refused: a pull request from a fork could otherwise run any code on your Mac as you.</p>
+      </div>
+      <div class="shots shots-setup">
+        <img src="images/setup-choose-dark.webp" width="441" height="410" loading="lazy" alt="The setup window's repository step. Private repositories acme/widget, acme/gadget and acme/docs-site can be chosen; the public acme/website is greyed out as not allowed. An Add Runner button is at the bottom.">
+        <img src="images/setup-done-dark.webp" width="441" height="226" loading="lazy" alt="The setup window when it is done. It says the next widget job will run on this Mac and shows the line runs-on: [self-hosted, widget] with a Copy button.">
+      </div>
+    </div>
+  </section>
+
+  <section class="section" id="panel" aria-labelledby="panel-title">
+    <div class="wrap">
+      <h2 id="panel-title">A plain answer, and the button that fixes it.</h2>
+      <p class="section-lead">The panel says <em>Yes</em>, <em>No</em> or <em>Not yet</em> for each runner, with the reason. When something is wrong, there is one button that fixes it. A link to the running job, a short history and the technical details are there when you want them.</p>
+      <div class="shots shots-pair">
+        <figure>
+          <img src="images/runner-running-dark.webp" width="321" height="407" loading="lazy" alt="A runner's page while a job runs. It says “Yes, one is running” with a link to the job on GitHub, then the repository, the runner name, recent jobs and technical details.">
+          <figcaption>Running a job, with recent history.</figcaption>
+        </figure>
+        <figure>
+          <img src="images/runner-needs-you-dark.webp" width="321" height="365" loading="lazy" alt="A runner's page that needs you. It says “No”, explains that GitHub rejected the sign-in, and offers a Sign In to GitHub Again button, with details open below.">
+          <figcaption>Needs you, with the button that fixes it.</figcaption>
+        </figure>
+      </div>
+    </div>
+  </section>
+
+  <section class="section" id="more" aria-labelledby="more-title">
+    <div class="wrap split split-reverse">
+      <div class="shots shots-settings">
+        <img src="images/settings-dark.webp" width="440" height="695" loading="lazy" alt="Helmr Settings in one pane. General: open Helmr at login, notify me when a runner needs me, keep this Mac awake for jobs, also on battery, and check for updates automatically. GitHub: the account and how Helmr is connected, with Sign In Again. About: version 0.5.0 with Check for Updates, Show Logs in Finder and Quit Helmr.">
+      </div>
+      <div class="split-copy">
+        <h2 id="more-title">Quiet the rest of the time.</h2>
+        <dl class="features">
+          <div><dt>Light on your Mac</dt><dd>Helmr reacts to events instead of polling, and asks GitHub every five minutes while everything is healthy.</dd></div>
+          <div><dt>GitHub’s own runner</dt><dd>Helmr sets up and supervises <a href="https://github.com/actions/runner">actions/runner</a>. It does not modify or replace it.</dd></div>
+          <div><dt>Leaves your other runners alone</dt><dd>It only touches runners it set up itself. One you installed with <code>svc.sh</code> keeps running untouched.</dd></div>
+          <div><dt>Your token stays in the keychain</dt><dd>If you paste a token, it goes into your login keychain. Never in a file or in settings.</dd></div>
+          <div><dt>Updates itself</dt><dd>Notarized by Apple. Helmr checks for a new version once a day and asks before installing it. Your runners keep taking jobs while it updates.</dd></div>
+        </dl>
+      </div>
+    </div>
+  </section>
+
+  <section class="section install" id="install" aria-labelledby="install-title">
+    <div class="wrap install-grid">
+      <div>
+        <h2 id="install-title">Install</h2>
+        <p>Download the disk image, open it, and drag Helmr to Applications.</p>
+        <p><a class="button" href="https://github.com/neelrocketbots/helmr/releases/latest">
+          <svg viewBox="0 0 20 20" width="18" height="18" aria-hidden="true"><path d="M10 3v10m-4-4 4 4 4-4M4 16.5h12" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          Download the latest release
+        </a></p>
+        <p>Or with Homebrew:</p>
+        <div class="command">
+          <pre class="code"><code>brew install --cask neelrocketbots/tap/helmr</code></pre>
+          <button class="copy" type="button" data-copy="brew install --cask neelrocketbots/tap/helmr" hidden>Copy</button>
+        </div>
+        <p class="note">Each release lists its <code>SHA256SUMS</code>, and <code>gh attestation verify</code> checks that it was built by the repository’s release workflow.</p>
+      </div>
+      <div>
+        <h2>Requirements</h2>
+        <ul class="reqs">
+          <li>macOS 14 or later on Apple silicon.</li>
+          <li>Admin access to the private repositories you want to run jobs for.</li>
+          <li>The <a href="https://cli.github.com">GitHub CLI</a>, signed in with <code>gh auth login</code>, or a fine-grained personal access token with Administration (read and write), Actions (read) and Metadata (read) on those repositories.</li>
+        </ul>
+      </div>
+    </div>
+  </section>
+</main>
+
+<footer class="footer">
+  <div class="wrap footer-inner">
+    <div class="footer-brand">
+      <svg viewBox="0 0 18 18" width="18" height="18" aria-hidden="true"><use href="#wheel"/></svg>
+      <span>Helmr</span>
+    </div>
+    <ul class="footer-links">
+      <li><a href="https://github.com/neelrocketbots/helmr">GitHub</a></li>
+      <li><a href="https://github.com/neelrocketbots/helmr/releases">Releases</a></li>
+      <li><a href="https://github.com/neelrocketbots/helmr/blob/main/LICENSE">MIT License</a></li>
+      <li><a href="https://github.com/neelrocketbots/helmr/security/policy">Security policy</a></li>
+    </ul>
+    <p class="footer-legal">GitHub and GitHub Actions are trademarks of GitHub, Inc. Helmr is not affiliated with or endorsed by GitHub.</p>
+  </div>
+</footer>
+
+<script>
+  // The Copy button appears only where the clipboard is available.
+  for (const button of document.querySelectorAll('[data-copy]')) {
+    if (!navigator.clipboard) continue;
+    button.hidden = false;
+    button.addEventListener('click', async () => {
+      try {
+        await navigator.clipboard.writeText(button.dataset.copy);
+        button.textContent = 'Copied';
+      } catch {
+        getSelection().selectAllChildren(button.parentElement.querySelector('code'));
+        button.textContent = 'Press ⌘C';
+      }
+      setTimeout(() => { button.textContent = 'Copy'; }, 1800);
+    });
+  }
+</script>
+</body>
+</html>
