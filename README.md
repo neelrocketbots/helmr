@@ -77,7 +77,13 @@ Helmr notices each of these and repairs or explains it.
 
 ## Install
 
-Download `Helmr-<version>.dmg` from the [Releases page](https://github.com/neelrocketbots/helmr/releases),
+With [Homebrew](https://brew.sh):
+
+```sh
+brew install --cask neelrocketbots/tap/helmr
+```
+
+Or download `Helmr-<version>.dmg` from the [Releases page](https://github.com/neelrocketbots/helmr/releases),
 open it, and drag Helmr to Applications.
 
 Each release lists its `SHA256SUMS`, and `gh attestation verify Helmr-<version>.dmg -R neelrocketbots/helmr`
