@@ -34,7 +34,7 @@ Setup: choose a repository, then paste one line into your workflow.
 
 Settings:
 
-<img src=".github/images/settings-dark.png" alt="Helmr Settings in one pane. General: open Helmr at login, notify me when a runner needs me, keep this Mac awake for jobs, and also on battery. GitHub: the account and how Helmr is connected, with Sign In Again. About: the version, Show Logs in Finder and Quit Helmr." width="440">
+<img src=".github/images/settings-dark.png" alt="Helmr Settings in one pane. General: open Helmr at login, notify me when a runner needs me, keep this Mac awake for jobs, also on battery, and check for updates automatically. GitHub: the account and how Helmr is connected, with Sign In Again. About: the version with Check for Updates, Show Logs in Finder and Quit Helmr." width="440">
 
 ## Why
 

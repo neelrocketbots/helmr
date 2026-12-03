@@ -169,10 +169,18 @@ func rendersTheReadmeScreenshots() async throws {
         }, dark: dark))
         try write("setup-choose", screenshot(panelCard { SetupView(model: choose, onClose: {}) }, dark: dark))
         try write("setup-done", screenshot(panelCard { SetupView(model: done, onClose: {}) }, dark: dark))
-        // The whole Settings window's content, as the window shows it: no card around it.
+        // The whole Settings window's content, as the window shows it: no card around it. With the
+        // released version and the update controls, as a release build has them.
+        let versionFile = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .appendingPathComponent("../../../../version.txt").standardized
+        let version = try String(contentsOf: versionFile, encoding: .utf8)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let updates = UpdatesModel()
+        updates.canCheck = true
+        updates.automaticallyChecks = true
         try write("settings", screenshot(
-            SettingsView(model: appModel, account: account, version: "0.1.0", onSignIn: {}, onShowLogs: {},
-                         onQuit: {}),
+            SettingsView(model: appModel, account: account, version: version, updates: updates, onSignIn: {},
+                         onShowLogs: {}, onQuit: {}),
             dark: dark, margin: 0))
     }
 }
