@@ -2,18 +2,19 @@ import Foundation
 import Security
 import Testing
 @testable import HelmrCore
+@testable import HelmrTestSupport
 
-private func freshDefaults() throws -> (UserDefaults, String) {
-    let suite = "helmr-tests-\(UUID().uuidString)"
-    return (try #require(UserDefaults(suiteName: suite)), suite)
+private func freshDefaults() -> (UserDefaults, ScratchDefaults) {
+    let scratch = ScratchDefaults("tests")
+    return (scratch.make(), scratch)
 }
 
 private let widget = RunnerConfig(owner: "acme", repo: "widget", runnerName: "Mac-widget", labels: ["widget"])
 private let gadget = RunnerConfig(owner: "acme", repo: "gadget", runnerName: "Mac-gadget", labels: ["gadget"])
 
 @Test func settingsStartEmptyWithNotificationsOn() throws {
-    let (defaults, suite) = try freshDefaults()
-    defer { defaults.removePersistentDomain(forName: suite) }
+    let (defaults, scratch) = freshDefaults()
+    defer { scratch.discard() }
     let store = SettingsStore(defaults: defaults)
     #expect(store.runners.isEmpty)
     #expect(store.pausedRunners.isEmpty)
@@ -23,8 +24,8 @@ private let gadget = RunnerConfig(owner: "acme", repo: "gadget", runnerName: "Ma
 }
 
 @Test func runnersAreAddedReplacedPausedAndRemoved() throws {
-    let (defaults, suite) = try freshDefaults()
-    defer { defaults.removePersistentDomain(forName: suite) }
+    let (defaults, scratch) = freshDefaults()
+    defer { scratch.discard() }
     let store = SettingsStore(defaults: defaults)
 
     store.add(widget)
@@ -46,8 +47,8 @@ private let gadget = RunnerConfig(owner: "acme", repo: "gadget", runnerName: "Ma
 }
 
 @Test func preferencesRoundTrip() throws {
-    let (defaults, suite) = try freshDefaults()
-    defer { defaults.removePersistentDomain(forName: suite) }
+    let (defaults, scratch) = freshDefaults()
+    defer { scratch.discard() }
     let store = SettingsStore(defaults: defaults)
     store.credentialSource = .githubCLI
     store.keepAwake = true
@@ -61,12 +62,12 @@ private let gadget = RunnerConfig(owner: "acme", repo: "gadget", runnerName: "Ma
 }
 
 @Test func theTokenNeverReachesUserDefaults() throws {
-    let (defaults, suite) = try freshDefaults()
-    defer { defaults.removePersistentDomain(forName: suite) }
+    let (defaults, scratch) = freshDefaults()
+    defer { scratch.discard() }
     let store = SettingsStore(defaults: defaults)
     store.add(widget)
     store.credentialSource = .pastedToken
-    let keys = defaults.persistentDomain(forName: suite)?.keys.map { $0.lowercased() } ?? []
+    let keys = defaults.persistentDomain(forName: scratch.suite)?.keys.map { $0.lowercased() } ?? []
     #expect(!keys.contains { $0.contains("token") && $0 != "credentialsource" })
     #expect(!keys.contains("token"))
 }

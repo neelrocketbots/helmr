@@ -25,7 +25,7 @@ private struct CandidateAccount: GitHubAccountAPI {
 }
 
 @MainActor private final class SetupRig {
-    let suite = "helmr-setup-\(UUID().uuidString)"
+    let scratch = ScratchDefaults("setup")
     let defaults: UserDefaults
     let settings: SettingsStore
     let keychain = InMemoryTokenStore()
@@ -42,7 +42,7 @@ private struct CandidateAccount: GitHubAccountAPI {
     let candidates = TokenLog()
 
     init() {
-        defaults = UserDefaults(suiteName: suite)!
+        defaults = scratch.make()
         settings = SettingsStore(defaults: defaults)
         ghCommands.result = CommandResult(exitCode: 0, stdout: "gho_example\n")
         account.repos = .success([
@@ -52,7 +52,7 @@ private struct CandidateAccount: GitHubAccountAPI {
         ])
     }
 
-    deinit { UserDefaults(suiteName: suite)?.removePersistentDomain(forName: suite) }
+    deinit { scratch.discard() }
 
     func model(startAtChoose: Bool = false) -> SetupModel {
         let gh = hasCLI ? GHCLI(executable: URL(fileURLWithPath: "/opt/homebrew/bin/gh"), commands: ghCommands) : nil
@@ -147,7 +147,7 @@ private struct CandidateAccount: GitHubAccountAPI {
     #expect(await rig.credentials.token() == "github_pat_example")
     #expect(rig.candidates.all == ["github_pat_example"]) // checked before it was saved
     #expect(rig.signedIn == 1)
-    let stored = rig.defaults.persistentDomain(forName: rig.suite) ?? [:]
+    let stored = rig.defaults.persistentDomain(forName: rig.scratch.suite) ?? [:]
     #expect(!stored.values.contains { "\($0)".contains("github_pat_example") })
 }
 
