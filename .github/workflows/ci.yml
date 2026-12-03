@@ -8,14 +8,15 @@ name: CI
 on:
   pull_request:
   # Not for a push that changes only the version files, as merging a release pull request does:
-  # its code was tested in the pull requests before it. Pull requests always run, since the
-  # ruleset requires this check on them.
+  # its code was tested in the pull requests before it, nor for one that changes only the website.
+  # Pull requests always run, since the ruleset requires this check on them.
   push:
     branches: [main]
     paths-ignore:
       - CHANGELOG.md
       - version.txt
       - .release-please-manifest.json
+      - site/**
 
 permissions:
   contents: read
