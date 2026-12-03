@@ -128,10 +128,10 @@ struct LinkText: View {
     var body: some View {
         let lit = prominent || hovering
         Button(action: action) {
-            (Text(text).foregroundStyle(lit ? AnyShapeStyle(.tint) : AnyShapeStyle(.primary))
+            (Text(text).foregroundStyle(lit ? AnyShapeStyle(Brand.accent) : AnyShapeStyle(.primary))
                 + Text(" ")
                 + Text(Image(systemName: symbol))
-                .foregroundStyle(lit ? AnyShapeStyle(.tint) : AnyShapeStyle(.tertiary)))
+                .foregroundStyle(lit ? AnyShapeStyle(Brand.accent) : AnyShapeStyle(.tertiary)))
                 .lineLimit(1)
                 .truncationMode(.middle)
                 .contentShape(Rectangle())
@@ -173,14 +173,14 @@ struct WideButton: View {
         }
         .controlSize(.large)
         if prominent {
-            button.buttonStyle(.borderedProminent)
+            button.prominentAction()
         } else {
             button.buttonStyle(.bordered)
         }
     }
 }
 
-/// A borderless button in the tint colour, for actions that explain rather than fix.
+/// A borderless button in the accent colour, for actions that explain rather than fix.
 struct QuietButton: View {
     let title: String
     let action: () -> Void
@@ -192,7 +192,7 @@ struct QuietButton: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .foregroundStyle(.tint)
+        .foregroundStyle(Brand.accent)
         .accessibilityLabel(title)
     }
 }

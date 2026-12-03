@@ -92,7 +92,7 @@ public struct RunnerPageContent: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .foregroundStyle(.tint)
+                .foregroundStyle(Brand.accent)
             } else {
                 PanelName()
             }
@@ -312,7 +312,7 @@ private struct HistoryRow: View {
                 }
                 Spacer(minLength: 6)
                 if hovering {
-                    Image(systemName: "arrow.up.right").font(.caption2).foregroundStyle(.tint)
+                    Image(systemName: "arrow.up.right").font(.caption2).foregroundStyle(Brand.accent)
                         .accessibilityHidden(true)
                 }
                 if let duration = entry.duration {

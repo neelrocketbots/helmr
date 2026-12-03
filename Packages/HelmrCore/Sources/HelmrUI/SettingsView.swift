@@ -118,6 +118,7 @@ public struct SettingsView: View {
             if let caption { Text(caption) }
         }
         .toggleStyle(.switch)
+        .tint(Brand.accent)
         // The title stays the switch's name; the caption explains it.
         .accessibilityLabel(title)
         .accessibilityHint(caption ?? "")
