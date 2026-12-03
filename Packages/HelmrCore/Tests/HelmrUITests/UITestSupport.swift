@@ -85,7 +85,7 @@ final class NetworkProbe: @unchecked Sendable {
 @MainActor final class ModelRig {
     let home = FileManager.default.temporaryDirectory.appendingPathComponent("helmr-model-\(UUID().uuidString)")
     let paths: HelmrPaths
-    let suite = "helmr-model-\(UUID().uuidString)"
+    let scratch = ScratchDefaults("model-defaults")
     let defaults: UserDefaults
     let settings: SettingsStore
     let history: HistoryStore
@@ -107,7 +107,7 @@ final class NetworkProbe: @unchecked Sendable {
 
     init() {
         paths = HelmrPaths(home: home)
-        defaults = UserDefaults(suiteName: suite)!
+        defaults = scratch.make()
         settings = SettingsStore(defaults: defaults)
         history = HistoryStore(fileURL: paths.historyFile)
         fleet = Fleet(FleetEnvironment(
@@ -124,8 +124,8 @@ final class NetworkProbe: @unchecked Sendable {
 
     deinit {
         try? FileManager.default.removeItem(at: home)
-        // A nonisolated deinit may not touch the non-Sendable `defaults`; the suite name reaches it.
-        UserDefaults(suiteName: suite)?.removePersistentDomain(forName: suite)
+        // A nonisolated deinit may not touch the non-Sendable `defaults`; the Sendable scratch can.
+        scratch.discard()
     }
 
     /// Weak, not unowned: work the model started, such as the refresh after `keepAwake` changes,

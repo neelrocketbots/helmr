@@ -73,13 +73,13 @@ private func panelCard<Content: View>(@ViewBuilder _ content: () -> Content) -> 
 }
 
 @MainActor private final class ShotRig {
-    let suite = "helmr-shot-\(UUID().uuidString)"
+    let scratch = ScratchDefaults("shot")
     let defaults: UserDefaults
     let settings: SettingsStore
     let account = FakeAccount()
 
     init() {
-        defaults = UserDefaults(suiteName: suite)!
+        defaults = scratch.make()
         settings = SettingsStore(defaults: defaults)
         account.login = .success("example-user")
         account.repos = .success([
@@ -90,7 +90,7 @@ private func panelCard<Content: View>(@ViewBuilder _ content: () -> Content) -> 
         ])
     }
 
-    deinit { UserDefaults(suiteName: suite)?.removePersistentDomain(forName: suite) }
+    deinit { scratch.discard() }
 
     func setupModel() -> SetupModel {
         let commands = FakeCommands()
