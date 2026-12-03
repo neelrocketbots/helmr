@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.6.0](https://github.com/neelrocketbots/helmr/compare/v0.5.0...v0.6.0) (2026-12-03)
+
+
+### Features
+
+* use the icon's ochre as the accent colour ([0890a7f](https://github.com/neelrocketbots/helmr/commit/0890a7f567a1d42a0329c4c9f9609f61994220b6))
+* use the icon's ochre as the accent colour ([46135ba](https://github.com/neelrocketbots/helmr/commit/46135ba77d66e76c3f36237488b1a104974a24cd))
+
+
+### Bug Fixes
+
+* **site:** hang the hero panel under the menu bar wheel ([16701d9](https://github.com/neelrocketbots/helmr/commit/16701d9dca5f78bb32b5cfc292f5b0a2c607daf6))
+
 ## [0.5.0](https://github.com/neelrocketbots/helmr/compare/v0.4.0...v0.5.0) (2026-12-02)
 
 
