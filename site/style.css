@@ -177,10 +177,9 @@ h1 {
 .fineprint { margin-top: 18px; max-width: 36em; font-size: 14px; color: var(--text-3); text-wrap: pretty; }
 
 .hero-panel {
-  /* Hangs from the wheel in the menu bar: the menu bar's padding is 10px narrower than the
-     page's, so the panel's right edge moves out by 10px to line up with the wheel's. */
-  margin: 0 -10px 0 0;
-  justify-self: end;
+  /* Centred on the copy beside it: the top margin matches .hero-copy's top padding. */
+  align-self: center;
+  margin: 72px 0 0;
   width: 100%;
   animation: drop 420ms var(--ease-out) 120ms both;
 }
@@ -385,7 +384,7 @@ h2 {
   .hero { padding-bottom: 80px; }
   .hero-grid { grid-template-columns: minmax(0, 1fr); gap: 48px; }
   .hero-copy { padding-top: 48px; }
-  .hero-panel { justify-self: center; max-width: 380px; margin: 0; }
+  .hero-panel { justify-self: center; align-self: start; max-width: 380px; margin: 0; }
   .section { padding: 80px 0; }
   .failures > li { grid-template-columns: minmax(0, 1fr); gap: 16px; }
   .split, .split-reverse, .install-grid { grid-template-columns: minmax(0, 1fr); }
