@@ -42,6 +42,12 @@ public struct JITConfig: Sendable, Equatable {
     }
 }
 
+/// `encoded` is a credential: printing a JITConfig never shows it.
+extension JITConfig: CustomStringConvertible, CustomDebugStringConvertible {
+    public var description: String { "JITConfig(runnerID: \(runnerID), encoded: <redacted>)" }
+    public var debugDescription: String { description }
+}
+
 /// Which fork pull requests need a maintainer's approval before their workflows run.
 public enum ForkApprovalPolicy: String, Sendable, Equatable {
     case firstTimeContributorsNewToGitHub = "first_time_contributors_new_to_github"

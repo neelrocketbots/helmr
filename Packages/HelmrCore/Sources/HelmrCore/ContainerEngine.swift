@@ -24,6 +24,15 @@ public struct ContainerSpec: Sendable, Equatable {
     }
 }
 
+/// The environment's values may be credentials: printing a spec shows the variables' names only.
+extension ContainerSpec: CustomStringConvertible, CustomDebugStringConvertible {
+    public var description: String {
+        "ContainerSpec(name: \(name), image: \(image), labels: \(labels.sorted { $0.key < $1.key }), "
+            + "environment: \(environment.keys.sorted()) <values redacted>, cpus: \(cpus), memoryGB: \(memoryGB))"
+    }
+    public var debugDescription: String { description }
+}
+
 public enum ContainerState: Sendable, Equatable {
     case running
     /// With the exit code, when the engine reports one.

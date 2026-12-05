@@ -68,3 +68,15 @@ private func collect(_ attachment: any ContainerAttachment) async -> [String] {
     #expect(EngineError.notRunning("socket refused").explanation(.dockerDesktop) == "Docker Desktop is not running: socket refused")
     #expect(EngineError.command("no space left").explanation(.appleContainer) == "Apple container refused: no space left")
 }
+
+@Test func aSpecOrJITConfigNeverPrintsTheCredential() {
+    let secret = "c2VjcmV0LWppdC1jb25maWc"
+    let spec = ContainerSpec(name: "c1", image: "img", labels: [ContainerLabels.runner: "r"],
+                             environment: ["HELMR_JITCONFIG": secret], cpus: 2, memoryGB: 4)
+    let jit = JITConfig(runnerID: 23, encoded: secret)
+    for text in ["\(spec)", String(reflecting: spec), "\(jit)", String(reflecting: jit)] {
+        #expect(!text.contains(secret))
+    }
+    #expect("\(spec)".contains("HELMR_JITCONFIG")) // names only
+    #expect("\(spec)".contains("c1") && "\(jit)".contains("23"))
+}
