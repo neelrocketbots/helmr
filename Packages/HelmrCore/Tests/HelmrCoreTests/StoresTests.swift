@@ -108,3 +108,28 @@ func keychainTokenStore() throws {
     #expect(store.token(account: "github") == nil)
     #expect(itemCount() == 0) // nothing left behind
 }
+
+@Test func anUnreadableRunnerIsKeptAsItWasAndNeverLoaded() throws {
+    let (defaults, scratch) = freshDefaults()
+    defer { scratch.discard() }
+    let stranger = #"{"owner":"acme","repo":"future","runnerName":"Mac-future","labels":[],"kind":"teleported","teleport":{"pad":7}}"#
+    let host = String(decoding: try JSONEncoder().encode(widget), as: UTF8.self)
+    defaults.set(Data("[\(host),\(stranger)]".utf8), forKey: "runners")
+    let store = SettingsStore(defaults: defaults)
+
+    #expect(store.runners == [widget]) // the host runner still loads; the unknown kind is not guessed
+    #expect(store.unreadableRunnerCount == 1)
+
+    store.add(gadget) // a save
+    #expect(SettingsStore(defaults: defaults).runners == [widget, gadget])
+    let saved = try #require(defaults.data(forKey: "runners"))
+    let entries = try #require(try JSONSerialization.jsonObject(with: saved) as? [[String: Any]])
+    #expect(entries.count == 3)
+    let kept = try #require(entries.first { $0["repo"] as? String == "future" })
+    #expect(kept["kind"] as? String == "teleported")
+    #expect((kept["teleport"] as? [String: Any])?["pad"] as? Int == 7) // written back unchanged
+
+    store.remove(widget)
+    #expect(SettingsStore(defaults: defaults).runners == [gadget])
+    #expect(SettingsStore(defaults: defaults).unreadableRunnerCount == 1)
+}
