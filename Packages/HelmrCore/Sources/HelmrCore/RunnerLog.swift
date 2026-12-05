@@ -23,7 +23,22 @@ public enum RunnerLogParser {
             return .registrationDeleted
         }
         guard let marker = line.range(of: "WRITE LINE: ") else { return nil }
-        let message = line[marker.upperBound...]
+        return event(fromMessage: line[marker.upperBound...])
+    }
+
+    /// A line the runner printed to its terminal, as an isolated runner's container shows it. The
+    /// listener's log records the same text after `WRITE LINE: `.
+    public static func event(fromConsoleLine line: String) -> RunnerLogEvent? {
+        event(fromMessage: Substring(line.trimmingCharacters(in: .whitespaces)))
+    }
+
+    /// The text after `An error occurred: `, which the runner prints before it exits on an error.
+    public static func problem(fromConsoleLine line: String) -> String? {
+        guard let marker = line.range(of: "An error occurred: ") else { return nil }
+        return Phrase.clip(String(line[marker.upperBound...]), limit: 200)
+    }
+
+    private static func event(fromMessage message: Substring) -> RunnerLogEvent? {
         if message.hasPrefix("Runner update in progress") { return .updateStarted }
         if message.hasPrefix("Runner update process finished") { return .updateFinished }
         if message.hasSuffix(": Listening for Jobs") { return .listening }

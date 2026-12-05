@@ -125,7 +125,7 @@ public enum AnswerBuilder {
             let fix: FixAction = switch context.attention {
             case .credentialRejected: .signInAgain
             case .cannotStopRunner: .checkAgain
-            case .repairFailed, .containerFailing: .retry
+            case .repairFailed, .containerFailing, .imageBuildFailed: .retry
             case .engineNotRunning: context.isolated.map { .startEngine($0.engine) } ?? .retry
             case .engineMissing: context.isolated.map { .installEngine($0.engine) } ?? .retry
             case nil: message == GitHubError.unauthorized.explanation ? .signInAgain : .retry

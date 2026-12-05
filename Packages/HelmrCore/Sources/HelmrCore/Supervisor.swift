@@ -39,6 +39,8 @@ public enum AttentionKind: String, Sendable, Equatable {
     case engineMissing
     /// An isolated runner's containers failed to connect to GitHub three times in a row.
     case containerFailing
+    /// An isolated runner's image did not build.
+    case imageBuildFailed
 }
 
 /// The facts behind an isolated runner's state, for Details and for its answer.

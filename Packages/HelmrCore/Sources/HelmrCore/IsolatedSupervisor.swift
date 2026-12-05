@@ -1,0 +1,595 @@
+import Foundation
+
+/// What the fleet asks of a runner's supervisor, whichever kind the runner is.
+public protocol RunnerSupervising: Actor {
+    func tick(forceRemote: Bool) async -> Snapshot
+    /// For an isolated runner: Try Again, which also forgets a failed engine start.
+    func reRegisterNow() async -> Snapshot
+    func start() async throws
+    func stop() async throws
+    func remove(deleteFolder: Bool) async throws -> GitHubRemoval
+    func credentialChanged() async
+    func setWatchQueue(_ value: Bool)
+}
+
+extension Supervisor: RunnerSupervising {}
+
+/// Runs an isolated runner: one fresh container per job, from an image built on this Mac, with
+/// exactly one container waiting for a job at a time. Long work, starting the engine and building
+/// the image, runs in the background, so a tick never waits for it.
+public actor IsolatedSupervisor: RunnerSupervising {
+    /// How long a new container may take to connect to GitHub before Helmr stops it.
+    public static let connectTimeout: TimeInterval = 120
+    /// Containers in a row that exit without connecting before the runner needs the user.
+    public static let failuresBeforeAttention = 3
+    /// GitHub cancels a job after 6 hours; a container still busy 10 minutes later is stuck.
+    public static let jobLimit: TimeInterval = 6 * 3600 + 600
+    /// How often an adopted container is inspected when following its log does not end at exit.
+    public static let reattachPoll: TimeInterval = 30
+    /// How often Helmr looks for a new runner release, and so a new image.
+    public static let releaseCheck: TimeInterval = 6 * 3600
+
+    private struct Running {
+        var id: String
+        var runnerID: Int
+        var startedAt: Date
+        var jobStartedAt: Date?
+        /// Started before Helmr last launched, and found again.
+        var adopted: Bool
+        var watcher: Task<Void, Never>
+    }
+
+    private enum Preparation: Sendable {
+        case ready(RunnerRelease, RunnerImage)
+        /// `kind` nil: a passing problem, tried again at the next check.
+        case failed(AttentionKind?, String)
+    }
+
+    private let config: RunnerConfig
+    private let settings: IsolatedSettings
+    private let paths: HelmrPaths
+    private let github: any GitHubAPI
+    private let engine: any ContainerEngine
+    private let images: ImageBuilds
+    private let containerfile: String?
+    private let feed: ConsoleFeed
+    private let wake: @Sendable (TimeInterval) -> Void
+    private let pause: @Sendable (TimeInterval) async -> Void
+    private let now: @Sendable () -> Date
+    private let makeSuffix: @Sendable () -> String
+
+    private var intent: UserIntent
+    private let turn = OperationTurn()
+    private var schedule = RemoteSchedule()
+    private var watchQueue: Bool
+    private var queuedMatching = 0
+    private var remote: RemoteResult = .notAsked
+    private var forkPolicy: ForkApprovalPolicy?
+    private var reconciled = false
+    private var running: Running?
+    /// Containers whose process ended, with the exit code, waiting for the next tick.
+    private var ended: [(id: String, code: Int32?)] = []
+    private var lastExitCode: Int32?
+    private var failuresInARow = 0
+    /// The runner ids Helmr asked GitHub for. Only these are deleted there. Kept on disk too,
+    /// oldest first, so a registration whose container went while Helmr was closed is still known.
+    private var issued: Set<Int> = []
+    private var issuedOrder: [Int] = []
+    /// How many issued ids the file keeps.
+    private static let issuedKept = 50
+    private var ready: (release: RunnerRelease, image: RunnerImage)?
+    private var preparing: Task<Void, Never>?
+    private var preparingReason: String?
+    private var releaseCheckedAt: Date?
+    private var attention: (kind: AttentionKind, message: String)?
+    /// A problem that clears by itself, such as GitHub out of reach.
+    private var passingProblem: String?
+    private var events: [SupervisorEvent] = []
+    private var last: Snapshot?
+
+    public init(config: RunnerConfig, paths: HelmrPaths, github: any GitHubAPI, engine: any ContainerEngine,
+                images: ImageBuilds, containerfile: String?, feed: ConsoleFeed, userStopped: Bool, watchQueue: Bool,
+                wake: @escaping @Sendable (TimeInterval) -> Void = { _ in },
+                pause: @escaping @Sendable (TimeInterval) async -> Void = { try? await Task.sleep(for: .seconds($0)) },
+                now: @escaping @Sendable () -> Date = { Date() },
+                makeSuffix: @escaping @Sendable () -> String = {
+                    String(UUID().uuidString.lowercased().filter(\.isHexDigit).prefix(8))
+                }) {
+        self.config = config
+        settings = config.isolated ?? IsolatedSettings(engine: .appleContainer)
+        self.paths = paths
+        self.github = github
+        self.engine = engine
+        self.images = images
+        self.containerfile = containerfile
+        self.feed = feed
+        intent = UserIntent(userStopped: userStopped)
+        self.watchQueue = watchQueue
+        self.wake = wake
+        self.pause = pause
+        self.now = now
+        self.makeSuffix = makeSuffix
+        if let data = try? Data(contentsOf: paths.issuedRunnerIDs(config)),
+           let ids = try? JSONDecoder().decode([Int].self, from: data) {
+            issuedOrder = Array(ids.suffix(Self.issuedKept))
+            issued = Set(issuedOrder)
+        }
+    }
+
+    /// Notes a runner id Helmr issued, in memory and on disk. A failed write leaves it in memory.
+    private func remember(_ id: Int) {
+        guard !issued.contains(id) else { return }
+        issued.insert(id)
+        issuedOrder.append(id)
+        let dropped = issuedOrder.count - Self.issuedKept
+        if dropped > 0 {
+            issued.subtract(issuedOrder.prefix(dropped))
+            issuedOrder.removeFirst(dropped)
+        }
+        let file = paths.issuedRunnerIDs(config)
+        guard let data = try? JSONEncoder().encode(issuedOrder) else { return }
+        try? FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try? data.write(to: file, options: .atomic)
+    }
+
+    public func setWatchQueue(_ value: Bool) {
+        watchQueue = value
+        if !value { queuedMatching = 0 }
+    }
+
+    private var engineKey: String { ImageBuilds.engineKey(settings) }
+
+    // MARK: Tick
+
+    public func tick(forceRemote: Bool = false) async -> Snapshot {
+        await run(forceRemote: forceRemote)
+    }
+
+    public func reRegisterNow() async -> Snapshot {
+        guard !intent.removed else { return currentSnapshot() }
+        attention = nil
+        failuresInARow = 0
+        schedule.askAtNextTick()
+        return await run(forceRemote: true)
+    }
+
+    private func run(forceRemote: Bool) async -> Snapshot {
+        if intent.removed || !turn.take() { return currentSnapshot() }
+        defer { turn.release() }
+        let current = now()
+        noteJobStart(at: current)
+
+        if schedule.claim(at: current, after: last?.state, force: forceRemote) {
+            await refreshRemote()
+            schedule.answered(at: current)
+        }
+        await enforceLimits(at: current)
+        await finishEndedContainers()
+        if attention == nil, !intent.abandoned { startPreparationIfDue(at: current) }
+        // Needs the engine: prepared, or for a paused runner, already running. A paused runner
+        // never starts its engine.
+        if !reconciled, remoteAnswered {
+            let engineUp = ready != nil ? true : intent.abandoned ? await engine.isRunning() : false
+            if engineUp { await reconcile() }
+        }
+        if reconciled, running == nil, ready != nil, attention == nil, !intent.abandoned {
+            await launch(at: current)
+        }
+        return snapshot(at: current)
+    }
+
+    private var remoteAnswered: Bool {
+        switch remote {
+        case .runner, .missing: true
+        case .notAsked, .failed: false
+        }
+    }
+
+    private func noteJobStart(at date: Date) {
+        if running != nil, running?.jobStartedAt == nil, feed.snapshot.currentJob != nil {
+            running?.jobStartedAt = date
+        }
+    }
+
+    private func refreshRemote() async {
+        do {
+            let visibility = try await RepositoryCheck.visibility(of: github, readForkPolicy: true)
+            if case .isPublic(let policy) = visibility { forkPolicy = policy ?? .unknown } else { forkPolicy = nil }
+            remote = try await github.runner(named: config.runnerName).map(RemoteResult.runner) ?? .missing
+            passingProblem = nil
+            if attention?.kind == .credentialRejected { attention = nil }
+        } catch {
+            let failure = error as? GitHubError ?? .transport(String(describing: error))
+            remote = .failed(failure)
+            if failure == .unauthorized {
+                attention = (.credentialRejected, failure.explanation)
+            } else {
+                passingProblem = failure.explanation
+            }
+        }
+        if watchQueue {
+            let labels = (try? await github.queuedJobLabels()) ?? []
+            queuedMatching = JobMatcher.matchingCount(labels, satisfied: config.satisfiedLabels)
+        }
+    }
+
+    // MARK: Containers
+
+    /// Stops a container that never connected, or that ran past GitHub's limit for a job.
+    private func enforceLimits(at current: Date) async {
+        guard let running else { return }
+        if let jobStart = running.jobStartedAt, current.timeIntervalSince(jobStart) > Self.jobLimit {
+            events.append(.jobStoppedAtTimeLimit)
+        } else if running.jobStartedAt != nil || feed.snapshot.sessionCreatedAt != nil
+                    || current.timeIntervalSince(running.startedAt) <= Self.connectTimeout {
+            return
+        }
+        try? await engine.stop(running.id)
+        await running.watcher.value // its process ends with the container, and reports it
+    }
+
+    /// Called by a container's watcher when its process ended.
+    private func containerEnded(_ id: String, code: Int32?) {
+        ended.append((id, code))
+        wake(0)
+    }
+
+    private func finishEndedContainers() async {
+        while !ended.isEmpty {
+            let (id, code) = ended.removeFirst()
+            guard let finished = running, finished.id == id else { continue }
+            running = nil
+            lastExitCode = code
+            let connected = finished.adopted || feed.snapshot.sessionCreatedAt != nil || finished.jobStartedAt != nil
+            try? await engine.delete(id)
+            // A runner that ran a job is gone from GitHub already; one that never connected is not.
+            try? await github.deleteRunner(id: finished.runnerID)
+            if case .runner(let listed) = remote, listed.id == finished.runnerID { remote = .missing }
+            if connected {
+                failuresInARow = 0
+            } else {
+                failuresInARow += 1
+                if failuresInARow >= Self.failuresBeforeAttention {
+                    let said = feed.snapshot.lastProblem ?? code.map { "It exited with code \($0)." } ?? ""
+                    attention = (.containerFailing,
+                                 "Three containers in a row stopped before connecting to GitHub. \(said)"
+                                     .trimmingCharacters(in: .whitespaces))
+                }
+            }
+        }
+    }
+
+    /// Once, after Helmr launches: deletes stopped containers, adopts the one running a job, and
+    /// stops any other, with its registration.
+    private func reconcile() async {
+        guard let found = try? await engine.containers(labelled: config.serviceLabel) else { return }
+        for info in found {
+            let runnerID = info.labels[ContainerLabels.runnerID].flatMap { Int($0) }
+            if let runnerID { remember(runnerID) }
+            guard info.state == .running else {
+                try? await engine.delete(info.id)
+                continue
+            }
+            if running == nil, let runnerID, case .runner(let listed) = remote, listed.id == runnerID, listed.busy {
+                // Not reconciled until it is followed: a launch now would put a second container beside it.
+                guard await adopt(info, runnerID: runnerID) else { return }
+                continue
+            }
+            try? await engine.stop(info.id)
+            try? await engine.delete(info.id)
+            if let runnerID { try? await github.deleteRunner(id: runnerID) }
+        }
+        reconciled = true
+    }
+
+    /// Follows a container that runs a job. false when the engine would not follow it.
+    private func adopt(_ info: ContainerInfo, runnerID: Int) async -> Bool {
+        guard let attachment = try? await engine.follow(info.id) else { return false }
+        feed.begin()
+        let startedAt = info.labels[ContainerLabels.startedAt].flatMap(Double.init).map(Date.init(timeIntervalSince1970:))
+        running = Running(id: info.id, runnerID: runnerID, startedAt: startedAt ?? now(), jobStartedAt: now(),
+                          adopted: true, watcher: watch(info.id, attachment, inspecting: !engine.followEndsWhenContainerExits))
+        return true
+    }
+
+    private func launch(at current: Date) async {
+        guard let image = ready?.image else { return }
+        let jit: JITConfig
+        do {
+            jit = try await registerForOneJob()
+        } catch let failure as GitHubError {
+            if failure == .unauthorized {
+                attention = (.credentialRejected, failure.explanation)
+            } else if failure == .http(409) {
+                attention = (.repairFailed,
+                             "GitHub already lists a runner named \(config.runnerName) that Helmr did not start. Remove it in the repository’s runner settings, then Try Again.")
+            } else {
+                passingProblem = failure.explanation
+            }
+            return
+        } catch {
+            passingProblem = String(describing: error)
+            return
+        }
+        remember(jit.runnerID)
+        guard !intent.abandoned else {
+            try? await github.deleteRunner(id: jit.runnerID)
+            return
+        }
+        let name = "helmr-\(config.slug.lowercased().map { $0.isLetter || $0.isNumber ? $0 : "-" }.reduce(into: "") { $0.append($1) })-\(makeSuffix())"
+        let spec = ContainerSpec(
+            name: name, image: image.tag,
+            labels: [ContainerLabels.runner: config.serviceLabel, ContainerLabels.runnerID: String(jit.runnerID),
+                     ContainerLabels.startedAt: String(Int(current.timeIntervalSince1970))],
+            environment: ["HELMR_JITCONFIG": jit.encoded], cpus: settings.cpus, memoryGB: settings.memoryGB)
+        feed.begin()
+        do {
+            let attachment = try await engine.run(spec)
+            running = Running(id: name, runnerID: jit.runnerID, startedAt: current, jobStartedAt: nil, adopted: false,
+                              watcher: watch(name, attachment, inspecting: false))
+            remote = .runner(RemoteRunner(id: jit.runnerID, name: config.runnerName, isOnline: false, busy: false))
+            wake(Self.connectTimeout + 1)
+        } catch {
+            try? await github.deleteRunner(id: jit.runnerID)
+            ready = nil // the engine may have stopped, or lost the image: prepare again
+            passingProblem = (error as? EngineError)?.explanation(settings.engine) ?? String(describing: error)
+        }
+    }
+
+    /// A 409 means GitHub still lists a runner with this name. When it is one Helmr issued and it
+    /// is offline, it is a leftover: deleted, and the registration asked for again.
+    private func registerForOneJob() async throws -> JITConfig {
+        do {
+            return try await github.generateJITConfig(name: config.runnerName, labels: config.registeredLabels)
+        } catch GitHubError.http(409) {
+            guard let listed = try await github.runner(named: config.runnerName), !listed.isOnline,
+                  issued.contains(listed.id)
+            else { throw GitHubError.http(409) }
+            try await github.deleteRunner(id: listed.id)
+            return try await github.generateJITConfig(name: config.runnerName, labels: config.registeredLabels)
+        }
+    }
+
+    private func watch(_ id: String, _ attachment: any ContainerAttachment, inspecting: Bool) -> Task<Void, Never> {
+        let feed = feed
+        let engine = engine
+        let pause = pause
+        return Task { [weak self] in
+            let reader = Task { for await line in attachment.lines { feed.append(line) } }
+            var code: Int32?
+            if inspecting {
+                // `logs --follow` keeps going after the container exits: ask the engine instead.
+                // An engine that does not answer says nothing about the container: look again.
+                // Only a container that is gone or has exited has ended.
+                while true {
+                    await pause(Self.reattachPoll)
+                    let info: ContainerInfo?
+                    do { info = try await engine.inspect(id) } catch { continue }
+                    if let info {
+                        guard case .exited(let exit) = info.state else { continue }
+                        code = exit
+                    }
+                    attachment.detach()
+                    break
+                }
+            } else {
+                code = await attachment.exitCode()
+            }
+            await reader.value
+            await self?.containerEnded(id, code: code)
+        }
+    }
+
+    // MARK: Preparation
+
+    private func startPreparationIfDue(at current: Date) {
+        guard preparing == nil else { return }
+        let releaseDue = releaseCheckedAt.map { current.timeIntervalSince($0) >= Self.releaseCheck } ?? true
+        guard ready == nil || releaseDue else { return }
+        releaseCheckedAt = current
+        if ready == nil { preparingReason = "Starting \(settings.engine.displayName)." }
+        let engine = engine, github = github, images = images, containerfile = containerfile
+        let engineKey = engineKey
+        preparing = Task { [weak self] in
+            let report: @Sendable (String) async -> Void = { [weak self] reason in await self?.preparingSays(reason) }
+            let outcome = await Self.prepare(engine: engine, github: github, images: images,
+                                             containerfile: containerfile, engineKey: engineKey, report: report)
+            await self?.preparationEnded(outcome)
+        }
+    }
+
+    private func preparingSays(_ reason: String) {
+        if ready == nil { preparingReason = reason }
+    }
+
+    private static func prepare(engine: any ContainerEngine, github: any GitHubAPI, images: ImageBuilds,
+                                containerfile: String?, engineKey: String,
+                                report: @Sendable (String) async -> Void) async -> Preparation {
+        let name = engine.kind.displayName
+        guard engine.isInstalled() else { return .failed(.engineMissing, "\(name) is not installed on this Mac.") }
+        if !(await engine.isRunning()) {
+            await report("Starting \(name).")
+            do { try await engine.start() } catch {
+                return .failed(.engineNotRunning, (error as? EngineError)?.explanation(engine.kind)
+                    ?? "\(name) did not start.")
+            }
+        }
+        guard let containerfile else {
+            return .failed(.imageBuildFailed, "This copy of Helmr lacks its runner image recipe. Install Helmr again.")
+        }
+        let release: RunnerRelease
+        do {
+            release = try await github.latestLinuxRunnerRelease()
+        } catch {
+            let failure = error as? GitHubError ?? .transport(String(describing: error))
+            return .failed(failure == .unauthorized ? .credentialRejected : nil, failure.explanation)
+        }
+        let image = RunnerImage(runnerVersion: release.version, containerfile: containerfile)
+        if (try? await engine.imageExists(image.tag)) != true {
+            await report("Building the runner image. The first build takes a few minutes.")
+        }
+        do {
+            try await images.ensure(image, containerfile: containerfile, release: release, on: engine, engineKey: engineKey)
+        } catch {
+            return .failed(.imageBuildFailed, "The runner image did not build. "
+                + ((error as? EngineError)?.explanation(engine.kind) ?? String(describing: error)))
+        }
+        return .ready(release, image)
+    }
+
+    private func preparationEnded(_ outcome: Preparation) async {
+        preparing = nil
+        switch outcome {
+        case .ready(let release, let image):
+            ready = (release, image)
+            preparingReason = nil
+            passingProblem = nil
+            for unused in await images.use(image.tag, runner: config.serviceLabel, engineKey: engineKey) {
+                try? await engine.deleteImage(unused)
+            }
+            wake(0)
+        case .failed(let kind, let message):
+            preparingReason = nil
+            if let kind {
+                attention = (kind, message)
+            } else {
+                passingProblem = message
+                releaseCheckedAt = nil // try again at the next check
+            }
+            wake(RemoteSchedule.activeInterval)
+        }
+    }
+
+    // MARK: Snapshot
+
+    private func state(_ log: LogSnapshot) -> RunnerState {
+        if intent.removed { return .stopped }
+        if let attention { return .needsAttention(attention.message) }
+        if let running {
+            if let job = log.currentJob { return .busy(job: job) }
+            if case .runner(let listed) = remote, listed.id == running.runnerID {
+                if listed.busy { return .busy(job: nil) }
+                if listed.isOnline { return .online }
+            }
+            return log.sessionCreatedAt != nil ? .online : .connecting
+        }
+        if intent.userStopped { return .stopped }
+        if let passingProblem { return .unknown(passingProblem) }
+        return .preparing(preparingReason ?? "Starting a fresh container.")
+    }
+
+    private func snapshot(at current: Date) -> Snapshot {
+        let log = feed.snapshot
+        let state = state(log)
+        let details = RunnerDetails(
+            remote: remote, remoteCheckedAt: schedule.answeredAt, logLine: log.lastProblem,
+            listenerPolling: log.isPolling(at: current),
+            isolated: IsolatedDetails(engine: settings.engine, dockerContext: settings.dockerContext,
+                                      imageTag: ready?.image.tag, containerID: running?.id,
+                                      containerExitCode: lastExitCode, forkApproval: forkPolicy))
+        var kind: AttentionKind?
+        if case .needsAttention = state { kind = attention?.kind }
+        let snapshot = Snapshot(state: state, events: events, queuedMatchingJobs: queuedMatching, checkedAt: current,
+                                attention: kind, details: details)
+        events = []
+        last = snapshot
+        return snapshot
+    }
+
+    private func currentSnapshot() -> Snapshot {
+        var snapshot = last ?? Snapshot(state: .connecting, events: [], queuedMatchingJobs: queuedMatching,
+                                        checkedAt: now())
+        snapshot.events = []
+        if intent.removed {
+            snapshot.state = .stopped
+            snapshot.attention = nil
+            snapshot.details.isolated?.containerID = nil
+        }
+        return snapshot
+    }
+
+    // MARK: User actions
+
+    public func credentialChanged() async {
+        guard !intent.removed else { return }
+        await turn.acquire()
+        defer { turn.release() }
+        guard attention?.kind == .credentialRejected else { return }
+        attention = nil
+        schedule.askAtNextTick()
+    }
+
+    public func start() async throws {
+        guard !intent.removed else { return }
+        let stopsBefore = intent.stopCount
+        await turn.acquire()
+        defer { turn.release() }
+        guard intent.startStillWanted(stopsBefore: stopsBefore) else { return }
+        intent.userStopped = false
+        attention = nil
+        failuresInARow = 0
+        schedule.askAtNextTick()
+        wake(0)
+    }
+
+    /// The waiting container goes, with its registration. A container running a job finishes it.
+    public func stop() async throws {
+        intent.stop()
+        await turn.acquire()
+        defer { turn.release() }
+        guard let running, running.jobStartedAt == nil, feed.snapshot.currentJob == nil else { return }
+        try await engine.stop(running.id)
+        await running.watcher.value
+        await finishEndedContainers()
+    }
+
+    /// Stops the runner's containers whatever they do, deregisters it, and deletes the images no
+    /// runner uses any more.
+    public func remove(deleteFolder: Bool) async throws -> GitHubRemoval {
+        intent.remove()
+        await turn.acquire()
+        defer { turn.release() }
+        preparing?.cancel()
+        if let running {
+            try await engine.stop(running.id)
+            await running.watcher.value
+            await finishEndedContainers()
+        }
+        for leftover in (try? await engine.containers(labelled: config.serviceLabel)) ?? [] {
+            if let id = leftover.labels[ContainerLabels.runnerID].flatMap({ Int($0) }) { remember(id) }
+            try? await engine.stop(leftover.id)
+            try? await engine.delete(leftover.id)
+        }
+        var outcome = GitHubRemoval.notTold
+        do {
+            if let listed = try await github.runner(named: config.runnerName) {
+                if issued.contains(listed.id) {
+                    try await github.deleteRunner(id: listed.id)
+                    outcome = .deregistered
+                } else {
+                    outcome = .otherRunnerKept
+                }
+            } else {
+                outcome = .deregistered
+            }
+        } catch {
+            outcome = .notTold
+        }
+        for unused in await images.forget(runner: config.serviceLabel, engineKey: engineKey) {
+            try? await engine.deleteImage(unused)
+        }
+        if outcome == .deregistered { try? FileManager.default.removeItem(at: paths.issuedRunnerIDs(config)) }
+        if deleteFolder {
+            try? FileManager.default.removeItem(at: paths.logDir(config))
+            try? FileManager.default.removeItem(at: paths.runnerRoot(config))
+        }
+        return outcome
+    }
+}
+
+public extension HelmrPaths {
+    /// The runner ids Helmr issued for an isolated runner, so a relaunched Helmr still knows them.
+    func issuedRunnerIDs(_ config: RunnerConfig) -> URL {
+        runnerRoot(config).appendingPathComponent("issued-runner-ids.json")
+    }
+}
