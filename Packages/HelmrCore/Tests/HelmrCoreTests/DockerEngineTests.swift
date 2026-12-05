@@ -1,0 +1,169 @@
+import Foundation
+import Testing
+@testable import HelmrCore
+@testable import HelmrTestSupport
+
+private let spec = ContainerSpec(
+    name: "helmr-acme-widget-1a2b3c4d", image: "helmr-runner:2.338.2-0123456789ab",
+    labels: [ContainerLabels.runner: "actions.runner.acme-widget.Mac-widget", ContainerLabels.runnerID: "23"],
+    environment: ["HELMR_JITCONFIG": "c2VjcmV0LWNyZWRlbnRpYWxz"], cpus: 2, memoryGB: 6)
+
+/// `docker inspect --type container` from Docker 28, cut to the fields Helmr reads.
+private let inspected = #"""
+[{"Id":"4f1c0d9a","Name":"/helmr-acme-widget-1a2b3c4d","State":{"Status":"running","Running":true,"ExitCode":0},
+  "Config":{"Image":"helmr-runner:2.338.2-0123456789ab","Labels":{"app.helmr.runner":"actions.runner.acme-widget.Mac-widget","app.helmr.runner-id":"23"}}},
+ {"Id":"77aa","Name":"/helmr-acme-widget-99999999","State":{"Status":"exited","Running":false,"ExitCode":2},
+  "Config":{"Labels":{"app.helmr.runner":"actions.runner.acme-widget.Mac-widget"}}},
+ {"Id":"88bb","Name":"/helmr-acme-widget-55555555","State":{"Status":"created","Running":false,"ExitCode":0},
+  "Config":{"Labels":null}}]
+"""#
+
+private let dockerPath = URL(fileURLWithPath: "/opt/homebrew/bin/docker")
+private let colimaPath = URL(fileURLWithPath: "/opt/homebrew/bin/colima")
+
+private func engine(_ kind: EngineKind = .colima, context: String = "colima", commands: FakeCommands = FakeCommands(),
+                    launcher: FakeLauncher = FakeLauncher(), apps: Set<String> = [], colima: URL? = colimaPath,
+                    pauses: Counter = Counter()) -> DockerEngine {
+    DockerEngine(kind: kind, context: context, docker: dockerPath, colima: colima, commands: commands,
+                 launcher: launcher, fileExists: { apps.contains($0) }, pause: { _ in pauses.increment() })
+}
+
+@Test func runsInTheNamedContextWithTheConfigurationByNameOnly() async throws {
+    let launcher = FakeLauncher()
+    _ = try await engine(.orbStack, context: "orbstack", launcher: launcher).run(spec)
+    let launch = try #require(launcher.launches.first)
+    #expect(launch.executable == "/opt/homebrew/bin/docker")
+    #expect(launch.arguments == [
+        "--context", "orbstack", "run", "--name", "helmr-acme-widget-1a2b3c4d",
+        "--label", "app.helmr.runner=actions.runner.acme-widget.Mac-widget", "--label", "app.helmr.runner-id=23",
+        "--cpus", "2", "--memory", "6g", "--init", "--sig-proxy=false", "--env", "HELMR_JITCONFIG",
+        "helmr-runner:2.338.2-0123456789ab",
+    ])
+    #expect(!launch.arguments.joined(separator: " ").contains("c2VjcmV0"))
+    #expect(!launch.arguments.contains("--privileged") && !launch.arguments.contains("-v")
+        && !launch.arguments.contains("--volume") && !launch.arguments.contains("--cap-add"))
+    #expect(launch.environment == spec.environment)
+}
+
+@Test func everyCommandNamesTheContext() async throws {
+    let commands = FakeCommands()
+    commands.respond = { call in
+        if call.arguments.contains("ps") { return CommandResult(exitCode: 0, stdout: "a\nb\n") }
+        if call.arguments.contains("inspect") { return CommandResult(exitCode: 0, stdout: inspected) }
+        return CommandResult(exitCode: 0)
+    }
+    let docker = engine(.dockerDesktop, context: "desktop-linux", commands: commands)
+    try await docker.buildImage(tag: "t", context: URL(fileURLWithPath: "/ctx"), arguments: ["A": "1"])
+    #expect(try await docker.imageExists("t"))
+    try await docker.deleteImage("t")
+    try await docker.stop("c1")
+    try await docker.delete("c1")
+    _ = try await docker.containers(labelled: "actions.runner.acme-widget.Mac-widget")
+    #expect(commands.calls.map(\.arguments) == [
+        ["--context", "desktop-linux", "build", "--tag", "t", "--file", "/ctx/Containerfile", "--build-arg", "A=1", "/ctx"],
+        ["--context", "desktop-linux", "image", "inspect", "t"],
+        ["--context", "desktop-linux", "image", "rm", "t"],
+        ["--context", "desktop-linux", "stop", "--time", "10", "c1"],
+        ["--context", "desktop-linux", "rm", "c1"],
+        ["--context", "desktop-linux", "ps", "--all", "--filter",
+         "label=app.helmr.runner=actions.runner.acme-widget.Mac-widget", "--format", "{{.Names}}"],
+        ["--context", "desktop-linux", "inspect", "--type", "container", "a", "b"],
+    ])
+    #expect(commands.calls.allSatisfy { $0.executable == "/opt/homebrew/bin/docker" })
+}
+
+@Test func readsNamesLabelsStatesAndExitCodes() throws {
+    let found = try DockerEngine.parseInspect(inspected)
+    #expect(found.map(\.id) == ["helmr-acme-widget-1a2b3c4d", "helmr-acme-widget-99999999", "helmr-acme-widget-55555555"])
+    #expect(found.map(\.state) == [.running, .exited(2), .other("created")])
+    #expect(found[0].labels[ContainerLabels.runnerID] == "23")
+    #expect(found[2].labels.isEmpty)
+    #expect(throws: EngineError.self) { try DockerEngine.parseInspect("Error: No such container") }
+}
+
+@Test func noContainersMeansNoInspect() async throws {
+    let commands = FakeCommands()
+    commands.result = CommandResult(exitCode: 0, stdout: "")
+    #expect(try await engine(commands: commands).containers(labelled: "x").isEmpty)
+    #expect(commands.calls.count == 1)
+}
+
+@Test func colimaIsCheckedAndStartedWithTheUsersOwnProfile() async throws {
+    let commands = FakeCommands()
+    try await engine(context: "colima-work", commands: commands).start()
+    #expect(commands.calls.map(\.executable) == ["/opt/homebrew/bin/colima", "/opt/homebrew/bin/colima"])
+    #expect(commands.calls.map(\.arguments) == [["start", "--profile", "work"], ["status", "--profile", "work"]])
+    #expect(DockerEngine.colimaProfile(context: "colima") == "default")
+}
+
+@Test func dockerDesktopIsOpenedAndWaitedFor() async throws {
+    let commands = FakeCommands()
+    let infos = Counter()
+    commands.respond = { call in
+        guard call.arguments.contains("info") else { return CommandResult(exitCode: 0) }
+        infos.increment()
+        return CommandResult(exitCode: infos.value < 3 ? 1 : 0) // answers on the third look
+    }
+    let pauses = Counter()
+    try await engine(.dockerDesktop, context: "desktop-linux", commands: commands,
+                     apps: ["/Applications/Docker.app"], pauses: pauses).start()
+    #expect(commands.calls.first?.executable == "/usr/bin/open")
+    #expect(commands.calls.first?.arguments == ["-g", "-a", "Docker"])
+    #expect(pauses.value == 2)
+}
+
+@Test func anEngineThatNeverAnswersIsNotRunning() async {
+    let commands = FakeCommands()
+    commands.respond = { call in CommandResult(exitCode: call.arguments.contains("info") ? 1 : 0) }
+    await #expect(throws: EngineError.notRunning("it did not start within two minutes")) {
+        try await engine(.orbStack, context: "orbstack", commands: commands, apps: ["/Applications/OrbStack.app"]).start()
+    }
+}
+
+@Test func installedMeansTheAppOrColimaAndTheDockerCLI() {
+    #expect(engine(.dockerDesktop, apps: ["/Applications/Docker.app"]).isInstalled())
+    #expect(!engine(.dockerDesktop, apps: []).isInstalled())
+    #expect(engine(.orbStack, apps: ["/Applications/OrbStack.app"]).isInstalled())
+    #expect(engine(.colima).isInstalled())
+    #expect(!engine(.colima, colima: nil).isInstalled())
+    let noCLI = DockerEngine(kind: .orbStack, context: "orbstack", docker: nil, colima: nil, commands: FakeCommands(),
+                             launcher: FakeLauncher(), fileExists: { _ in true })
+    #expect(!noCLI.isInstalled())
+}
+
+@Test func theCapacityIsTheVirtualMachines() async {
+    let commands = FakeCommands()
+    commands.result = CommandResult(exitCode: 0, stdout: "2 2063925248\n")
+    let capacity = await engine(commands: commands).capacity()
+    #expect(capacity?.cpus == 2 && capacity?.memoryGB == 2)
+    #expect(commands.calls.first?.arguments == ["--context", "colima", "info", "--format", "{{.NCPU}} {{.MemTotal}}"])
+}
+
+@Test func theDockerCLIIsFoundWhereEachEngineInstallsIt() {
+    let home = URL(fileURLWithPath: "/Users/someone")
+    #expect(DockerCLI.locate(home: home, isExecutable: { $0 == "/Users/someone/.orbstack/bin/docker" })?.path
+        == "/Users/someone/.orbstack/bin/docker")
+    #expect(DockerCLI.locate(home: home, isExecutable: { _ in true })?.path == "/opt/homebrew/bin/docker")
+    #expect(DockerCLI.locate(home: home, isExecutable: { _ in false }) == nil)
+    #expect(DockerCLI.locateColima(isExecutable: { $0 == "/usr/local/bin/colima" })?.path == "/usr/local/bin/colima")
+}
+
+@Test func dockerInspectFindsTheContainerOrNothing() async throws {
+    let commands = FakeCommands()
+    commands.result = CommandResult(exitCode: 0, stdout: inspected)
+    #expect(try await engine(commands: commands).inspect("helmr-acme-widget-1a2b3c4d")?.state == .running)
+    for stderr in ["Error: No such container: gone", "Error: No such object: gone"] {
+        commands.result = CommandResult(exitCode: 1, stderr: stderr)
+        #expect(try await engine(commands: commands).inspect("gone") == nil)
+    }
+}
+
+@Test func anyOtherDockerInspectFailureIsAnErrorNotAMissingContainer() async {
+    let commands = FakeCommands()
+    commands.result = CommandResult(exitCode: 1, stderr: "Cannot connect to the Docker daemon\n")
+    await #expect(throws: EngineError.command("Cannot connect to the Docker daemon")) {
+        try await engine(commands: commands).inspect("c1")
+    }
+    commands.result = CommandResult(exitCode: 3)
+    await #expect(throws: EngineError.command("exit code 3")) { try await engine(commands: commands).inspect("c1") }
+}
