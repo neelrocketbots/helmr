@@ -132,6 +132,7 @@ public struct RunnerPageContent: View {
                 }
                 Button("Cancel", role: .cancel) { confirmingRemove = false }
                     .buttonStyle(.borderless)
+                    .foregroundStyle(Brand.accentText)
                     .keyboardShortcut(.cancelAction)
                     .padding(.top, 2)
             }
