@@ -159,7 +159,8 @@ public actor IsolatedSupervisor: RunnerSupervising {
         let current = now()
         noteJobStart(at: current)
 
-        if schedule.claim(at: current, after: last?.state, force: forceRemote) {
+        let asked = schedule.claim(at: current, after: last?.state, force: forceRemote)
+        if asked {
             await refreshRemote()
             schedule.answered(at: current)
         }
@@ -170,7 +171,12 @@ public actor IsolatedSupervisor: RunnerSupervising {
         // never starts its engine.
         if !reconciled, remoteAnswered {
             let engineUp = ready != nil ? true : intent.abandoned ? await engine.isRunning() : false
-            if engineUp { await reconcile() }
+            // The answer may be from before a long image build, and a waiting container may have
+            // taken a job since: ask again, so a busy container is never taken for a waiting one.
+            if engineUp {
+                let fresh = asked ? true : await refreshRunner()
+                if fresh { await reconcile() }
+            }
         }
         if reconciled, running == nil, ready != nil, attention == nil, !intent.abandoned {
             await launch(at: current)
@@ -213,19 +219,40 @@ public actor IsolatedSupervisor: RunnerSupervising {
         }
     }
 
+    /// Asks GitHub about the runner alone. false when GitHub did not answer.
+    private func refreshRunner() async -> Bool {
+        do {
+            remote = try await github.runner(named: config.runnerName).map(RemoteResult.runner) ?? .missing
+            schedule.answered(at: now())
+            return true
+        } catch {
+            return false
+        }
+    }
+
     // MARK: Containers
 
     /// Stops a container that never connected, or that ran past GitHub's limit for a job.
     private func enforceLimits(at current: Date) async {
         guard let running else { return }
-        if let jobStart = running.jobStartedAt, current.timeIntervalSince(jobStart) > Self.jobLimit {
-            events.append(.jobStoppedAtTimeLimit)
-        } else if running.jobStartedAt != nil || feed.snapshot.sessionCreatedAt != nil
-                    || current.timeIntervalSince(running.startedAt) <= Self.connectTimeout {
+        let pastJobLimit = running.jobStartedAt.map { current.timeIntervalSince($0) > Self.jobLimit } ?? false
+        if !pastJobLimit, running.jobStartedAt != nil || feed.snapshot.sessionCreatedAt != nil
+                            || current.timeIntervalSince(running.startedAt) <= Self.connectTimeout {
             return
         }
-        try? await engine.stop(running.id)
+        do {
+            try await engine.stop(running.id)
+        } catch {
+            // The container may still run, and its watcher with it: tried again at the next tick.
+            passingProblem = engineProblem(error)
+            return
+        }
+        if pastJobLimit { events.append(.jobStoppedAtTimeLimit) }
         await running.watcher.value // its process ends with the container, and reports it
+    }
+
+    private func engineProblem(_ error: any Error) -> String {
+        (error as? EngineError)?.explanation(settings.engine) ?? String(describing: error)
     }
 
     /// Called by a container's watcher when its process ended.
@@ -284,7 +311,14 @@ public actor IsolatedSupervisor: RunnerSupervising {
 
     /// Follows a container that runs a job. false when the engine would not follow it.
     private func adopt(_ info: ContainerInfo, runnerID: Int) async -> Bool {
-        guard let attachment = try? await engine.follow(info.id) else { return false }
+        let attachment: any ContainerAttachment
+        do {
+            attachment = try await engine.follow(info.id)
+        } catch {
+            passingProblem = "Helmr cannot follow container \(info.id), which runs a job, and tries again: "
+                + engineProblem(error)
+            return false
+        }
         feed.begin()
         let startedAt = info.labels[ContainerLabels.startedAt].flatMap(Double.init).map(Date.init(timeIntervalSince1970:))
         running = Running(id: info.id, runnerID: runnerID, startedAt: startedAt ?? now(), jobStartedAt: now(),
@@ -332,7 +366,12 @@ public actor IsolatedSupervisor: RunnerSupervising {
         } catch {
             try? await github.deleteRunner(id: jit.runnerID)
             ready = nil // the engine may have stopped, or lost the image: prepare again
-            passingProblem = (error as? EngineError)?.explanation(settings.engine) ?? String(describing: error)
+            passingProblem = engineProblem(error)
+            return
+        }
+        // The container before this one is deleted: an image only it used is unused now.
+        for unused in await images.use(image.tag, runner: config.serviceLabel, engineKey: engineKey) {
+            try? await engine.deleteImage(unused)
         }
     }
 
@@ -437,20 +476,28 @@ public actor IsolatedSupervisor: RunnerSupervising {
         return .ready(release, image)
     }
 
+    /// The image becomes the runner's when a container starts from it, in `launch`, so the
+    /// waiting container keeps its own image until it is gone.
     private func preparationEnded(_ outcome: Preparation) async {
         preparing = nil
+        guard !intent.removed else {
+            // Removed while this ran: the image it made is not the runner's either.
+            if case .ready(_, let image) = outcome { await dropImages(prepared: image.tag) }
+            return
+        }
         switch outcome {
         case .ready(let release, let image):
             ready = (release, image)
             preparingReason = nil
             passingProblem = nil
-            for unused in await images.use(image.tag, runner: config.serviceLabel, engineKey: engineKey) {
-                try? await engine.deleteImage(unused)
-            }
             wake(0)
         case .failed(let kind, let message):
             preparingReason = nil
-            if let kind {
+            if ready != nil {
+                // A new release failed to build; the image the runner has still works. Tried again
+                // at the next release check.
+                passingProblem = message
+            } else if let kind {
                 attention = (kind, message)
             } else {
                 passingProblem = message
@@ -458,6 +505,15 @@ public actor IsolatedSupervisor: RunnerSupervising {
             }
             wake(RemoteSchedule.activeInterval)
         }
+    }
+
+    /// The runner is gone and so are its containers: deletes the images no runner uses any more,
+    /// `prepared` among them.
+    private func dropImages(prepared: String?) async {
+        var unused: [String] = []
+        if let prepared { unused += await images.use(prepared, runner: config.serviceLabel, engineKey: engineKey) }
+        unused += await images.forget(runner: config.serviceLabel, engineKey: engineKey)
+        for tag in Set(unused) { try? await engine.deleteImage(tag) }
     }
 
     // MARK: Snapshot
@@ -575,9 +631,7 @@ public actor IsolatedSupervisor: RunnerSupervising {
         } catch {
             outcome = .notTold
         }
-        for unused in await images.forget(runner: config.serviceLabel, engineKey: engineKey) {
-            try? await engine.deleteImage(unused)
-        }
+        await dropImages(prepared: ready?.image.tag)
         if outcome == .deregistered { try? FileManager.default.removeItem(at: paths.issuedRunnerIDs(config)) }
         if deleteFolder {
             try? FileManager.default.removeItem(at: paths.logDir(config))

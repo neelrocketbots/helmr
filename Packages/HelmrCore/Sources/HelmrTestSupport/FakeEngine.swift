@@ -81,6 +81,8 @@ final class FakeContainerEngine: ContainerEngine, @unchecked Sendable {
     var stopError: EngineError?
     var deleteError: EngineError?
     var listError: EngineError?
+    /// When set, `follow` records the call and throws this.
+    var followError: EngineError?
     var capacityAnswer: (cpus: Int, memoryGB: Int)?
     /// When set, `buildImage` waits at it.
     var buildGate: Gate?
@@ -188,6 +190,7 @@ final class FakeContainerEngine: ContainerEngine, @unchecked Sendable {
 
     func follow(_ id: String) async throws -> any ContainerAttachment {
         record("follow \(id)")
+        if let followError { throw followError }
         let attachment = FakeAttachment()
         let running = with { s -> Bool in
             s.attachments[id] = attachment
