@@ -5,7 +5,6 @@
   <a href="https://github.com/neelrocketbots/helmr/releases/latest"><img src="https://img.shields.io/github/v/release/neelrocketbots/helmr" alt="Latest release"></a>
   <img src="https://img.shields.io/badge/macOS-14%2B_%C2%B7_Apple_silicon-000000?logo=apple" alt="macOS 14 or later on Apple silicon">
   <a href="LICENSE"><img src="https://img.shields.io/github/license/neelrocketbots/helmr" alt="MIT License"></a>
-  <a href="https://buymeacoffee.com/neel.actual"><img src="https://img.shields.io/badge/Buy_Me_a_Coffee-support-FFDD00?logo=buymeacoffee&logoColor=black" alt="Buy Me a Coffee"></a>
 </p>
 
 <p align="center">
