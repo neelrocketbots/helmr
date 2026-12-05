@@ -1,0 +1,41 @@
+# Helmr's isolated runner image: GitHub's Actions runner for Linux on arm64, and nothing else a
+# job does not need to start. Languages come from setup-* actions. Helmr builds this file locally,
+# tagged helmr-runner:<runner version>-<hash of this file>, and passes the three arguments below.
+FROM ubuntu:24.04
+
+ARG RUNNER_VERSION
+ARG RUNNER_URL
+ARG RUNNER_SHA256
+
+ARG DEBIAN_FRONTEND=noninteractive
+
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends \
+      build-essential ca-certificates curl git jq sudo unzip xz-utils zip \
+ && rm -rf /var/lib/apt/lists/*
+
+# Jobs run as runner, which may use sudo without a password.
+RUN useradd --create-home --shell /bin/bash runner \
+ && echo 'runner ALL=(ALL) NOPASSWD:ALL' > /etc/sudoers.d/runner \
+ && chmod 0440 /etc/sudoers.d/runner
+
+WORKDIR /home/runner/actions-runner
+
+# The runner release, checked against the SHA-256 GitHub publishes, with its own dependencies.
+RUN curl -fsSL --retry 3 -o runner.tar.gz "$RUNNER_URL" \
+ && echo "$RUNNER_SHA256  runner.tar.gz" | sha256sum -c - \
+ && tar xzf runner.tar.gz \
+ && rm runner.tar.gz \
+ && ./bin/installdependencies.sh \
+ && rm -rf /var/lib/apt/lists/* \
+ && echo "$RUNNER_VERSION" > .helmr-version \
+ && chown -R runner:runner /home/runner
+
+# Takes the just-in-time configuration from HELMR_JITCONFIG, removes it from the environment the
+# job inherits, and runs the runner for one job.
+RUN printf '%s\n' '#!/bin/sh' 'set -eu' 'config="$HELMR_JITCONFIG"' 'unset HELMR_JITCONFIG' \
+      'cd /home/runner/actions-runner' 'exec ./run.sh --jitconfig "$config"' > /usr/local/bin/helmr-entrypoint \
+ && chmod 0755 /usr/local/bin/helmr-entrypoint
+
+USER runner
+CMD ["/usr/local/bin/helmr-entrypoint"]
