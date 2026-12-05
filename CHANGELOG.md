@@ -1,5 +1,24 @@
 # Changelog
 
+## [0.7.0](https://github.com/neelrocketbots/helmr/compare/v0.6.0...v0.7.0) (2026-12-05)
+
+
+### Features
+
+* draw the app icon in ocean blue ([a6c5718](https://github.com/neelrocketbots/helmr/commit/a6c571893d13fe07c6a02820fb0548d00965dc12))
+* ocean blue accent and app icon ([54d722d](https://github.com/neelrocketbots/helmr/commit/54d722d5f8d75929b73c3c5aeaf2629b2ebf12a0))
+* **site:** use ocean blue on the homepage ([9e4c4d3](https://github.com/neelrocketbots/helmr/commit/9e4c4d32cb0604eea273c9b1d42dccb7c63efd1d))
+* use ocean blue as the accent colour ([60dec25](https://github.com/neelrocketbots/helmr/commit/60dec25ad70d68eb8b54926c37318e19a32fd2e1))
+
+
+### Bug Fixes
+
+* readable Cancel in the remove question, neutral notification on the site ([d968bf6](https://github.com/neelrocketbots/helmr/commit/d968bf63f564d0793058a44319d531c86ffc5616))
+* **site:** centre the hero panel and round the screenshot corners ([96a70ca](https://github.com/neelrocketbots/helmr/commit/96a70cabbd982300a83a6c8f45c831a05485f530))
+* **site:** centre the hero panel on the copy beside it ([98fd0d8](https://github.com/neelrocketbots/helmr/commit/98fd0d8d5a31ee5bb39e81bca3494b94e6e5d66a))
+* **site:** keep the screenshots' rounded corners and the social image's layout ([a726e81](https://github.com/neelrocketbots/helmr/commit/a726e8150b0e3f3d8d4d3e12031591d234a976b1))
+* **site:** round the screenshot corners again ([5696bdb](https://github.com/neelrocketbots/helmr/commit/5696bdbebb490d25d4d231e01994d6d60b5720f5))
+
 ## [0.6.0](https://github.com/neelrocketbots/helmr/compare/v0.5.0...v0.6.0) (2026-12-03)
 
 
