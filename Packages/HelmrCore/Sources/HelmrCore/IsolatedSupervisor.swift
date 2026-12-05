@@ -170,6 +170,10 @@ public actor IsolatedSupervisor: RunnerSupervising {
         }
         await enforceLimits(at: current)
         await finishEndedContainers()
+        if intent.userStopped, !intent.removed {
+            // A Pause whose stop failed is tried again here.
+            do { try await stopWaitingContainer() } catch { passingProblem = engineProblem(error) }
+        }
         if attention == nil, !intent.abandoned { startPreparationIfDue(at: current) }
         // Needs the engine: prepared, or for a paused runner, already running. A paused runner
         // never starts its engine.
@@ -603,6 +607,12 @@ public actor IsolatedSupervisor: RunnerSupervising {
         intent.stop()
         await turn.acquire()
         defer { turn.release() }
+        try await stopWaitingContainer()
+    }
+
+    /// Stops the container if it waits for a job, and deletes its registration. One running a job
+    /// finishes it.
+    private func stopWaitingContainer() async throws {
         guard let running, running.jobStartedAt == nil, feed.snapshot.currentJob == nil else { return }
         try await engine.stop(running.id)
         await running.watcher.value
@@ -617,7 +627,13 @@ public actor IsolatedSupervisor: RunnerSupervising {
         defer { turn.release() }
         preparing?.cancel()
         if let running {
-            try await engine.stop(running.id)
+            do {
+                try await engine.stop(running.id)
+            } catch {
+                // GitHub was not asked yet: the runner stays, paused, and Resume may start it.
+                intent.removalFailed()
+                throw error
+            }
             await running.watcher.value
             await finishEndedContainers()
         }

@@ -564,3 +564,42 @@ private extension RunnerState {
     #expect(snapshot.details.isolated?.forkApproval == .firstTimeContributorsNewToGitHub)
     #expect(rig.engine.live.count == 1) // an isolated runner serves a public repository
 }
+
+@Test(.timeLimit(.minutes(1))) func aPauseThatCouldNotStopTheWaitingContainerIsTriedAgain() async throws {
+    let rig = Rig()
+    let supervisor = rig.supervisor()
+    _ = await rig.launched(supervisor)
+    await rig.connect()
+    rig.engine.stopError = .command("the engine did not answer")
+    await #expect(throws: EngineError.command("the engine did not answer")) { try await supervisor.stop() }
+    #expect(rig.engine.live.count == 1)
+
+    rig.engine.stopError = nil
+    let paused = await supervisor.tick() // the supervisor tries the pause again
+    #expect(rig.engine.live.isEmpty)
+    #expect(rig.github.deleted == [101]) // with its registration
+    #expect(paused.state == .stopped)
+    #expect(rig.engine.runs.count == 1)
+}
+
+@Test(.timeLimit(.minutes(1))) func aRemoveThatCouldNotStopTheContainerLeavesARunnerResumeCanStart() async throws {
+    let rig = Rig()
+    let supervisor = rig.supervisor()
+    _ = await rig.launched(supervisor)
+    await rig.connect()
+    rig.engine.stopError = .command("the engine did not answer")
+    await #expect(throws: EngineError.command("the engine did not answer")) {
+        _ = try await supervisor.remove(deleteFolder: false)
+    }
+
+    rig.engine.stopError = nil
+    let paused = await supervisor.tick() // paused, so its waiting container is stopped now
+    #expect(paused.state == .stopped)
+    #expect(rig.engine.live.isEmpty)
+    #expect(rig.github.deleted == [101])
+
+    try await supervisor.start() // Resume
+    let resumed = await rig.launched(supervisor)
+    #expect(resumed.details.isolated?.containerID == "helmr-acme-site-1a2b3c4d")
+    #expect(rig.engine.runs.count == 2 && rig.engine.live.count == 1)
+}
