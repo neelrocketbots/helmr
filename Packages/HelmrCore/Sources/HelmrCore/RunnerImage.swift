@@ -1,11 +1,11 @@
 import CryptoKit
 import Foundation
 
+private final class BundleToken {}
+
 /// The isolated runners' image: GitHub's runner for Linux on arm64, built locally from the
 /// Containerfile Helmr ships. Tagged `helmr-runner:<runner version>-<hash of the Containerfile>`,
 /// so a new runner release or a changed Containerfile is a new tag, and so a new build.
-private final class BundleToken {}
-
 public struct RunnerImage: Sendable, Equatable {
     public static let repository = "helmr-runner"
 
