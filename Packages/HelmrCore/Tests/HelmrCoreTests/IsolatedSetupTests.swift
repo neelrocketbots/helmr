@@ -1,0 +1,78 @@
+import Foundation
+import Testing
+@testable import HelmrCore
+@testable import HelmrTestSupport
+
+private final class Steps: @unchecked Sendable {
+    private let lock = NSLock()
+    private var recorded: [IsolatedSetup.Step] = []
+    private var states: [RunnerState] = []
+    private var removedCount = 0
+    func add(_ step: IsolatedSetup.Step) { lock.withLock { recorded.append(step) } }
+    var all: [IsolatedSetup.Step] { lock.withLock { recorded } }
+    /// The states the fleet reports, one per check; the last one repeats.
+    func answer(_ list: [RunnerState]) { lock.withLock { states = list } }
+    func next() -> RunnerState? { lock.withLock { states.count > 1 ? states.removeFirst() : states.first } }
+    func removed() { lock.withLock { removedCount += 1 } }
+    var removals: Int { lock.withLock { removedCount } }
+}
+
+private let site = RunnerConfig(owner: "acme", repo: "site", runnerName: "Mac-site", labels: ["site"],
+                                kind: .isolated(IsolatedSettings(engine: .colima, cpus: 4, memoryGB: 8)))
+
+private func services(_ github: FakeGitHub, _ engine: FakeContainerEngine, _ steps: Steps) -> IsolatedSetup.Services {
+    IsolatedSetup.Services(
+        github: github, engine: engine,
+        images: ImageBuilds(contextRoot: FileManager.default.temporaryDirectory.appendingPathComponent("helmr-setup-\(UUID().uuidString)")),
+        containerfile: "FROM ubuntu:24.04\n",
+        add: { _ in }, status: { config in
+            steps.next().map { RunnerStatus(config: config, state: $0, checkedAt: Date()) }
+        },
+        remove: { _ in steps.removed() }, pause: { _ in }, confirmTimeout: 10)
+}
+
+@Test func setupStartsTheEngineBuildsTheImageAndWaitsForTheFirstContainer() async throws {
+    let github = FakeGitHub(), engine = FakeContainerEngine(kind: .colima), steps = Steps()
+    engine.running = false
+    steps.answer([.preparing("x"), .connecting, .online])
+    let policy = try await IsolatedSetup.run(site, services: services(github, engine, steps)) { steps.add($0) }
+    #expect(policy == nil) // private
+    #expect(steps.all == IsolatedSetup.Step.allCases)
+    #expect(engine.calls.first == "start")
+    #expect(engine.builds.count == 1)
+    #expect(github.jitCalls.isEmpty) // the fleet's supervisor registers the first container, not setup
+}
+
+@Test func aPublicRepositoryReturnsItsForkPolicy() async throws {
+    let github = FakeGitHub(), engine = FakeContainerEngine(kind: .colima), steps = Steps()
+    github.repo = .success(RepoInfo(isPrivate: false))
+    github.forkPolicy = .success(.firstTimeContributors)
+    steps.answer([.online])
+    #expect(try await IsolatedSetup.run(site, services: services(github, engine, steps)) { _ in } == .firstTimeContributors)
+}
+
+@Test func anEngineSmallerThanTheLimitsIsRefusedBeforeAnythingIsBuilt() async {
+    let github = FakeGitHub(), engine = FakeContainerEngine(kind: .colima), steps = Steps()
+    engine.capacityAnswer = (cpus: 2, memoryGB: 2)
+    await #expect(throws: IsolatedSetup.Failure.engineTooSmall(
+        "Colima gives containers at most 2 CPUs and 2 GB of memory. Lower the limits in Advanced, or give Colima more in its settings.")) {
+        try await IsolatedSetup.run(site, services: services(github, engine, steps)) { _ in }
+    }
+    #expect(engine.builds.isEmpty)
+}
+
+@Test func aFirstContainerThatNeverConnectsTakesTheRunnerOutAgain() async {
+    let github = FakeGitHub(), engine = FakeContainerEngine(kind: .colima), steps = Steps()
+    steps.answer([.connecting, .needsAttention("Three containers in a row stopped before connecting to GitHub.")])
+    await #expect(throws: IsolatedSetup.Failure.notConnected("Three containers in a row stopped before connecting to GitHub.")) {
+        try await IsolatedSetup.run(site, services: services(github, engine, steps)) { _ in }
+    }
+    #expect(steps.removals == 1)
+
+    let slow = Steps()
+    slow.answer([.connecting])
+    await #expect(throws: IsolatedSetup.Failure.notConnected("The first container did not connect to GitHub within 0 minutes.")) {
+        try await IsolatedSetup.run(site, services: services(github, engine, slow)) { _ in }
+    }
+    #expect(slow.removals == 1)
+}
