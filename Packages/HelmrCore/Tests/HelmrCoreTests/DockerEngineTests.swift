@@ -92,7 +92,7 @@ private func engine(_ kind: EngineKind = .colima, context: String = "colima", co
     let commands = FakeCommands()
     try await engine(context: "colima-work", commands: commands).start()
     #expect(commands.calls.map(\.executable) == ["/opt/homebrew/bin/colima", "/opt/homebrew/bin/colima"])
-    #expect(commands.calls.map(\.arguments) == [["start", "--profile", "work"], ["status", "--profile", "work"]])
+    #expect(commands.calls.map(\.arguments) == [["start", "--profile", "work", "--activate=false"], ["status", "--profile", "work"]])
     #expect(DockerEngine.colimaProfile(context: "colima") == "default")
 }
 
@@ -166,4 +166,12 @@ private func engine(_ kind: EngineKind = .colima, context: String = "colima", co
     }
     commands.result = CommandResult(exitCode: 3)
     await #expect(throws: EngineError.command("exit code 3")) { try await engine(commands: commands).inspect("c1") }
+}
+
+@Test func followsALogInTheNamedContext() async throws {
+    let launcher = FakeLauncher()
+    _ = try await engine(.orbStack, context: "orbstack", launcher: launcher).follow("c1")
+    let launch = try #require(launcher.launches.first)
+    #expect(launch.executable == "/opt/homebrew/bin/docker")
+    #expect(launch.arguments == ["--context", "orbstack", "logs", "--follow", "c1"])
 }

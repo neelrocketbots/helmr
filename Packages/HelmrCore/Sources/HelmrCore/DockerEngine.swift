@@ -140,9 +140,10 @@ public struct DockerEngine: ContainerEngine {
         switch kind {
         case .colima:
             // The user's own profile, as it is: Helmr never changes an engine's settings.
+            // --activate=false: Helmr never changes the user's current Docker context.
             guard let colima else { throw EngineError.notInstalled }
             let result = try await commands.run(
-                colima, ["start", "--profile", Self.colimaProfile(context: context)],
+                colima, ["start", "--profile", Self.colimaProfile(context: context), "--activate=false"],
                 environment: [:], cwd: nil, timeout: 300)
             guard result.exitCode == 0 else {
                 throw EngineError.notRunning(Phrase.clip(result.stderr.trimmingCharacters(in: .whitespacesAndNewlines), limit: 200))
