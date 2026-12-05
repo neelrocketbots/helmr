@@ -128,10 +128,10 @@ struct LinkText: View {
     var body: some View {
         let lit = prominent || hovering
         Button(action: action) {
-            (Text(text).foregroundStyle(lit ? AnyShapeStyle(Brand.accent) : AnyShapeStyle(.primary))
+            (Text(text).foregroundStyle(lit ? AnyShapeStyle(Brand.accentText) : AnyShapeStyle(.primary))
                 + Text(" ")
                 + Text(Image(systemName: symbol))
-                .foregroundStyle(lit ? AnyShapeStyle(Brand.accent) : AnyShapeStyle(.tertiary)))
+                .foregroundStyle(lit ? AnyShapeStyle(Brand.accentText) : AnyShapeStyle(.tertiary)))
                 .lineLimit(1)
                 .truncationMode(.middle)
                 .contentShape(Rectangle())
@@ -192,7 +192,7 @@ struct QuietButton: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .foregroundStyle(Brand.accent)
+        .foregroundStyle(Brand.accentText)
         .accessibilityLabel(title)
     }
 }

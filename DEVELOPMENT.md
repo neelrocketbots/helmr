@@ -34,6 +34,14 @@ It is untracked. Without it, add `CODE_SIGN_IDENTITY=-` to the `xcodebuild` comm
     # the app icon, the same ship's wheel, into the asset catalog (commit the PNGs it writes)
     HELMR_APP_ICON_DIR="$PWD/App/Assets.xcassets/AppIcon.appiconset" swift test --package-path Packages/HelmrCore --filter rendersTheAppIcon
 
+    # the README screenshots (.github/images), then the website's WebP files from them: cropped to
+    # the card with rounded, transparent corners (needs cwebp: brew install webp)
+    HELMR_SCREENSHOT_DIR="$PWD/.github/images" swift test --package-path Packages/HelmrCore --filter rendersTheReadmeScreenshots
+    swift Scripts/site-screenshots.swift .github/images site/images
+
+    # the social image (site/og.png, 1200x630) from Scripts/og/og.html, after the site screenshots
+    "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" --headless=new --disable-gpu --hide-scrollbars --force-device-scale-factor=1 --virtual-time-budget=4000 --window-size=1200,630 --screenshot="$PWD/site/og.png" "file://$PWD/Scripts/og/og.html"
+
     # idle benchmark: the real fleet and app model, headless, against in-process fakes of
     # GitHub and launchd; reports CPU, memory, wake-ups and panel build time against the
     # performance budgets. Takes the given minutes plus a few seconds. Run it from the repo root.
