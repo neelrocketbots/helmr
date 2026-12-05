@@ -78,6 +78,8 @@ public actor IsolatedSupervisor: RunnerSupervising {
     /// How many issued ids the file keeps.
     private static let issuedKept = 50
     private var ready: (release: RunnerRelease, image: RunnerImage)?
+    /// Try Again asked: the next check first makes sure the engine runs and still has `ready`'s image.
+    private var checkReady = false
     private var preparing: Task<Void, Never>?
     private var preparingReason: String?
     private var releaseCheckedAt: Date?
@@ -153,6 +155,7 @@ public actor IsolatedSupervisor: RunnerSupervising {
         guard !intent.removed else { return currentSnapshot() }
         attention = nil
         failuresInARow = 0
+        checkReady = true
         schedule.askAtNextTick()
         return await run(forceRemote: true)
     }
@@ -170,6 +173,10 @@ public actor IsolatedSupervisor: RunnerSupervising {
         }
         await enforceLimits(at: current)
         await finishEndedContainers()
+        if checkReady {
+            checkReady = false
+            if let tag = ready?.image.tag, !(await canStart(from: tag)) { ready = nil }
+        }
         if intent.userStopped, !intent.removed {
             // A Pause whose stop failed is tried again here.
             do { try await stopWaitingContainer() } catch { passingProblem = engineProblem(error) }
@@ -282,6 +289,11 @@ public actor IsolatedSupervisor: RunnerSupervising {
             if case .runner(let listed) = remote, listed.id == finished.runnerID { remote = .missing }
             if connected {
                 failuresInARow = 0
+            } else if let tag = ready?.image.tag, !(await canStart(from: tag)) {
+                // The engine stopped, or lost the image: not the container's fault. The next check
+                // prepares again, which starts the engine or builds the image.
+                ready = nil
+                failuresInARow = 0
             } else {
                 failuresInARow += 1
                 if failuresInARow >= Self.failuresBeforeAttention {
@@ -292,6 +304,12 @@ public actor IsolatedSupervisor: RunnerSupervising {
                 }
             }
         }
+    }
+
+    /// The engine runs and has the image `tag`.
+    private func canStart(from tag: String) async -> Bool {
+        guard await engine.isRunning() else { return false }
+        return (try? await engine.imageExists(tag)) == true
     }
 
     /// Once, after Helmr launches: deletes stopped containers, adopts the one running a job, and

@@ -52,9 +52,14 @@ private func collect(_ attachment: any ContainerAttachment) async -> [String] {
     #expect(await follow.exitCode() == 0)
     #expect(try await engine.containers(labelled: "r").map(\.id) == ["c2"])
     #expect(try await engine.containers(labelled: "other").isEmpty)
-    await #expect(throws: EngineError.command("no image missing")) {
-        _ = try await engine.run(ContainerSpec(name: "c3", image: "missing", labels: [:], environment: [:], cpus: 1, memoryGB: 1))
-    }
+    // A run the engine cannot serve exits at once and makes no container, as the real CLIs do.
+    let noImage = try await engine.run(ContainerSpec(name: "c3", image: "missing", labels: [:], environment: [:],
+                                                     cpus: 1, memoryGB: 1))
+    #expect(await noImage.exitCode() == 125)
+    engine.running = false
+    let stopped = try await engine.run(spec)
+    #expect(await stopped.exitCode() == 1)
+    #expect(engine.all.map(\.id) == ["c2"])
 }
 
 @Test func engineErrorsNameTheEngine() {

@@ -623,3 +623,66 @@ private extension RunnerState {
     #expect(await until { await supervisor.tick().state == .stopped })
     #expect(rig.engine.runs.count == 1)
 }
+
+/// Ticks until a container waits for a job and the engine has it, or the runner needs the user.
+private func settled(_ rig: Rig, _ supervisor: IsolatedSupervisor) async -> Snapshot {
+    var last = await supervisor.tick()
+    let done = await until {
+        last = await supervisor.tick()
+        return (last.details.isolated?.containerID != nil && rig.engine.live.count == 1) || last.state.isAttention
+    }
+    #expect(done)
+    return last
+}
+
+@Test(.timeLimit(.minutes(1))) func anEngineThatStoppedIsStartedAgainNotCountedAsFailures() async {
+    let rig = Rig()
+    let supervisor = rig.supervisor()
+    _ = await rig.launched(supervisor)
+    await rig.connect()
+    // The user quits the engine: the waiting container goes with it.
+    rig.engine.running = false
+    rig.github.runnerResult = .success(nil)
+    rig.engine.exit("helmr-acme-site-1a2b3c4d", code: 137)
+
+    let snapshot = await settled(rig, supervisor)
+    #expect(snapshot.attention == nil)
+    #expect(rig.engine.calls.filter { $0 == "start" }.count == 1) // the next preparation started it
+    #expect(rig.engine.live.count == 1)
+    #expect(rig.github.jitCalls.count <= 3) // the waiting one, at most one that met the stopped engine, the new one
+}
+
+@Test(.timeLimit(.minutes(1))) func anImageThatVanishedIsBuiltAgainNotCountedAsFailures() async {
+    let rig = Rig()
+    let supervisor = rig.supervisor()
+    _ = await rig.launched(supervisor)
+    await rig.connect()
+    // The image store is pruned while the container waits; then the container ends.
+    rig.engine.images = []
+    rig.github.runnerResult = .success(nil)
+    rig.engine.exit("helmr-acme-site-1a2b3c4d", code: 0)
+
+    let snapshot = await settled(rig, supervisor)
+    #expect(snapshot.attention == nil)
+    #expect(rig.engine.builds.count == 2) // built again
+    #expect(rig.engine.live.count == 1)
+}
+
+@Test(.timeLimit(.minutes(1))) func tryAgainStartsAnEngineThatStoppedAfterTheRunnerNeededTheUser() async {
+    let rig = Rig()
+    let supervisor = rig.supervisor()
+    _ = await rig.launched(supervisor)
+    for _ in 1...3 { // three containers that never connect
+        rig.clock.advance(IsolatedSupervisor.connectTimeout + 1)
+        _ = await supervisor.tick()
+    }
+    #expect(await supervisor.tick().attention == .containerFailing)
+    rig.engine.running = false // and then the engine stops
+
+    let registrations = rig.github.jitCalls.count
+    _ = await supervisor.reRegisterNow() // Try Again
+    let snapshot = await settled(rig, supervisor)
+    #expect(snapshot.attention == nil)
+    #expect(rig.engine.calls.filter { $0 == "start" }.count == 1)
+    #expect(rig.github.jitCalls.count == registrations + 1) // none spent on the stopped engine
+}

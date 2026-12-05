@@ -173,12 +173,18 @@ final class FakeContainerEngine: ContainerEngine, @unchecked Sendable {
         with { _ = $0.images.remove(tag) }
     }
 
+    /// Like the real engines' CLIs, a run the engine cannot serve still starts the CLI, which
+    /// exits at once and makes no container: 1 when the engine is stopped, 125 when the image is
+    /// missing. `runError` stands for a CLI that could not be started at all.
     func run(_ spec: ContainerSpec) async throws -> any ContainerAttachment {
         record("run \(spec.name)")
-        guard running else { throw EngineError.notRunning("") }
         if let runError { throw runError }
-        guard images.contains(spec.image) else { throw EngineError.command("no image \(spec.image)") }
         let attachment = FakeAttachment()
+        guard running, images.contains(spec.image) else {
+            attachment.emit(running ? "Unable to find image '\(spec.image)' locally" : "Cannot connect to the engine")
+            attachment.end(running ? 125 : 1)
+            return attachment
+        }
         with {
             $0.runs.append(spec)
             $0.containers[spec.name] = ContainerInfo(id: spec.name, labels: spec.labels, state: .running)
