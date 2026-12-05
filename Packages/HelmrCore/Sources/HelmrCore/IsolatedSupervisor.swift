@@ -138,6 +138,10 @@ public actor IsolatedSupervisor: RunnerSupervising {
     }
 
     private var engineKey: String { ImageBuilds.engineKey(settings) }
+    /// In `ImageBuilds`, the runner's service label holds the image its newest container started
+    /// from, and this key the image it prepared, so no runner deletes an image another one is
+    /// about to start from.
+    private var preparedKey: String { config.serviceLabel + " ready" }
 
     // MARK: Tick
 
@@ -369,7 +373,8 @@ public actor IsolatedSupervisor: RunnerSupervising {
             passingProblem = engineProblem(error)
             return
         }
-        // The container before this one is deleted: an image only it used is unused now.
+        // The container before this one is deleted: its image goes unless a runner holds it,
+        // started or prepared.
         for unused in await images.use(image.tag, runner: config.serviceLabel, engineKey: engineKey) {
             try? await engine.deleteImage(unused)
         }
@@ -476,8 +481,8 @@ public actor IsolatedSupervisor: RunnerSupervising {
         return .ready(release, image)
     }
 
-    /// The image becomes the runner's when a container starts from it, in `launch`, so the
-    /// waiting container keeps its own image until it is gone.
+    /// A prepared image is held under `preparedKey`; the waiting container's image stays held under
+    /// the service label until the next container starts, in `launch`.
     private func preparationEnded(_ outcome: Preparation) async {
         preparing = nil
         guard !intent.removed else {
@@ -490,6 +495,10 @@ public actor IsolatedSupervisor: RunnerSupervising {
             ready = (release, image)
             preparingReason = nil
             passingProblem = nil
+            // The image prepared before is deleted only if no runner holds it, prepared or started.
+            for unused in await images.use(image.tag, runner: preparedKey, engineKey: engineKey) {
+                try? await engine.deleteImage(unused)
+            }
             wake(0)
         case .failed(let kind, let message):
             preparingReason = nil
@@ -511,7 +520,8 @@ public actor IsolatedSupervisor: RunnerSupervising {
     /// `prepared` among them.
     private func dropImages(prepared: String?) async {
         var unused: [String] = []
-        if let prepared { unused += await images.use(prepared, runner: config.serviceLabel, engineKey: engineKey) }
+        if let prepared { unused += await images.use(prepared, runner: preparedKey, engineKey: engineKey) }
+        unused += await images.forget(runner: preparedKey, engineKey: engineKey)
         unused += await images.forget(runner: config.serviceLabel, engineKey: engineKey)
         for tag in Set(unused) { try? await engine.deleteImage(tag) }
     }

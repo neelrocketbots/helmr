@@ -27,10 +27,9 @@ private func until(_ condition: () async -> Bool) async -> Bool {
 }
 
 private final class Rig: Sendable {
-    let config = RunnerConfig(owner: "acme", repo: "Site", runnerName: "Mac-site", labels: ["site"],
-                              kind: .isolated(IsolatedSettings(engine: .colima, cpus: 2, memoryGB: 4)))
+    let config: RunnerConfig
     let github = FakeGitHub()
-    let engine = FakeContainerEngine(kind: .colima)
+    let engine: FakeContainerEngine
     /// Each rig's own home, so the ids one test's supervisor issued never reach another's.
     let home = FileManager.default.temporaryDirectory.appendingPathComponent("helmr-iso-\(UUID().uuidString)")
     let contextRoot = FileManager.default.temporaryDirectory
@@ -41,8 +40,13 @@ private final class Rig: Sendable {
     let wakes = Wakes()
     let containerfile = "FROM ubuntu:24.04\n"
 
-    init() {
-        images = ImageBuilds(contextRoot: contextRoot)
+    /// `other`: a runner for another repository on the same engine, with the same image builds.
+    init(repo: String = "Site", sharingEngineWith other: Rig? = nil) {
+        config = RunnerConfig(owner: "acme", repo: repo, runnerName: "Mac-\(repo.lowercased())",
+                              labels: [repo.lowercased()],
+                              kind: .isolated(IsolatedSettings(engine: .colima, cpus: 2, memoryGB: 4)))
+        engine = other?.engine ?? FakeContainerEngine(kind: .colima)
+        images = other?.images ?? ImageBuilds(contextRoot: contextRoot)
         github.runnerResult = .success(nil) // nothing registered between jobs
     }
 
@@ -393,6 +397,46 @@ private extension RunnerState {
     let containerGone = calls.firstIndex(of: "delete helmr-acme-site-1a2b3c4d")
     let imageGone = calls.firstIndex(of: "deleteImage \(oldTag)")
     #expect(containerGone != nil && imageGone != nil && containerGone! < imageGone!) // only once unused
+}
+
+@Test(.timeLimit(.minutes(1))) func anImageAnotherRunnerPreparedSurvivesARemove() async throws {
+    let a = Rig()
+    let b = Rig(repo: "Other", sharingEngineWith: a)
+    let supervisorA = a.supervisor(), supervisorB = b.supervisor()
+    _ = await a.launched(supervisorA)
+    await a.connect()
+    _ = await b.launched(supervisorB)
+    await b.connect()
+    let oldTag = a.image.tag
+    let newTag = RunnerImage(runnerVersion: "2.339.0", containerfile: a.containerfile).tag
+
+    // A new release: both runners prepare it while their waiting containers keep the old image.
+    for rig in [a, b] {
+        rig.github.linuxRelease = .success(RunnerRelease(version: "2.339.0",
+                                                         assetURL: URL(string: "https://example.test/new")!,
+                                                         sha256: "def456"))
+        rig.clock.advance(IsolatedSupervisor.releaseCheck)
+    }
+    #expect(await until { await supervisorA.tick().details.isolated?.imageTag == newTag })
+    #expect(await until { await supervisorB.tick().details.isolated?.imageTag == newTag })
+    #expect(a.engine.images == [oldTag, newTag])
+
+    // A's container ends and the next starts from the new image; then A is removed.
+    a.github.runnerResult = .success(nil)
+    a.engine.exit("helmr-acme-site-1a2b3c4d", code: 0)
+    #expect(await until { await supervisorA.tick().details.isolated?.containerExitCode == 0 })
+    #expect(a.engine.runs.last?.image == newTag)
+    #expect(try await supervisorA.remove(deleteFolder: false) == .deregistered)
+    #expect(a.engine.images.contains(newTag)) // B has prepared it
+
+    // B's container ends; the next starts from the image B prepared, with no build.
+    b.github.runnerResult = .success(nil)
+    b.engine.exit("helmr-acme-other-1a2b3c4d", code: 0)
+    #expect(await until { await supervisorB.tick().details.isolated?.containerExitCode == 0 })
+    #expect(b.engine.runs.last?.name == "helmr-acme-other-1a2b3c4d" && b.engine.runs.last?.image == newTag)
+    #expect(b.engine.live.count == 1)
+    #expect(b.engine.builds.count == 2) // the old image and the new, once each
+    #expect(b.engine.images == [newTag]) // the old one goes once no runner holds it
 }
 
 @Test(.timeLimit(.minutes(1))) func aFailedRebuildKeepsTheWorkingImage() async {
