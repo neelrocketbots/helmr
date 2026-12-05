@@ -610,10 +610,11 @@ public actor IsolatedSupervisor: RunnerSupervising {
         try await stopWaitingContainer()
     }
 
-    /// Stops the container if it waits for a job, and deletes its registration. One running a job
-    /// finishes it.
+    /// Stops the container if it waits for a job, and deletes its registration. One the console or
+    /// GitHub's latest answer calls busy is left to finish its job.
     private func stopWaitingContainer() async throws {
         guard let running, running.jobStartedAt == nil, feed.snapshot.currentJob == nil else { return }
+        if case .runner(let listed) = remote, listed.id == running.runnerID, listed.busy { return }
         try await engine.stop(running.id)
         await running.watcher.value
         await finishEndedContainers()

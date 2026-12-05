@@ -603,3 +603,23 @@ private extension RunnerState {
     #expect(resumed.details.isolated?.containerID == "helmr-acme-site-1a2b3c4d")
     #expect(rig.engine.runs.count == 2 && rig.engine.live.count == 1)
 }
+
+@Test(.timeLimit(.minutes(1))) func aPauseLeavesAContainerGitHubCallsBusy() async throws {
+    let rig = Rig()
+    let supervisor = rig.supervisor()
+    _ = await rig.launched(supervisor)
+    await rig.connect()
+    // GitHub has given it a job; the console has not said so yet.
+    rig.github.runnerResult = .success(RemoteRunner(id: 101, name: "Mac-site", isOnline: true, busy: true))
+    #expect(await supervisor.tick(forceRemote: true).state == .busy(job: nil))
+    try await supervisor.stop()
+    #expect(!rig.engine.calls.contains("stop helmr-acme-site-1a2b3c4d"))
+    #expect(await supervisor.tick(forceRemote: true).state == .busy(job: nil)) // nor does a later check stop it
+    #expect(!rig.engine.calls.contains("stop helmr-acme-site-1a2b3c4d"))
+    #expect(rig.engine.live.count == 1)
+
+    rig.github.runnerResult = .success(nil)
+    rig.engine.exit("helmr-acme-site-1a2b3c4d", code: 0)
+    #expect(await until { await supervisor.tick().state == .stopped })
+    #expect(rig.engine.runs.count == 1)
+}
