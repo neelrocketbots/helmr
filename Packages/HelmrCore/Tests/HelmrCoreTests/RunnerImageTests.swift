@@ -15,6 +15,8 @@ private let release = RunnerRelease(version: "2.338.2", assetURL: URL(string: "h
     #expect(RunnerImage(runnerVersion: "2.338.2", containerfile: "FROM ubuntu:24.10\n").tag != image.tag)
     #expect(RunnerImage.runnerVersion(fromTag: image.tag) == "2.338.2")
     #expect(RunnerImage.runnerVersion(fromTag: "ubuntu:24.04") == nil)
+    #expect(RunnerImage.runnerVersion(fromTag: "helmr-runner:latest") == nil)
+    #expect(RunnerImage.runnerVersion(fromTag: "helmr-runner:2.338.2") == nil)
 }
 
 @Test func theShippedContainerfileIsLeanAndChecksTheRunner() throws {
@@ -55,6 +57,12 @@ private let release = RunnerRelease(version: "2.338.2", assetURL: URL(string: "h
     async let first: Void = builds.ensure(image, containerfile: "FROM x\n", release: release, on: engine, engineKey: "apple-container")
     await gate.reached()
     async let second: Void = builds.ensure(image, containerfile: "FROM x\n", release: release, on: engine, engineKey: "apple-container")
+    var polls = 0
+    while await builds.waitingCount(image, engineKey: "apple-container") < 2, polls < 100_000 {
+        polls += 1
+        await Task.yield()
+    }
+    #expect(await builds.waitingCount(image, engineKey: "apple-container") == 2)
     gate.open()
     try await first
     try await second
