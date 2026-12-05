@@ -8,11 +8,14 @@ private final class Steps: @unchecked Sendable {
     private var recorded: [IsolatedSetup.Step] = []
     private var states: [RunnerState] = []
     private var removedCount = 0
+    private var addedCount = 0
     func add(_ step: IsolatedSetup.Step) { lock.withLock { recorded.append(step) } }
     var all: [IsolatedSetup.Step] { lock.withLock { recorded } }
     /// The states the fleet reports, one per check; the last one repeats.
     func answer(_ list: [RunnerState]) { lock.withLock { states = list } }
     func next() -> RunnerState? { lock.withLock { states.count > 1 ? states.removeFirst() : states.first } }
+    func added() { lock.withLock { addedCount += 1 } }
+    var additions: Int { lock.withLock { addedCount } }
     func removed() { lock.withLock { removedCount += 1 } }
     var removals: Int { lock.withLock { removedCount } }
 }
@@ -25,7 +28,7 @@ private func services(_ github: FakeGitHub, _ engine: FakeContainerEngine, _ ste
         github: github, engine: engine,
         images: ImageBuilds(contextRoot: FileManager.default.temporaryDirectory.appendingPathComponent("helmr-setup-\(UUID().uuidString)")),
         containerfile: "FROM ubuntu:24.04\n",
-        add: { _ in }, status: { config in
+        add: { _ in steps.added() }, status: { config in
             steps.next().map { RunnerStatus(config: config, state: $0, checkedAt: Date()) }
         },
         remove: { _ in steps.removed() }, pause: { _ in }, confirmTimeout: 10)
@@ -41,6 +44,9 @@ private func services(_ github: FakeGitHub, _ engine: FakeContainerEngine, _ ste
     #expect(engine.calls.first == "start")
     #expect(engine.builds.count == 1)
     #expect(github.jitCalls.isEmpty) // the fleet's supervisor registers the first container, not setup
+    #expect(steps.additions == 1)
+    #expect(engine.runs.isEmpty) // setup starts no container itself
+    #expect(steps.removals == 0)
 }
 
 @Test func aPublicRepositoryReturnsItsForkPolicy() async throws {
@@ -59,6 +65,8 @@ private func services(_ github: FakeGitHub, _ engine: FakeContainerEngine, _ ste
         try await IsolatedSetup.run(site, services: services(github, engine, steps)) { _ in }
     }
     #expect(engine.builds.isEmpty)
+    #expect(steps.additions == 0)
+    #expect(steps.removals == 0)
 }
 
 @Test func aFirstContainerThatNeverConnectsTakesTheRunnerOutAgain() async {
@@ -100,4 +108,14 @@ private final class CancelProbe: @unchecked Sendable {
     _ = await task.result
     #expect(probe.removed == 1)
     #expect(probe.cancelledInside == false)
+}
+
+@Test func aBuildThatFailsNeverHandsOverOrRemovesTheRunner() async {
+    let github = FakeGitHub(), engine = FakeContainerEngine(kind: .colima), steps = Steps()
+    engine.buildError = .command("no space left")
+    await #expect(throws: IsolatedSetup.Failure.self) {
+        try await IsolatedSetup.run(site, services: services(github, engine, steps)) { _ in }
+    }
+    #expect(steps.additions == 0)
+    #expect(steps.removals == 0)
 }
