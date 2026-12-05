@@ -29,7 +29,7 @@ private func engine(_ commands: FakeCommands = FakeCommands(), launcher: FakeLau
     let launch = try #require(launcher.launches.first)
     #expect(launch.executable == "/usr/local/bin/container")
     #expect(launch.arguments == [
-        "run", "--name", "helmr-acme-widget-1a2b3c4d",
+        "run", "--progress", "none", "--name", "helmr-acme-widget-1a2b3c4d",
         "--label", "app.helmr.runner=actions.runner.acme-widget.Mac-widget",
         "--label", "app.helmr.runner-id=23", "--label", "app.helmr.started=1800000000",
         "--cpus", "4", "--memory", "8G", "--init", "--env", "HELMR_JITCONFIG",
@@ -98,6 +98,8 @@ private func engine(_ commands: FakeCommands = FakeCommands(), launcher: FakeLau
     #expect(try await engine(commands).inspect("helmr-acme-widget-1a2b3c4d")?.state == .running)
     commands.result = CommandResult(exitCode: 1, stderr: "Error: container not found")
     #expect(try await engine(commands).inspect("gone") == nil)
+    commands.result = CommandResult(exitCode: 1, stderr: "Error: XPC connection error\n")
+    await #expect(throws: EngineError.command("Error: XPC connection error")) { try await engine(commands).inspect("c1") }
 }
 
 @Test func failuresSayWhatTheCLISaid() async {

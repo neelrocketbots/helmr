@@ -24,7 +24,8 @@ public struct AppleContainerEngine: ContainerEngine {
     // MARK: Command lines
 
     static func runArguments(_ spec: ContainerSpec) -> [String] {
-        var arguments = ["run", "--name", spec.name]
+        // `--progress none`: the CLI would otherwise print "[n/6] ..." lines into the runner log.
+        var arguments = ["run", "--progress", "none", "--name", spec.name]
         for (key, value) in spec.labels.sorted(by: { $0.key < $1.key }) {
             arguments += ["--label", "\(key)=\(value)"]
         }
@@ -151,7 +152,11 @@ public struct AppleContainerEngine: ContainerEngine {
 
     public func inspect(_ id: String) async throws -> ContainerInfo? {
         let result = try await commands.run(executable, ["inspect", id], environment: [:], cwd: nil, timeout: 30)
-        guard result.exitCode == 0 else { return nil }
+        guard result.exitCode == 0 else {
+            let detail = result.stderr.trimmingCharacters(in: .whitespacesAndNewlines)
+            if detail.lowercased().contains("not found") { return nil }
+            throw EngineError.command(detail.isEmpty ? "exit code \(result.exitCode)" : Phrase.clip(detail, limit: 200))
+        }
         return try Self.parseContainers(result.stdout).first { $0.id == id }
     }
 

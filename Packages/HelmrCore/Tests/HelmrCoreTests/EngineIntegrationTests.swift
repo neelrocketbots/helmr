@@ -71,7 +71,7 @@ enum EngineIntegration {
                           environment: ["HELMR_IT_SLEEP": String(sleep)], cpus: 1, memoryGB: 1)
         }
 
-        // 1. A container outlives its CLI process, and `follow` ends when it exits.
+        // 1. A container outlives its CLI process. On container 1.7.1 `follow` does not end when it exits: the test detaches it.
         let first = spec("first", sleep: 15)
         let run = try await engine.run(first)
         let lines = await within(180) { () -> [String] in
@@ -82,7 +82,7 @@ enum EngineIntegration {
             }
             return seen
         }
-        // `container run` prints its own progress lines ("[3/6] Fetching kernel") before the container's output.
+        // A guard: `run` passes `--progress none`, but should the CLI print progress lines anyway, they are not the container's.
         #expect(lines?.filter { !$0.hasPrefix("[") } == ["hello from the build", "ready"], "the build argument and the variable by name reached the container")
         run.detach()
         _ = await run.exitCode()
