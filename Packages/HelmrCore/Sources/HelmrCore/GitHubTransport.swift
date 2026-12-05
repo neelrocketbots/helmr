@@ -30,17 +30,18 @@ public struct GitHubTransport: Sendable {
         self.session = session
     }
 
-    public func send(_ method: String, _ path: String, query: [URLQueryItem] = []) async throws -> Data {
+    /// `body`, when given, is sent as JSON.
+    public func send(_ method: String, _ path: String, query: [URLQueryItem] = [], body: Data? = nil) async throws -> Data {
         do {
-            return try await sendOnce(method, path, query: query)
+            return try await sendOnce(method, path, query: query, body: body)
         } catch GitHubError.unauthorized {
             // The GitHub CLI may have rotated its token. Ask for a fresh one and try once more.
             await invalidateToken()
-            return try await sendOnce(method, path, query: query)
+            return try await sendOnce(method, path, query: query, body: body)
         }
     }
 
-    private func sendOnce(_ method: String, _ path: String, query: [URLQueryItem]) async throws -> Data {
+    private func sendOnce(_ method: String, _ path: String, query: [URLQueryItem], body: Data?) async throws -> Data {
         var components = URLComponents(url: base.appendingPathComponent(path), resolvingAgainstBaseURL: false)!
         if !query.isEmpty { components.queryItems = query }
         let url = components.url!
@@ -51,6 +52,10 @@ public struct GitHubTransport: Sendable {
         request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
         request.setValue("2022-11-28", forHTTPHeaderField: "X-GitHub-Api-Version")
         request.setValue("Helmr", forHTTPHeaderField: "User-Agent")
+        if let body {
+            request.httpBody = body
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        }
         // Never ask anonymously: GitHub would answer 404 for a private repository, and the
         // anonymous rate limit is small. With no credential the user has to sign in.
         guard let token = await token() else { throw GitHubError.unauthorized }

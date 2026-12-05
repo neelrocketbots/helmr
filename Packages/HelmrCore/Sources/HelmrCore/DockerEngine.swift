@@ -1,0 +1,245 @@
+import Foundation
+
+/// Docker Desktop, OrbStack and Colima, through the `docker` CLI and one named Docker context.
+/// They differ only in how they are started and in the context's name. Every container runs in
+/// the engine's one Linux virtual machine.
+public struct DockerEngine: ContainerEngine {
+    public let kind: EngineKind
+    public let context: String
+    /// `docker logs --follow` ends when the container exits (checked by the Docker integration test).
+    public let followEndsWhenContainerExits = true
+
+    private let docker: URL?
+    private let colima: URL?
+    private let commands: any CommandRunning
+    private let launcher: any ProcessLaunching
+    private let fileExists: @Sendable (String) -> Bool
+    private let pause: @Sendable (TimeInterval) async -> Void
+
+    /// `docker` and `colima` are the CLIs' paths, nil when not found (see `DockerCLI.locate`).
+    public init(kind: EngineKind, context: String, docker: URL?, colima: URL?, commands: any CommandRunning,
+                launcher: any ProcessLaunching,
+                fileExists: @escaping @Sendable (String) -> Bool = { FileManager.default.fileExists(atPath: $0) },
+                pause: @escaping @Sendable (TimeInterval) async -> Void = { try? await Task.sleep(for: .seconds($0)) }) {
+        precondition(kind != .appleContainer, "Apple container is AppleContainerEngine")
+        self.kind = kind
+        self.context = context
+        self.docker = docker
+        self.colima = colima
+        self.commands = commands
+        self.launcher = launcher
+        self.fileExists = fileExists
+        self.pause = pause
+    }
+
+    /// `colima` for the default profile, `colima-<profile>` for another.
+    static func colimaProfile(context: String) -> String {
+        context.hasPrefix("colima-") ? String(context.dropFirst("colima-".count)) : "default"
+    }
+
+    // MARK: Command lines
+
+    static func runArguments(_ spec: ContainerSpec) -> [String] {
+        var arguments = ["run", "--name", spec.name]
+        for (key, value) in spec.labels.sorted(by: { $0.key < $1.key }) {
+            arguments += ["--label", "\(key)=\(value)"]
+        }
+        // The CLI must not pass a signal on: Helmr ends it with SIGKILL anyway, but a SIGTERM from
+        // elsewhere would otherwise stop the job.
+        arguments += ["--cpus", String(spec.cpus), "--memory", "\(spec.memoryGB)g", "--init", "--sig-proxy=false"]
+        // The image is always built on this Mac: a missing one fails at once, never pulled from Docker Hub.
+        arguments += ["--pull", "never"]
+        for name in spec.environment.keys.sorted() {
+            arguments += ["--env", name]
+        }
+        arguments.append(spec.image)
+        return arguments
+    }
+
+    static func buildArguments(tag: String, context: URL, arguments: [String: String]) -> [String] {
+        var result = ["build", "--tag", tag, "--file", context.appendingPathComponent("Containerfile").path]
+        for (key, value) in arguments.sorted(by: { $0.key < $1.key }) {
+            result += ["--build-arg", "\(key)=\(value)"]
+        }
+        result.append(context.path)
+        return result
+    }
+
+    // MARK: Parsing
+
+    /// The containers in `docker inspect --type container` output.
+    static func parseInspect(_ json: String) throws -> [ContainerInfo] {
+        struct Container: Decodable {
+            struct Config: Decodable { let Labels: [String: String]? }
+            struct State: Decodable { let Status: String; let ExitCode: Int32? }
+            let Name: String
+            let Config: Config
+            let State: State
+        }
+        let containers: [Container]
+        do {
+            containers = try JSONDecoder().decode([Container].self, from: Data(json.utf8))
+        } catch {
+            throw EngineError.command("unreadable docker inspect output: \(Phrase.clip(json, limit: 120))")
+        }
+        return containers.map { container in
+            let state: ContainerState = switch container.State.Status {
+            case "running": .running
+            case "exited", "dead": .exited(container.State.ExitCode)
+            default: .other(container.State.Status)
+            }
+            let name = container.Name.hasPrefix("/") ? String(container.Name.dropFirst()) : container.Name
+            return ContainerInfo(id: name, labels: container.Config.Labels ?? [:], state: state)
+        }
+    }
+
+    // MARK: ContainerEngine
+
+    private func dockerCall(_ arguments: [String], timeout: TimeInterval = 60) async throws -> CommandResult {
+        guard let docker else { throw EngineError.notInstalled }
+        let result: CommandResult
+        do {
+            result = try await commands.run(docker, ["--context", context] + arguments, environment: [:], cwd: nil,
+                                            timeout: timeout)
+        } catch CommandError.timedOut {
+            throw EngineError.timedOut("docker \(arguments.first ?? "")")
+        }
+        return result
+    }
+
+    private func checked(_ arguments: [String], timeout: TimeInterval = 60) async throws -> CommandResult {
+        let result = try await dockerCall(arguments, timeout: timeout)
+        guard result.exitCode == 0 else {
+            let detail = result.stderr.trimmingCharacters(in: .whitespacesAndNewlines)
+            throw EngineError.command(detail.isEmpty ? "exit code \(result.exitCode)" : Phrase.clip(detail, limit: 200))
+        }
+        return result
+    }
+
+    public func isInstalled() -> Bool {
+        guard docker != nil else { return false }
+        return switch kind {
+        case .dockerDesktop: fileExists("/Applications/Docker.app")
+        case .orbStack: fileExists("/Applications/OrbStack.app")
+        case .colima: colima != nil
+        case .appleContainer: false
+        }
+    }
+
+    public func isRunning() async -> Bool {
+        guard isInstalled() else { return false }
+        if kind == .colima, let colima {
+            let result = try? await commands.run(
+                colima, ["status", "--profile", Self.colimaProfile(context: context)],
+                environment: [:], cwd: nil, timeout: 15)
+            return result?.exitCode == 0
+        }
+        return (try? await dockerCall(["info", "--format", "{{.ServerVersion}}"], timeout: 15))?.exitCode == 0
+    }
+
+    public func start() async throws {
+        guard isInstalled() else { throw EngineError.notInstalled }
+        switch kind {
+        case .colima:
+            // The user's own profile, as it is: Helmr never changes an engine's settings.
+            // --activate=false: Helmr never changes the user's current Docker context.
+            guard let colima else { throw EngineError.notInstalled }
+            let result = try await commands.run(
+                colima, ["start", "--profile", Self.colimaProfile(context: context), "--activate=false"],
+                environment: [:], cwd: nil, timeout: 300)
+            guard result.exitCode == 0 else {
+                throw EngineError.notRunning(Phrase.clip(result.stderr.trimmingCharacters(in: .whitespacesAndNewlines), limit: 200))
+            }
+        case .dockerDesktop, .orbStack:
+            let app = kind == .dockerDesktop ? "Docker" : "OrbStack"
+            _ = try await commands.run(URL(fileURLWithPath: "/usr/bin/open"), ["-g", "-a", app],
+                                       environment: [:], cwd: nil, timeout: 30)
+            // The app answers some seconds after it opens.
+            for _ in 0..<60 {
+                if await isRunning() { return }
+                await pause(2)
+            }
+        case .appleContainer:
+            throw EngineError.notInstalled
+        }
+        guard await isRunning() else { throw EngineError.notRunning("it did not start within two minutes") }
+    }
+
+    /// The engine's virtual machine: every container shares it.
+    public func capacity() async -> (cpus: Int, memoryGB: Int)? {
+        guard let result = try? await checked(["info", "--format", "{{.NCPU}} {{.MemTotal}}"], timeout: 15) else {
+            return nil
+        }
+        let parts = result.stdout.split(whereSeparator: \.isWhitespace)
+        guard parts.count == 2, let cpus = Int(parts[0]), let bytes = Double(parts[1]) else { return nil }
+        return (cpus, Int((bytes / 1_073_741_824).rounded()))
+    }
+
+    public func imageExists(_ tag: String) async throws -> Bool {
+        try await dockerCall(["image", "inspect", tag], timeout: 30).exitCode == 0
+    }
+
+    public func buildImage(tag: String, context: URL, arguments: [String: String]) async throws {
+        _ = try await checked(Self.buildArguments(tag: tag, context: context, arguments: arguments), timeout: 1800)
+    }
+
+    public func deleteImage(_ tag: String) async throws {
+        _ = try await checked(["image", "rm", tag])
+    }
+
+    public func run(_ spec: ContainerSpec) async throws -> any ContainerAttachment {
+        guard let docker else { throw EngineError.notInstalled }
+        return try launcher.launch(docker, ["--context", context] + Self.runArguments(spec), environment: spec.environment)
+    }
+
+    public func follow(_ id: String) async throws -> any ContainerAttachment {
+        guard let docker else { throw EngineError.notInstalled }
+        return try launcher.launch(docker, ["--context", context, "logs", "--follow", id], environment: [:])
+    }
+
+    public func inspect(_ id: String) async throws -> ContainerInfo? {
+        let result = try await dockerCall(["inspect", "--type", "container", id], timeout: 30)
+        guard result.exitCode == 0 else {
+            let detail = result.stderr.trimmingCharacters(in: .whitespacesAndNewlines)
+            let lowered = detail.lowercased()
+            // Only the CLI's own "it does not exist" means gone: any other failure must not make a running container look gone.
+            if lowered.contains("no such container") || lowered.contains("no such object") { return nil }
+            throw EngineError.command(detail.isEmpty ? "exit code \(result.exitCode)" : Phrase.clip(detail, limit: 200))
+        }
+        return try Self.parseInspect(result.stdout).first
+    }
+
+    public func stop(_ id: String) async throws {
+        _ = try await checked(["stop", "--time", "10", id], timeout: 90)
+    }
+
+    public func delete(_ id: String) async throws {
+        _ = try await checked(["rm", id])
+    }
+
+    public func containers(labelled value: String) async throws -> [ContainerInfo] {
+        let names = try await checked(["ps", "--all", "--filter", "label=\(ContainerLabels.runner)=\(value)",
+                                       "--format", "{{.Names}}"])
+            .stdout.split(whereSeparator: \.isNewline).map(String.init)
+        guard !names.isEmpty else { return [] }
+        return try Self.parseInspect(try await checked(["inspect", "--type", "container"] + names).stdout)
+    }
+}
+
+/// Where the `docker` and `colima` command-line programs are.
+public enum DockerCLI {
+    /// The first `docker` found: Homebrew's, then the ones Docker Desktop and OrbStack install.
+    public static func locate(home: URL, isExecutable: (String) -> Bool = { FileManager.default.isExecutableFile(atPath: $0) }) -> URL? {
+        [
+            "/opt/homebrew/bin/docker", "/usr/local/bin/docker",
+            "/Applications/Docker.app/Contents/Resources/bin/docker",
+            home.appendingPathComponent(".orbstack/bin/docker").path,
+            "/Applications/OrbStack.app/Contents/MacOS/xbin/docker",
+        ].first(where: isExecutable).map { URL(fileURLWithPath: $0) }
+    }
+
+    /// `colima` on the Homebrew path.
+    public static func locateColima(isExecutable: (String) -> Bool = { FileManager.default.isExecutableFile(atPath: $0) }) -> URL? {
+        ["/opt/homebrew/bin/colima", "/usr/local/bin/colima"].first(where: isExecutable).map { URL(fileURLWithPath: $0) }
+    }
+}

@@ -1,27 +1,86 @@
 import Foundation
 
-/// What Helmr needs to know about its one runner. Stored as JSON in UserDefaults.
+/// What Helmr needs to know about one runner. Stored as JSON in UserDefaults.
 public struct RunnerConfig: Codable, Sendable, Equatable {
     public var owner: String
     public var repo: String
     public var runnerName: String
-    /// Custom labels only. GitHub adds self-hosted, macOS and ARM64 itself.
+    /// Custom labels only. A runner on this Mac gets self-hosted, macOS and ARM64 from GitHub; an
+    /// isolated one registers with self-hosted, Linux and ARM64 (`registeredLabels`).
     public var labels: [String]
+    /// Stored as `kind` and, for an isolated runner, `isolated`. A config stored before either
+    /// existed decodes as `.host`.
+    public var kind: RunnerKind
 
-    public init(owner: String, repo: String, runnerName: String, labels: [String]) {
+    public init(owner: String, repo: String, runnerName: String, labels: [String], kind: RunnerKind = .host) {
         self.owner = owner
         self.repo = repo
         self.runnerName = runnerName
         self.labels = labels
+        self.kind = kind
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case owner, repo, runnerName, labels, kind, isolated
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        owner = try container.decode(String.self, forKey: .owner)
+        repo = try container.decode(String.self, forKey: .repo)
+        runnerName = try container.decode(String.self, forKey: .runnerName)
+        labels = try container.decode([String].self, forKey: .labels)
+        switch try container.decodeIfPresent(String.self, forKey: .kind) {
+        case nil, "host":
+            kind = .host
+        case "isolated":
+            kind = .isolated(try container.decode(IsolatedSettings.self, forKey: .isolated))
+        case let other?:
+            throw DecodingError.dataCorruptedError(forKey: .kind, in: container,
+                                                   debugDescription: "Unknown runner kind \(other)")
+        }
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(owner, forKey: .owner)
+        try container.encode(repo, forKey: .repo)
+        try container.encode(runnerName, forKey: .runnerName)
+        try container.encode(labels, forKey: .labels)
+        switch kind {
+        case .host:
+            try container.encode("host", forKey: .kind)
+        case .isolated(let settings):
+            try container.encode("isolated", forKey: .kind)
+            try container.encode(settings, forKey: .isolated)
+        }
     }
 
     public var slug: String { "\(owner)-\(repo)" }
     public var repoURL: URL { URL(string: "https://github.com/\(owner)/\(repo)")! }
     public var serviceLabel: String { "actions.runner.\(slug).\(runnerName)" }
 
+    /// The isolated runner's settings; nil for a runner on this Mac.
+    public var isolated: IsolatedSettings? {
+        if case .isolated(let settings) = kind { return settings }
+        return nil
+    }
+
+    /// The labels GitHub adds or Helmr registers besides the custom ones.
+    public var systemLabels: [String] {
+        isolated == nil ? ["self-hosted", "macOS", "ARM64"] : ["self-hosted", "Linux", "ARM64"]
+    }
+
+    /// Every label an isolated runner registers with: the system labels, then the custom ones,
+    /// each once (compared without case).
+    public var registeredLabels: [String] {
+        var seen: Set<String> = []
+        return (systemLabels + labels).filter { seen.insert($0.lowercased()).inserted }
+    }
+
     /// Every label a job may ask for and still be picked up by this runner, lowercased.
     public var satisfiedLabels: Set<String> {
-        Set((labels + ["self-hosted", "macOS", "ARM64"]).map { $0.lowercased() })
+        Set((labels + systemLabels).map { $0.lowercased() })
     }
 
     private static let nameCharacters = CharacterSet(

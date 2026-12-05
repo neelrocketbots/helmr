@@ -9,7 +9,8 @@ let package = Package(
         .library(name: "HelmrUI", targets: ["HelmrUI"]),
     ],
     targets: [
-        .target(name: "HelmrCore"),
+        // The isolated runners' Containerfile. Xcode copies the resource bundle into the app.
+        .target(name: "HelmrCore", resources: [.copy("Resources/Containerfile")]),
         .target(name: "HelmrUI", dependencies: ["HelmrCore"]),
         // Fakes shared by both test targets. Not part of any product, so the app never links it.
         .target(name: "HelmrTestSupport", dependencies: ["HelmrCore"]),

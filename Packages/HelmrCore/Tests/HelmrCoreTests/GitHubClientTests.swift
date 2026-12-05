@@ -134,3 +134,97 @@ extension GitHubStubTests {
         }
     }
 }
+
+/// The body of a request a URLProtocol saw: URLSession hands it over as a stream.
+func requestBody(_ request: URLRequest) -> Data {
+    if let body = request.httpBody { return body }
+    guard let stream = request.httpBodyStream else { return Data() }
+    stream.open()
+    defer { stream.close() }
+    var data = Data()
+    var buffer = [UInt8](repeating: 0, count: 4096)
+    while stream.hasBytesAvailable {
+        let read = stream.read(&buffer, maxLength: buffer.count)
+        guard read > 0 else { break }
+        data.append(buffer, count: read)
+    }
+    return data
+}
+
+extension GitHubStubTests {
+    @Suite struct IsolatedRunnerAPITests {
+        private func client(_ routes: [String: StubProtocol.Reply]) -> GitHubClient {
+            StubProtocol.routes = routes
+            StubProtocol.seen = []
+            let configuration = URLSessionConfiguration.ephemeral
+            configuration.protocolClasses = [StubProtocol.self]
+            return GitHubClient(owner: "acme", repo: "widget", token: { "secret-token" },
+                                session: URLSession(configuration: configuration))
+        }
+
+        /// GitHub's example answer from its OpenAPI description, with the runner's name changed.
+        private let created = #"""
+        {"runner": {"id": 23, "name": "Mac-widget", "os": "unknown", "status": "offline", "busy": false,
+          "labels": [{"id": 5, "name": "self-hosted", "type": "read-only"},
+                     {"id": 7, "name": "Linux", "type": "read-only"},
+                     {"id": 20, "name": "ARM64", "type": "read-only"},
+                     {"id": 21, "name": "widget", "type": "custom"}]},
+         "encoded_jit_config": "abc123"}
+        """#
+
+        @Test func generatesAJustInTimeConfiguration() async throws {
+            let api = client(["POST /repos/acme/widget/actions/runners/generate-jitconfig": .init(status: 201, body: created)])
+            let config = try await api.generateJITConfig(name: "Mac-widget", labels: ["self-hosted", "Linux", "ARM64", "widget"])
+            #expect(config == JITConfig(runnerID: 23, encoded: "abc123"))
+
+            let request = try #require(StubProtocol.seen.first)
+            #expect(request.value(forHTTPHeaderField: "Content-Type") == "application/json")
+            let sent = try #require(try JSONSerialization.jsonObject(with: requestBody(request)) as? [String: Any])
+            #expect(sent["name"] as? String == "Mac-widget")
+            #expect(sent["runner_group_id"] as? Int == 1)
+            #expect(sent["labels"] as? [String] == ["self-hosted", "Linux", "ARM64", "widget"])
+            #expect(sent["work_folder"] as? String == "_work")
+        }
+
+        @Test func aNameInUseIsAConflict() async {
+            let api = client(["POST /repos/acme/widget/actions/runners/generate-jitconfig":
+                .init(status: 409, body: #"{"message": "Already exists - A runner with the name Mac-widget already exists."}"#)])
+            await #expect(throws: GitHubError.http(409)) {
+                try await api.generateJITConfig(name: "Mac-widget", labels: ["self-hosted"])
+            }
+        }
+
+        @Test func readsTheForkApprovalPolicy() async throws {
+            let path = "GET /repos/acme/widget/actions/permissions/fork-pr-contributor-approval"
+            for (value, policy) in [("first_time_contributors_new_to_github", ForkApprovalPolicy.firstTimeContributorsNewToGitHub),
+                                    ("first_time_contributors", .firstTimeContributors),
+                                    ("all_external_contributors", .allExternalContributors),
+                                    ("something_new", .unknown)] {
+                let api = client([path: .init(body: #"{"approval_policy": "\#(value)"}"#)])
+                #expect(try await api.forkApprovalPolicy() == policy)
+            }
+            #expect(try await client([path: .init(status: 404, body: #"{"message": "Not Found"}"#)]).forkApprovalPolicy() == .unknown)
+            await #expect(throws: GitHubError.unauthorized) { try await client([path: .init(status: 401)]).forkApprovalPolicy() }
+        }
+
+        @Test func onlyAllExternalContributorsIsStrongEnough() {
+            #expect(!ForkApprovalPolicy.allExternalContributors.isWeakerThanAllExternal)
+            #expect(ForkApprovalPolicy.firstTimeContributors.isWeakerThanAllExternal)
+            #expect(ForkApprovalPolicy.firstTimeContributorsNewToGitHub.isWeakerThanAllExternal)
+            #expect(ForkApprovalPolicy.unknown.isWeakerThanAllExternal)
+        }
+
+        @Test func readsTheLatestLinuxRelease() async throws {
+            let body = #"""
+            {"tag_name": "v2.338.2", "assets": [
+              {"name": "actions-runner-linux-x64-2.338.2.tar.gz", "browser_download_url": "https://example.test/linux-x64", "digest": "sha256:00"},
+              {"name": "actions-runner-linux-arm64-2.338.2.tar.gz", "browser_download_url": "https://example.test/linux-arm64", "digest": "sha256:9F8E"},
+              {"name": "actions-runner-osx-arm64-2.338.2.tar.gz", "browser_download_url": "https://example.test/osx-arm64", "digest": "sha256:25A0"}]}
+            """#
+            let api = client(["GET /repos/actions/runner/releases/latest": .init(body: body)])
+            #expect(try await api.latestLinuxRunnerRelease() == RunnerRelease(
+                version: "2.338.2", assetURL: URL(string: "https://example.test/linux-arm64")!, sha256: "9f8e"))
+            #expect(try await api.latestRunnerRelease().assetURL.absoluteString == "https://example.test/osx-arm64")
+        }
+    }
+}

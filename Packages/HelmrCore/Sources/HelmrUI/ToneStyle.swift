@@ -27,14 +27,17 @@ public extension FixAction {
         case .explainPublicBlock: "Why Helmr Does This"
         case .checkAgain: "Check Again"
         case .showHistory: "See What Happened"
+        case .startEngine(let engine): "Start \(engine.displayName)"
+        case .installEngine: "How to Install"
+        case .openForkSettings: "Open Settings on GitHub"
         }
     }
 
     /// Fixes that solve the problem are prominent; the ones that only explain are plain.
     var isPrimary: Bool {
         switch self {
-        case .signInAgain, .retry, .start, .resume, .checkAgain: true
-        case .keepAwakeOnBattery, .explainPublicBlock, .showHistory: false
+        case .signInAgain, .retry, .start, .resume, .checkAgain, .startEngine: true
+        case .keepAwakeOnBattery, .explainPublicBlock, .showHistory, .installEngine, .openForkSettings: false
         }
     }
 }

@@ -15,11 +15,15 @@ import HelmrCore
         .signInAgain: "Sign In to GitHub Again", .retry: "Try Again", .start: "Start Runner",
         .resume: "Resume", .keepAwakeOnBattery: "Keep Awake on Battery Too",
         .explainPublicBlock: "Why Helmr Does This", .checkAgain: "Check Again",
-        .showHistory: "See What Happened",
+        .showHistory: "See What Happened", .startEngine(.orbStack): "Start OrbStack",
+        .startEngine(.appleContainer): "Start Apple container", .installEngine(.colima): "How to Install",
+        .openForkSettings: "Open Settings on GitHub",
     ]
     for (fix, title) in titles { #expect(fix.title == title) }
     #expect(FixAction.signInAgain.isPrimary && FixAction.start.isPrimary && FixAction.resume.isPrimary)
+    #expect(FixAction.startEngine(.colima).isPrimary)
     #expect(!FixAction.showHistory.isPrimary && !FixAction.explainPublicBlock.isPrimary)
+    #expect(!FixAction.installEngine(.colima).isPrimary && !FixAction.openForkSettings.isPrimary)
 }
 
 @Test func runnerRowsSayWhatTheRunnerIsDoing() {

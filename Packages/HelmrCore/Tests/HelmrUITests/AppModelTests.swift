@@ -289,6 +289,11 @@ import HelmrCore
     await model.pause(id)
     await model.perform(.resume, for: id)
     #expect(rig.settings.pausedRunners.isEmpty)
+
+    await model.perform(.installEngine(.orbStack), for: id)
+    await model.perform(.openForkSettings, for: id)
+    #expect(rig.opened.suffix(2) == [URL(string: "https://orbstack.dev/download")!,
+                                     URL(string: "https://github.com/acme/widget/settings/actions")!])
 }
 
 @MainActor @Test func removeForgetsTheRunnerAndWarnsWhenGitHubWasNotTold() async {
