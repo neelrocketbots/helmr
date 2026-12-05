@@ -113,7 +113,8 @@ public enum IsolatedSetup {
         do {
             try await confirm(config, services: services)
         } catch {
-            await services.remove(config)
+            // Its own task: when setup was cancelled, the cleanup's network calls must still run.
+            await Task { await services.remove(config) }.value
             throw error
         }
         if case .isPublic(let policy) = visibility { return policy ?? .unknown }

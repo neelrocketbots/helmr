@@ -76,3 +76,28 @@ private func services(_ github: FakeGitHub, _ engine: FakeContainerEngine, _ ste
     }
     #expect(slow.removals == 1)
 }
+
+private final class CancelProbe: @unchecked Sendable {
+    private let lock = NSLock()
+    private var calls = 0
+    private var wasCancelled: Bool?
+    func record() { lock.withLock { calls += 1; wasCancelled = Task.isCancelled } }
+    var removed: Int { lock.withLock { calls } }
+    var cancelledInside: Bool? { lock.withLock { wasCancelled } }
+}
+
+@Test func aCancelledSetupStillTakesTheRunnerOutInATaskThatIsNotCancelled() async {
+    let github = FakeGitHub(), engine = FakeContainerEngine(kind: .colima), steps = Steps()
+    steps.answer([.connecting])
+    let probe = CancelProbe()
+    var base = services(github, engine, steps)
+    base.remove = { _ in probe.record() }
+    base.pause = { _ in try await Task.sleep(for: .seconds(60)) }
+    let services = base
+    let task = Task { try await IsolatedSetup.run(site, services: services) { _ in } }
+    try? await Task.sleep(for: .milliseconds(200))
+    task.cancel()
+    _ = await task.result
+    #expect(probe.removed == 1)
+    #expect(probe.cancelledInside == false)
+}
