@@ -97,9 +97,9 @@ public struct Snapshot: Equatable, Sendable {
 /// at login, so an unload alone would last only until then. Start writes the plist again.
 public actor Supervisor {
     /// How often GitHub is asked while something is wrong or still settling.
-    public static let activeInterval: TimeInterval = 60
+    public static let activeInterval = RemoteSchedule.activeInterval
     /// How often GitHub is asked while the runner is healthy.
-    public static let healthyInterval: TimeInterval = 300
+    public static let healthyInterval = RemoteSchedule.healthyInterval
     /// Waits before the second and third re-registration attempts. The first is immediate.
     public static let retryDelays: [TimeInterval] = [60, 300]
 
@@ -111,19 +111,15 @@ public actor Supervisor {
     private let readLog: @Sendable (URL) -> LogSnapshot
     private let now: @Sendable () -> Date
 
-    private var userStopped: Bool
-    /// Counts calls to `stop()`. A `start()` that waited for its turn gives up if a Stop came
-    /// in meanwhile, so the user's last action wins.
-    private var stopCount = 0
-    /// Set by `remove()`: a removed runner is never touched again. Cleared only when the removal
-    /// fails before GitHub was asked, which leaves the runner paused instead.
-    private var removed = false
+    /// Paused or removed. A removed runner is never touched again; `removed` is cleared only when
+    /// the removal fails before GitHub was asked, which leaves the runner paused instead.
+    private var intent: UserIntent
     /// Why the last removal could not delete the registration files, after GitHub was asked.
     /// While set, the runner is removed but not finished with: Start throws, Remove finishes it.
     private var unfinishedRemoval: String?
     private var watchQueue: Bool
     private var remote: RemoteResult = .notAsked
-    private var lastRemoteCheck: Date?
+    private var schedule = RemoteSchedule()
     private var offlineSince: Date?
     private var lostAt: Date?
     private var attempts = 0
@@ -135,7 +131,6 @@ public actor Supervisor {
     private var attemptTimes: [Date] = []
     /// The launchd status read most recently. Read once per tick; never a second time for details.
     private var lastStatus = ServiceStatus.notLoaded
-    private var remoteAnsweredAt: Date?
     private var blockedPublic = false
     /// `SessionCreate` was removed from the plist; the agent must be reloaded to drop it.
     private var reloadOwed = false
@@ -144,20 +139,16 @@ public actor Supervisor {
     private var queuedMatching = 0
     private var events: [SupervisorEvent] = []
     /// A tick, `start()` or `remove()` is running. Only one of them runs at a time.
-    private var working = false
-    private var idleWaiters: [CheckedContinuation<Void, Never>] = []
+    private let turn = OperationTurn()
     private var last: Snapshot?
     private var lastJob: String?
 
     /// How many calls wait in `acquire()` for their turn. Lets tests queue a call behind a tick.
-    var queuedOperationCount: Int { idleWaiters.count }
+    var queuedOperationCount: Int { turn.waiting }
 
     /// The wait before the next GitHub check, given the state the last tick reported.
     public static func interval(after state: RunnerState?) -> TimeInterval {
-        switch state {
-        case .online, .busy, .stopped, .blockedPublicRepo: healthyInterval
-        default: activeInterval
-        }
+        RemoteSchedule.interval(after: state)
     }
 
     public init(config: RunnerConfig, paths: HelmrPaths, github: any GitHubAPI,
@@ -170,7 +161,7 @@ public actor Supervisor {
         self.github = github
         self.service = service
         self.registrar = registrar
-        self.userStopped = userStopped
+        intent = UserIntent(userStopped: userStopped)
         self.watchQueue = watchQueue
         self.readLog = readLog
         self.now = now
@@ -182,31 +173,14 @@ public actor Supervisor {
     }
 
     /// The user paused or removed the runner: nothing may start it.
-    private var abandoned: Bool { userStopped || removed }
-
-    // MARK: One operation at a time
-
-    /// Waits until no tick, start or removal is running, then claims the turn.
-    private func acquire() async {
-        while working {
-            await withCheckedContinuation { idleWaiters.append($0) }
-        }
-        working = true
-    }
-
-    private func release() {
-        working = false
-        let waiters = idleWaiters
-        idleWaiters = []
-        for waiter in waiters { waiter.resume() }
-    }
+    private var abandoned: Bool { intent.abandoned }
 
     /// The last snapshot without its events, which were delivered with it already.
     private func currentSnapshot() -> Snapshot {
         var snapshot = last ?? Snapshot(state: .connecting, events: [], queuedMatchingJobs: queuedMatching,
                                         checkedAt: now())
         snapshot.events = []
-        return removed ? Self.asRemoved(snapshot) : snapshot
+        return intent.removed ? Self.asRemoved(snapshot) : snapshot
     }
 
     /// A removed runner is stopped with its agent unloaded, and needs nothing from the user.
@@ -237,9 +211,8 @@ public actor Supervisor {
 
     private func run(forceRemote: Bool, reRegisterRequested: Bool) async -> Snapshot {
         // A second call arriving at an `await` of a running tick returns at once.
-        if working || removed { return currentSnapshot() }
-        working = true
-        defer { release() }
+        if intent.removed || !turn.take() { return currentSnapshot() }
+        defer { turn.release() }
         tickAttention = nil
 
         if (try? service.repairSessionCreate(config)) == true {
@@ -252,12 +225,9 @@ public actor Supervisor {
         // The log knows first when a job starts or ends; GitHub's "busy" would be stale otherwise.
         let jobChanged = log.currentJob != lastJob
         lastJob = log.currentJob
-        let interval = Self.interval(after: last?.state)
-        let due = lastRemoteCheck.map { current.timeIntervalSince($0) >= interval } ?? true
-        if forceRemote || jobChanged || due {
-            lastRemoteCheck = current
+        if schedule.claim(at: current, after: last?.state, force: forceRemote || jobChanged) {
             await refreshRemote()
-            remoteAnsweredAt = current
+            schedule.answered(at: current)
         }
 
         if case .runner(let runner) = remote, !runner.isOnline {
@@ -269,7 +239,7 @@ public actor Supervisor {
         var state: RunnerState
         if blockedPublic {
             state = await keepPublicRunnerStopped()
-        } else if userStopped {
+        } else if intent.userStopped {
             state = await keepPausedRunnerStopped()
         } else if reRegisterRequested, mayReRegisterOnRequest(log: log) {
             resetRetries()
@@ -282,7 +252,7 @@ public actor Supervisor {
                 if remote == .missing {
                     state = await reRegister(at: current, log: log)
                 } else {
-                    lastRemoteCheck = nil // only the log says so: ask GitHub before touching anything
+                    schedule.askAtNextTick() // only the log says so: ask GitHub before touching anything
                 }
             }
         }
@@ -298,20 +268,20 @@ public actor Supervisor {
             attention: kind,
             details: RunnerDetails(pid: lastStatus.pid, lastExitCode: lastStatus.lastExitCode,
                                    loaded: lastStatus.loaded, remote: remote,
-                                   remoteCheckedAt: remoteAnsweredAt, repairAttempts: attemptTimes))
-        if removed { snapshot = Self.asRemoved(snapshot) }
+                                   remoteCheckedAt: schedule.answeredAt, repairAttempts: attemptTimes))
+        if intent.removed { snapshot = Self.asRemoved(snapshot) }
         events = []
         last = snapshot
         return snapshot
     }
 
     private func resolvedState(log: LogSnapshot, at current: Date) async -> RunnerState {
-        if removed { return .stopped }
+        if intent.removed { return .stopped }
         let status = await service.status(config)
         lastStatus = status
         return StatusResolver.resolve(
             service: status, log: log, remote: remote,
-            userStopped: userStopped, offlineFor: offlineSince.map { current.timeIntervalSince($0) })
+            userStopped: intent.userStopped, offlineFor: offlineSince.map { current.timeIntervalSince($0) })
     }
 
     /// Re-register Now acts only on a fresh answer from GitHub, and never during a job.
@@ -326,7 +296,7 @@ public actor Supervisor {
 
     private func refreshRemote() async {
         do {
-            if try await github.repoInfo().isPrivate == false {
+            if case .isPublic = try await RepositoryCheck.visibility(of: github, readForkPolicy: false) {
                 if !blockedPublic {
                     blockedPublic = true
                     events.append(.repositoryBecamePublic)
@@ -473,7 +443,7 @@ public actor Supervisor {
             lostAt = nil
             resetRetries()
             remote = .notAsked
-            lastRemoteCheck = nil
+            schedule.askAtNextTick()
             // The fresh plist was just loaded, so no reload is owed any more.
             reloadOwed = false
             unloadedForReload = false
@@ -514,12 +484,12 @@ public actor Supervisor {
     /// Waits for a running operation. Starts nothing itself, so a paused or removed runner
     /// stays as it is.
     public func credentialChanged() async {
-        guard !removed else { return }
-        await acquire()
-        defer { release() }
+        guard !intent.removed else { return }
+        await turn.acquire()
+        defer { turn.release() }
         guard attentionKind == .credentialRejected else { return }
         resetRetries()
-        lastRemoteCheck = nil
+        schedule.askAtNextTick()
     }
 
     // MARK: User actions
@@ -529,14 +499,14 @@ public actor Supervisor {
     /// Stop while this call waited.
     public func start() async throws {
         if let unfinishedRemoval { throw SupervisorError.removalUnfinished(unfinishedRemoval) }
-        guard !removed else { return }
-        let stopsBefore = stopCount
-        await acquire()
-        defer { release() }
-        guard !removed, stopCount == stopsBefore else { return }
-        userStopped = false
+        guard !intent.removed else { return }
+        let stopsBefore = intent.stopCount
+        await turn.acquire()
+        defer { turn.release() }
+        guard intent.startStillWanted(stopsBefore: stopsBefore) else { return }
+        intent.userStopped = false
         resetRetries()
-        lastRemoteCheck = nil
+        schedule.askAtNextTick()
         guard !blockedPublic else { return }
         try service.install(config)
         try await loadHonoringIntent()
@@ -549,8 +519,7 @@ public actor Supervisor {
     /// `await` and loads nothing. Unloads the agent and deletes its plist, so the runner stays
     /// stopped across a login. When that fails, every later tick tries again.
     public func stop() async throws {
-        userStopped = true
-        stopCount += 1
+        intent.stop()
         try await service.uninstall(config)
         reloadOwed = false
         unloadedForReload = false
@@ -564,8 +533,7 @@ public actor Supervisor {
     /// tried again. When only the local registration could not be cleared, it throws
     /// `SupervisorError.removalUnfinished`: the runner stays removed, and Remove can finish it.
     public func remove(deleteFolder: Bool) async throws -> GitHubRemoval {
-        removed = true
-        stopCount += 1 // a Start waiting for its turn gives up, even if this removal fails
+        intent.remove() // a Start waiting for its turn gives up, even if this removal fails
         do {
             try await service.uninstall(config)
         } catch {
@@ -574,8 +542,8 @@ public actor Supervisor {
         }
         // A tick in the middle of config.sh may have registered the runner again; let it end
         // (it loads nothing now) so the registration it made is deregistered below.
-        await acquire()
-        defer { release() }
+        await turn.acquire()
+        defer { turn.release() }
         do {
             if await service.status(config).loaded { try await service.uninstall(config) }
         } catch {
@@ -615,8 +583,7 @@ public actor Supervisor {
 
     /// A removal that failed before GitHub was asked: the runner stays, paused.
     private func removalFailed() {
-        removed = false
-        userStopped = true
+        intent.removalFailed()
         reloadOwed = false
         unloadedForReload = false
     }
