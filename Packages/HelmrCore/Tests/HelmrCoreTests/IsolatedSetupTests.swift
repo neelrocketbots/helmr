@@ -100,10 +100,15 @@ private final class CancelProbe: @unchecked Sendable {
     let probe = CancelProbe()
     var base = services(github, engine, steps)
     base.remove = { _ in probe.record() }
-    base.pause = { _ in try await Task.sleep(for: .seconds(60)) }
+    // The first pause is setup waiting for the first container: cancel only then, never on a timer.
+    let (reached, signal) = AsyncStream<Void>.makeStream()
+    base.pause = { _ in
+        signal.yield()
+        try await Task.sleep(for: .seconds(60))
+    }
     let services = base
     let task = Task { try await IsolatedSetup.run(site, services: services) { _ in } }
-    try? await Task.sleep(for: .milliseconds(200))
+    for await _ in reached { break }
     task.cancel()
     _ = await task.result
     #expect(probe.removed == 1)
