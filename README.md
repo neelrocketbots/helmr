@@ -158,10 +158,6 @@ if you pasted a token.
 
 See [DEVELOPMENT.md](DEVELOPMENT.md) for building, running the tests and the project layout.
 
-## Support
-
-Helmr is free and MIT licensed. If it keeps your jobs running, you can [buy me a coffee](https://buymeacoffee.com/neel.actual).
-
 ## Security
 
 To report a vulnerability, see [SECURITY.md](SECURITY.md). Please do not open a public issue.
