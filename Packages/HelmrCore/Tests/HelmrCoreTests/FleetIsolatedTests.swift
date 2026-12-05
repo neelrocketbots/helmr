@@ -39,7 +39,7 @@ private func until(_ condition: () async -> Bool) async {
     }
     #expect(await status()?.runnerVersion == "2.338.2")
     #expect(await status()?.details.pid == nil)
-    #expect(service.calls.allSatisfy { !$0.contains("site") }) // no launch agent for an isolated runner
+    #expect(service.calls.isEmpty) // no launch agent for an isolated runner; the host runner is never refreshed here
 
     engine.latest?.emit("2026-12-05 10:00:00Z: Listening for Jobs")
     engine.latest?.emit("2026-12-05 10:01:00Z: Running job: build")
