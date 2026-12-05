@@ -686,3 +686,36 @@ private func settled(_ rig: Rig, _ supervisor: IsolatedSupervisor) async -> Snap
     #expect(rig.engine.calls.filter { $0 == "start" }.count == 1)
     #expect(rig.github.jitCalls.count == registrations + 1) // none spent on the stopped engine
 }
+
+@Test(.timeLimit(.minutes(1))) func aNameHelmrIssuedThatIsStillOnlineOrNoLongerListedIsTriedAgain() async throws {
+    let rig = Rig()
+    _ = await rig.launched(rig.supervisor()) // runner 101
+    for container in rig.engine.all { // Helmr closes, and its container goes meanwhile
+        try await rig.engine.stop(container.id)
+        try await rig.engine.delete(container.id)
+    }
+    // GitHub still shows runner 101 online for a while after its container went.
+    rig.github.runnerResult = .success(RemoteRunner(id: 101, name: "Mac-site", isOnline: true, busy: false))
+    rig.github.jitAnswers = [.failure(.http(409))]
+    let supervisor = rig.supervisor()
+    var last = await supervisor.tick()
+    #expect(await until {
+        last = await supervisor.tick()
+        return rig.github.jitCalls.count == 2
+    })
+    #expect(last.attention == nil)
+    if case .unknown = last.state {} else { Issue.record("expected a passing problem, got \(last.state)") }
+    #expect(rig.github.deleted.isEmpty) // an online runner is never deleted
+
+    // A 409, then GitHub no longer lists the name: also a passing problem.
+    rig.github.runnerResult = .success(nil)
+    rig.github.jitAnswers = [.failure(.http(409))]
+    last = await supervisor.tick()
+    #expect(rig.github.jitCalls.count == 3)
+    #expect(last.attention == nil)
+    if case .unknown = last.state {} else { Issue.record("expected a passing problem, got \(last.state)") }
+
+    let next = await supervisor.tick() // the next check asks again, and GitHub agrees
+    #expect(next.details.isolated?.containerID == "helmr-acme-site-1a2b3c4d")
+    #expect(rig.engine.live.count == 1 && rig.github.deleted.isEmpty)
+}

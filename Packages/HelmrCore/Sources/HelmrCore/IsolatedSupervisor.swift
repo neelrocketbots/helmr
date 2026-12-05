@@ -39,6 +39,14 @@ public actor IsolatedSupervisor: RunnerSupervising {
         var watcher: Task<Void, Never>
     }
 
+    /// Why GitHub refused a registration with a 409: the name is listed.
+    private enum NameTaken: Error {
+        /// By a runner Helmr did not issue: the user must remove it.
+        case byAnotherRunner
+        /// By Helmr's own runner, still online, or by one GitHub no longer lists: asked again later.
+        case forNow
+    }
+
     private enum Preparation: Sendable {
         case ready(RunnerRelease, RunnerImage)
         /// `kind` nil: a passing problem, tried again at the next check.
@@ -357,12 +365,16 @@ public actor IsolatedSupervisor: RunnerSupervising {
         let jit: JITConfig
         do {
             jit = try await registerForOneJob()
+        } catch NameTaken.byAnotherRunner {
+            attention = (.repairFailed,
+                         "GitHub already lists a runner named \(config.runnerName) that Helmr did not start. Remove it in the repository’s runner settings, then Try Again.")
+            return
+        } catch NameTaken.forNow {
+            passingProblem = "GitHub still lists a runner named \(config.runnerName) from this Mac. Helmr asks again at the next check."
+            return
         } catch let failure as GitHubError {
             if failure == .unauthorized {
                 attention = (.credentialRejected, failure.explanation)
-            } else if failure == .http(409) {
-                attention = (.repairFailed,
-                             "GitHub already lists a runner named \(config.runnerName) that Helmr did not start. Remove it in the repository’s runner settings, then Try Again.")
             } else {
                 passingProblem = failure.explanation
             }
@@ -403,14 +415,15 @@ public actor IsolatedSupervisor: RunnerSupervising {
     }
 
     /// A 409 means GitHub still lists a runner with this name. When it is one Helmr issued and it
-    /// is offline, it is a leftover: deleted, and the registration asked for again.
+    /// is offline, it is a leftover: deleted, and the registration asked for again. One Helmr
+    /// issued that is still online, or one GitHub no longer lists, is asked about again later.
     private func registerForOneJob() async throws -> JITConfig {
         do {
             return try await github.generateJITConfig(name: config.runnerName, labels: config.registeredLabels)
         } catch GitHubError.http(409) {
-            guard let listed = try await github.runner(named: config.runnerName), !listed.isOnline,
-                  issued.contains(listed.id)
-            else { throw GitHubError.http(409) }
+            guard let listed = try await github.runner(named: config.runnerName) else { throw NameTaken.forNow }
+            guard issued.contains(listed.id) else { throw NameTaken.byAnotherRunner }
+            guard !listed.isOnline else { throw NameTaken.forNow }
             try await github.deleteRunner(id: listed.id)
             return try await github.generateJITConfig(name: config.runnerName, labels: config.registeredLabels)
         }
