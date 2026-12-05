@@ -1,4 +1,4 @@
-<p align="center"><img src=".github/images/logo.png" alt="Helmr's app icon: a ship's wheel in dark olive on an ochre rounded square" width="128"></p>
+<p align="center"><img src=".github/images/logo.png" alt="Helmr's app icon: a ship's wheel in dark navy on an ocean-blue rounded square" width="128"></p>
 
 <p align="center">
   <a href="https://github.com/neelrocketbots/helmr/actions/workflows/ci.yml"><img src="https://github.com/neelrocketbots/helmr/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"></a>

@@ -149,7 +149,7 @@ private func rgba(_ image: CGImage) throws -> [UInt8] {
     return bytes
 }
 
-@MainActor @Test func theAppIconIsTheWheelOnOchre() throws {
+@MainActor @Test func theAppIconIsTheWheelOnBlue() throws {
     let image = try #require(MenuBarIcon.appIcon(pixels: 1024))
     #expect(image.width == 1024 && image.height == 1024)
     let bytes = try rgba(image)
@@ -157,17 +157,18 @@ private func rgba(_ image: CGImage) throws -> [UInt8] {
         let i = ((1023 - yFromBottom) * 1024 + x) * 4
         return (bytes[i], bytes[i + 1], bytes[i + 2], bytes[i + 3])
     }
-    func isOlive(_ p: (r: UInt8, g: UInt8, b: UInt8, a: UInt8)) -> Bool { p.a == 255 && p.r < 80 && p.g < 90 && p.b < 80 }
-    func isOchre(_ p: (r: UInt8, g: UInt8, b: UInt8, a: UInt8)) -> Bool { p.a == 255 && p.r > 200 && p.g > 160 && p.b < 150 }
+    // The wheel is navy #0E1B33; the body is a gradient from #5B92F0 (top) to #2A62CC (bottom).
+    func isNavy(_ p: (r: UInt8, g: UInt8, b: UInt8, a: UInt8)) -> Bool { p.a == 255 && p.r < 40 && p.g < 50 && p.b < 80 }
+    func isBlue(_ p: (r: UInt8, g: UInt8, b: UInt8, a: UInt8)) -> Bool { p.a == 255 && p.b > 180 && p.r < 120 && p.g > 80 }
     // Outside the body: transparent.
     #expect(pixel(20, 1000).a == 0)
-    // The wheel is centred at (512, 535) at 41.5 pixels a unit: an olive hub and rim, ochre between
+    // The wheel is centred at (512, 535) at 41.5 pixels a unit: a navy hub and rim, blue between
     // the spokes (which sit at 30, 90, 150... degrees, so 0 degrees falls between two).
-    #expect(isOlive(pixel(512, 535)))
-    #expect(isOlive(pixel(512 + Int(4.9 * 41.5), 535)))
-    #expect(isOchre(pixel(512 + Int(2.5 * 41.5), 535)))
-    // No badge: the lower right of the body, where the old check sat, is plain ochre.
-    #expect(isOchre(pixel(800, 180)))
+    #expect(isNavy(pixel(512, 535)))
+    #expect(isNavy(pixel(512 + Int(4.9 * 41.5), 535)))
+    #expect(isBlue(pixel(512 + Int(2.5 * 41.5), 535)))
+    // No badge: the lower right of the body is plain blue.
+    #expect(isBlue(pixel(800, 180)))
 }
 
 /// Writes the asset catalog's app icon files, and a 1024-pixel preview, into HELMR_APP_ICON_DIR.

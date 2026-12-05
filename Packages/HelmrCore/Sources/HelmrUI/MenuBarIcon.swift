@@ -126,7 +126,7 @@ public enum MenuBarIcon {
         context.restoreGState()
     }
 
-    /// The app icon: the same wheel in olive on an ochre rounded square that follows the macOS icon
+    /// The app icon: the same wheel in navy on an ocean-blue rounded square that follows the macOS icon
     /// grid (an 824-pixel body on a 1024-pixel canvas). At 32 pixels and below it is the bolder
     /// menu bar wheel, and at 64 and below it has no shadow, so it stays legible.
     public static func appIcon(pixels: Int) -> CGImage? {
@@ -142,7 +142,7 @@ public enum MenuBarIcon {
 
         context.saveGState()
         context.setShadow(offset: CGSize(width: 0, height: -12), blur: 28, color: CGColor(gray: 0, alpha: 0.3))
-        context.setFillColor(ochreDeep)
+        context.setFillColor(iconDeep)
         context.addPath(body)
         context.fillPath()
         context.restoreGState()
@@ -150,7 +150,7 @@ public enum MenuBarIcon {
         context.saveGState()
         context.addPath(body)
         context.clip()
-        if let gradient = CGGradient(colorsSpace: space, colors: [ochreLight, ochreDeep] as CFArray, locations: [0, 1]) {
+        if let gradient = CGGradient(colorsSpace: space, colors: [iconLight, iconDeep] as CFArray, locations: [0, 1]) {
             context.drawLinearGradient(gradient, start: CGPoint(x: 512, y: 924), end: CGPoint(x: 512, y: 100), options: [])
         }
         if pixels > 64 {
@@ -166,15 +166,15 @@ public enum MenuBarIcon {
         case ...32: Wheel(rotation: 20, radius: 4.75, rimWidth: 1.45, spokeWidth: 1.20, hub: 1.40, reach: 7.45, grip: 0.96)
         default: Wheel(rotation: 30, radius: 4.90, rimWidth: 1.12, spokeWidth: 0.65, hub: 1.35, reach: 6.90, grip: 0.62)
         }
-        draw(wheel, in: context, color: olive)
+        draw(wheel, in: context, color: iconInk)
         context.endTransparencyLayer()
         context.restoreGState()
         return context.makeImage()
     }
 
-    private static let ochreLight = CGColor(srgbRed: 0xF2 / 255, green: 0xD4 / 255, blue: 0x7E / 255, alpha: 1)
-    private static let ochreDeep = CGColor(srgbRed: 0xDD / 255, green: 0xB7 / 255, blue: 0x57 / 255, alpha: 1)
-    private static let olive = CGColor(srgbRed: 0x2C / 255, green: 0x3D / 255, blue: 0x32 / 255, alpha: 1)
+    private static let iconLight = CGColor(srgbRed: 0x5B / 255, green: 0x92 / 255, blue: 0xF0 / 255, alpha: 1)
+    private static let iconDeep = CGColor(srgbRed: 0x2A / 255, green: 0x62 / 255, blue: 0xCC / 255, alpha: 1)
+    private static let iconInk = CGColor(srgbRed: 0x0E / 255, green: 0x1B / 255, blue: 0x33 / 255, alpha: 1)
 
     /// The app icon's file names in the asset catalog, with their sizes in pixels.
     public static let appIconFiles: [(name: String, pixels: Int)] = [
