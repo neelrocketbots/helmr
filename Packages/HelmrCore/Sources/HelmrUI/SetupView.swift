@@ -136,7 +136,7 @@ public struct SetupView: View {
         } label: {
             HStack {
                 Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
-                    .foregroundStyle(isSelected ? AnyShapeStyle(Brand.accent) : AnyShapeStyle(.tertiary))
+                    .foregroundStyle(isSelected ? AnyShapeStyle(Brand.accentText) : AnyShapeStyle(.tertiary))
                     .accessibilityHidden(true)
                 Text(choice.id).lineLimit(1).truncationMode(.middle)
                 Spacer(minLength: 8)
@@ -192,7 +192,7 @@ public struct SetupView: View {
                 // Inside the line's own box, so no second box around the button.
                 Button(copiedReset == nil ? "Copy" : "Copied") { copy() }
                     .buttonStyle(.borderless)
-                    .foregroundStyle(Brand.accent)
+                    .foregroundStyle(Brand.accentText)
             }
             .padding(10)
             .background(.quaternary, in: RoundedRectangle(cornerRadius: 7))

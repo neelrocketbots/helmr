@@ -1,20 +1,29 @@
 import AppKit
 import SwiftUI
 
-/// Helmr's accent: the ochre of the app icon and the homepage.
+/// Helmr's accent: the ocean blue of the app icon and the homepage.
 ///
 /// Set where a view uses the accent (the prominent button, switches, a selected row, a link),
 /// not around a whole window: a window-wide tint also colours the labels of ordinary bordered
-/// buttons, which the system accent leaves alone. The app's asset catalog has the same colour as
-/// its AccentColor, for what macOS draws itself (focus rings, selection).
+/// buttons, which the system accent leaves alone. The app's asset catalog has the fill as its
+/// AccentColor, for what macOS draws itself (focus rings, selection).
+///
+/// Two blues, because one cannot do both jobs in the dark appearance: the fill is deep enough to
+/// carry white text, and too deep to read as text on the dark panel.
 enum Brand {
-    /// The homepage's ochre in dark mode. In light mode the same hue, deeper: the light ochre on
-    /// white is 1.7:1, too faint for text and for a switch that is on.
-    static let accent = Color(nsColor: dynamic(dark: 0xE8C66B, light: 0x8C6D12, name: "HelmrAccent"))
+    /// The fill: the prominent button, switches, a selection. White on it is 4.75:1 (dark) and
+    /// 5.8:1 (light).
+    static let accentFillColor = dynamic(dark: 0x2F6FDB, light: 0x1F5FD1, name: "HelmrAccent")
 
-    /// Text on an accent fill. Dark ink on the light ochre (9.5:1), as on the homepage's button;
-    /// white on the deep one (4.9:1).
-    static let onAccent = Color(nsColor: dynamic(dark: 0x1B261F, light: 0xFFFFFF, name: "HelmrOnAccent"))
+    /// The accent as text or a symbol: links, the back link, Copy, a selected checkmark. 5.2:1 or
+    /// more on every dark panel grey; in light the fill itself, 4.6:1 or more on every light grey.
+    static let accentTextColor = dynamic(dark: 0x7FB0FF, light: 0x1F5FD1, name: "HelmrAccentText")
+
+    static let accent = Color(nsColor: accentFillColor)
+    static let accentText = Color(nsColor: accentTextColor)
+
+    /// Text on an accent fill.
+    static let onAccent = Color.white
 
     private static func dynamic(dark: Int, light: Int, name: String) -> NSColor {
         NSColor(name: NSColor.Name(name)) { appearance in
