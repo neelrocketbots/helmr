@@ -30,6 +30,30 @@ public struct RunnerRelease: Sendable, Equatable {
     }
 }
 
+/// A just-in-time runner configuration: GitHub registered a runner that takes one job and then
+/// unregisters. `encoded` is what `run.sh --jitconfig` takes; it holds the runner's credentials.
+public struct JITConfig: Sendable, Equatable {
+    /// The id GitHub gave the runner.
+    public var runnerID: Int
+    public var encoded: String
+    public init(runnerID: Int, encoded: String) {
+        self.runnerID = runnerID
+        self.encoded = encoded
+    }
+}
+
+/// Which fork pull requests need a maintainer's approval before their workflows run.
+public enum ForkApprovalPolicy: String, Sendable, Equatable {
+    case firstTimeContributorsNewToGitHub = "first_time_contributors_new_to_github"
+    case firstTimeContributors = "first_time_contributors"
+    case allExternalContributors = "all_external_contributors"
+    /// GitHub did not say (404, or a value Helmr does not know).
+    case unknown
+
+    /// Only "all external contributors" stops every stranger's workflow until someone approves it.
+    public var isWeakerThanAllExternal: Bool { self != .allExternalContributors }
+}
+
 public enum GitHubError: Error, Equatable, Sendable {
     case unauthorized
     case forbidden(String)
@@ -75,8 +99,15 @@ public protocol GitHubAPI: Sendable {
     /// The `runs-on` labels of every queued job in the repository.
     func queuedJobLabels() async throws -> [[String]]
     func latestRunnerRelease() async throws -> RunnerRelease
+    /// The latest runner release for Linux on arm64, for the isolated runners' image.
+    func latestLinuxRunnerRelease() async throws -> RunnerRelease
     /// The job this runner is running right now, with its page on GitHub. nil when idle.
     func currentJob(runnerName: String) async throws -> JobLink?
+    /// Registers a runner for one job, in the repository's default runner group. A name GitHub
+    /// already lists is refused with `GitHubError.http(409)`.
+    func generateJITConfig(name: String, labels: [String]) async throws -> JITConfig
+    /// The repository's fork pull request approval policy. `.unknown` when GitHub answers 404.
+    func forkApprovalPolicy() async throws -> ForkApprovalPolicy
 }
 
 public struct GitHubClient: GitHubAPI {
@@ -97,8 +128,8 @@ public struct GitHubClient: GitHubAPI {
 
     private var repoPath: String { "repos/\(owner)/\(repo)" }
 
-    private func send(_ method: String, _ path: String, query: [URLQueryItem] = []) async throws -> Data {
-        try await transport.send(method, path, query: query)
+    private func send(_ method: String, _ path: String, query: [URLQueryItem] = [], body: Data? = nil) async throws -> Data {
+        try await transport.send(method, path, query: query, body: body)
     }
 
     private func decode<T: Decodable>(_ type: T.Type, _ data: Data) throws -> T {
@@ -162,6 +193,14 @@ public struct GitHubClient: GitHubAPI {
     }
 
     public func latestRunnerRelease() async throws -> RunnerRelease {
+        try await latestRelease(platform: "osx-arm64")
+    }
+
+    public func latestLinuxRunnerRelease() async throws -> RunnerRelease {
+        try await latestRelease(platform: "linux-arm64")
+    }
+
+    private func latestRelease(platform: String) async throws -> RunnerRelease {
         struct Body: Decodable {
             struct Asset: Decodable { let name: String; let browser_download_url: URL; let digest: String? }
             let tag_name: String
@@ -169,7 +208,7 @@ public struct GitHubClient: GitHubAPI {
         }
         let body = try decode(Body.self, try await send("GET", "repos/actions/runner/releases/latest"))
         let version = body.tag_name.hasPrefix("v") ? String(body.tag_name.dropFirst()) : body.tag_name
-        guard let asset = body.assets.first(where: { $0.name == "actions-runner-osx-arm64-\(version).tar.gz" }),
+        guard let asset = body.assets.first(where: { $0.name == "actions-runner-\(platform)-\(version).tar.gz" }),
               let digest = asset.digest, digest.hasPrefix("sha256:")
         else { throw GitHubError.badResponse }
         return RunnerRelease(version: version, assetURL: asset.browser_download_url,
@@ -198,5 +237,34 @@ public struct GitHubClient: GitHubAPI {
             }
         }
         return nil
+    }
+    public func generateJITConfig(name: String, labels: [String]) async throws -> JITConfig {
+        struct Request: Encodable {
+            let name: String
+            let runner_group_id: Int
+            let labels: [String]
+            let work_folder: String
+        }
+        struct Body: Decodable {
+            struct Runner: Decodable { let id: Int }
+            let runner: Runner
+            let encoded_jit_config: String
+        }
+        // Group 1 is the repository's default runner group.
+        let request = try JSONEncoder().encode(Request(name: name, runner_group_id: 1, labels: labels, work_folder: "_work"))
+        let body = try decode(Body.self, try await send(
+            "POST", "\(repoPath)/actions/runners/generate-jitconfig", body: request))
+        return JITConfig(runnerID: body.runner.id, encoded: body.encoded_jit_config)
+    }
+
+    public func forkApprovalPolicy() async throws -> ForkApprovalPolicy {
+        struct Body: Decodable { let approval_policy: String }
+        do {
+            let body = try decode(Body.self, try await send(
+                "GET", "\(repoPath)/actions/permissions/fork-pr-contributor-approval"))
+            return ForkApprovalPolicy(rawValue: body.approval_policy) ?? .unknown
+        } catch GitHubError.notFound {
+            return .unknown
+        }
     }
 }

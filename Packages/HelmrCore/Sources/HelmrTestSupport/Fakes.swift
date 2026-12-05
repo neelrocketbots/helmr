@@ -45,6 +45,15 @@ final class FakeGitHub: GitHubAPI, @unchecked Sendable {
     var duringDelete: (@Sendable () async -> Void)?
     var currentJobResult: JobLink?
     var currentJobCalls = 0
+    /// Answered one per call, in order; when empty, a fresh runner id from 100 up.
+    var jitAnswers: [Result<JITConfig, GitHubError>] = []
+    /// Every just-in-time registration asked for: the name and the labels.
+    var jitCalls: [(name: String, labels: [String])] = []
+    var forkPolicy: Result<ForkApprovalPolicy, GitHubError> = .success(.allExternalContributors)
+    var forkPolicyCalls = 0
+    var linuxRelease: Result<RunnerRelease, GitHubError> = .success(RunnerRelease(
+        version: "2.338.2", assetURL: URL(string: "https://example.test/linux-arm64")!, sha256: "abc123"))
+    var linuxReleaseCalls = 0
 
     func repoInfo() async throws -> RepoInfo { try repo.get() }
     func runner(named name: String) async throws -> RemoteRunner? {
@@ -71,6 +80,23 @@ final class FakeGitHub: GitHubAPI, @unchecked Sendable {
     func queuedJobLabels() async throws -> [[String]] { queued }
     func latestRunnerRelease() async throws -> RunnerRelease {
         RunnerRelease(version: "0", assetURL: URL(string: "https://example.test")!, sha256: "")
+    }
+    func latestLinuxRunnerRelease() async throws -> RunnerRelease {
+        linuxReleaseCalls += 1
+        return try linuxRelease.get()
+    }
+    /// A registration GitHub then lists under the name, offline and idle, as it would.
+    func generateJITConfig(name: String, labels: [String]) async throws -> JITConfig {
+        jitCalls.append((name, labels))
+        let config = jitAnswers.isEmpty
+            ? JITConfig(runnerID: 100 + jitCalls.count, encoded: "JIT-\(jitCalls.count)")
+            : try jitAnswers.removeFirst().get()
+        runnerResult = .success(RemoteRunner(id: config.runnerID, name: name, isOnline: false, busy: false))
+        return config
+    }
+    func forkApprovalPolicy() async throws -> ForkApprovalPolicy {
+        forkPolicyCalls += 1
+        return try forkPolicy.get()
     }
 }
 
