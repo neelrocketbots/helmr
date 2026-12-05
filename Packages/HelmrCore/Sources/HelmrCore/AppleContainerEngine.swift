@@ -25,6 +25,7 @@ public struct AppleContainerEngine: ContainerEngine {
 
     static func runArguments(_ spec: ContainerSpec) -> [String] {
         // `--progress none`: the CLI would otherwise print "[n/6] ..." lines into the runner log.
+        // container 1.7.1 has no option to refuse a pull, so a missing image is looked up in a registry.
         var arguments = ["run", "--progress", "none", "--name", spec.name]
         for (key, value) in spec.labels.sorted(by: { $0.key < $1.key }) {
             arguments += ["--label", "\(key)=\(value)"]

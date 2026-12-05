@@ -36,7 +36,7 @@ private func engine(_ kind: EngineKind = .colima, context: String = "colima", co
     #expect(launch.arguments == [
         "--context", "orbstack", "run", "--name", "helmr-acme-widget-1a2b3c4d",
         "--label", "app.helmr.runner=actions.runner.acme-widget.Mac-widget", "--label", "app.helmr.runner-id=23",
-        "--cpus", "2", "--memory", "6g", "--init", "--sig-proxy=false", "--env", "HELMR_JITCONFIG",
+        "--cpus", "2", "--memory", "6g", "--init", "--sig-proxy=false", "--pull", "never", "--env", "HELMR_JITCONFIG",
         "helmr-runner:2.338.2-0123456789ab",
     ])
     #expect(!launch.arguments.joined(separator: " ").contains("c2VjcmV0"))

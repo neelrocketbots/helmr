@@ -47,6 +47,8 @@ public struct DockerEngine: ContainerEngine {
         // The CLI must not pass a signal on: Helmr ends it with SIGKILL anyway, but a SIGTERM from
         // elsewhere would otherwise stop the job.
         arguments += ["--cpus", String(spec.cpus), "--memory", "\(spec.memoryGB)g", "--init", "--sig-proxy=false"]
+        // The image is always built on this Mac: a missing one fails at once, never pulled from Docker Hub.
+        arguments += ["--pull", "never"]
         for name in spec.environment.keys.sorted() {
             arguments += ["--env", name]
         }
