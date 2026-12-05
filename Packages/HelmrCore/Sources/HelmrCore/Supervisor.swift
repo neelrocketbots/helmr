@@ -5,6 +5,8 @@ public enum SupervisorEvent: Equatable, Sendable {
     case reRegistrationFailed(String)
     case repositoryBecamePublic
     case sessionCreateRemoved
+    /// An isolated runner's container ran past GitHub's 6-hour job limit and Helmr stopped it.
+    case jobStoppedAtTimeLimit
 }
 
 /// What GitHub was told when Helmr removed a runner.
@@ -31,6 +33,36 @@ public enum AttentionKind: String, Sendable, Equatable {
     case cannotStopRunner
     /// Re-registration failed three times for another reason.
     case repairFailed
+    /// An isolated runner's engine is not running, and Helmr could not start it.
+    case engineNotRunning
+    /// An isolated runner's engine is not installed any more.
+    case engineMissing
+    /// An isolated runner's containers failed to connect to GitHub three times in a row.
+    case containerFailing
+}
+
+/// The facts behind an isolated runner's state, for Details and for its answer.
+public struct IsolatedDetails: Sendable, Equatable {
+    public var engine: EngineKind
+    public var dockerContext: String?
+    /// The image the runner's containers start from, once Helmr knows it.
+    public var imageTag: String?
+    /// The container running now: waiting for a job, or running one.
+    public var containerID: String?
+    /// How the last container ended, when the engine said.
+    public var containerExitCode: Int32?
+    /// For a public repository, which fork pull requests need approval. nil for a private one.
+    public var forkApproval: ForkApprovalPolicy?
+
+    public init(engine: EngineKind, dockerContext: String? = nil, imageTag: String? = nil, containerID: String? = nil,
+                containerExitCode: Int32? = nil, forkApproval: ForkApprovalPolicy? = nil) {
+        self.engine = engine
+        self.dockerContext = dockerContext
+        self.imageTag = imageTag
+        self.containerID = containerID
+        self.containerExitCode = containerExitCode
+        self.forkApproval = forkApproval
+    }
 }
 
 /// The facts behind a runner's state, for the panel's Details section.
@@ -49,10 +81,13 @@ public struct RunnerDetails: Sendable, Equatable {
     public var logLine: String?
     /// The runner's own log shows it connected and its requests to GitHub getting through.
     public var listenerPolling: Bool
+    /// Set for an isolated runner, nil for a runner on this Mac.
+    public var isolated: IsolatedDetails?
 
     public init(pid: Int? = nil, lastExitCode: Int? = nil, loaded: Bool = false, remote: RemoteResult = .notAsked,
                 remoteCheckedAt: Date? = nil, repairAttempts: [Date] = [], logLine: String? = nil,
-                listenerPolling: Bool = false) {
+                listenerPolling: Bool = false, isolated: IsolatedDetails? = nil) {
+        self.isolated = isolated
         self.logLine = logLine
         self.listenerPolling = listenerPolling
         self.pid = pid

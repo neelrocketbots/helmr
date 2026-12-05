@@ -309,6 +309,8 @@ public actor Fleet {
             HistoryEntry(date: date, kind: .problem, text: "Could not re-register: \(message)")
         case .repositoryBecamePublic:
             HistoryEntry(date: date, kind: .problem, text: "Stopped: the repository became public")
+        case .jobStoppedAtTimeLimit:
+            HistoryEntry(date: date, kind: .problem, text: "Stopped a job that ran past 6 hours")
         }
     }
 

@@ -216,7 +216,7 @@ public final class AppModel {
                 job: status.job, repairedAt: repairedAt[id], now: now, onACPower: onACPower,
                 keepsAwakeOnBattery: keepAwake && allowOnBattery, formatTime: services.formatTime,
                 attention: status.attention, processRunning: status.details.pid != nil,
-                listenerPolling: status.details.listenerPolling)
+                listenerPolling: status.details.listenerPolling, isolated: status.details.isolated)
             return Runner(status: status, answer: AnswerBuilder.answer(for: status.state, context: context),
                           history: services.history.entries(for: id))
         }
@@ -337,6 +337,11 @@ public final class AppModel {
         case .signInAgain: onSignIn?()
         case .retry: await reRegister(id)
         case .start, .resume: await resume(id)
+        // The isolated runner's Try Again starts its engine first.
+        case .startEngine: await reRegister(id)
+        case .installEngine(let engine): services.open(engine.installURL)
+        case .openForkSettings:
+            if let config = config(id) { services.open(config.repoURL.appendingPathComponent("settings/actions")) }
         case .keepAwakeOnBattery:
             allowOnBattery = true
             keepAwake = true

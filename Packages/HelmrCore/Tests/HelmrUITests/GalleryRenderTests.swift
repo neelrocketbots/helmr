@@ -17,6 +17,7 @@ private func kind(_ state: RunnerState) -> String {
     case .needsAttention: "needsAttention"
     case .unknown: "unknown"
     case .blockedPublicRepo: "blockedPublicRepo"
+    case .preparing: "preparing"
     }
 }
 
