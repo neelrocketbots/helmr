@@ -59,7 +59,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         if smoke {
             // The isolated runners' image recipe is a package resource: it must be in the app.
-            guard RunnerImage.bundledContainerfile() != nil else {
+            // Looked up in the app's own Resources only: the runtime lookup also tries the folder
+            // beside the app (for tests), which would hide a bundling mistake in CI's layout.
+            guard let resources = Bundle.main.resourceURL,
+                  let bundle = Bundle(url: resources.appendingPathComponent("HelmrCore_HelmrCore.bundle")),
+                  bundle.url(forResource: "Containerfile", withExtension: nil) != nil else {
                 FileHandle.standardError.write(Data("Helmr: the Containerfile is missing from the app bundle\n".utf8))
                 exit(1)
             }

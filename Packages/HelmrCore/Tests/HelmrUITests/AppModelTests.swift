@@ -611,19 +611,35 @@ import HelmrCore
     let rig = ModelRig()
     let model = rig.model()
     await model.load()
-    await model.setupAdded(rig.widget)
-    #expect(rig.settings.runners == [rig.widget]) // a quit during the wait leaves it adoptable
+    await model.setupAdded(rig.site)
+    #expect(rig.settings.runners == [rig.site]) // a quit during the wait leaves it adoptable
+    #expect(await rig.fleet.statuses().map(\.config) == [rig.site])
 
-    await model.setupRemoved(rig.widget)
+    await model.setupRemoved(rig.site)
     #expect(rig.settings.runners.isEmpty)
+    #expect(await rig.fleet.statuses().isEmpty)
 }
 
 @MainActor @Test func theNormalAddAfterSetupLeavesExactlyOneEntry() async {
     let rig = ModelRig()
     let model = rig.model()
     await model.load()
+    await model.setupAdded(rig.site)
+    await model.added(rig.site)
+    #expect(rig.settings.runners == [rig.site])
+    #expect(model.runners.map(\.name) == ["site"])
+}
+
+@MainActor @Test func aFailedUndoOfSetupKeepsTheRunnerStoredAndShowsTheError() async {
+    let rig = ModelRig()
+    rig.registrar.configured = true
+    let model = rig.model()
+    await model.load()
     await model.setupAdded(rig.widget)
-    await model.added(rig.widget)
-    #expect(rig.settings.runners == [rig.widget])
-    #expect(model.runners.map(\.name) == ["widget"])
+    rig.service.uninstallError = ServiceError.launchctl("Operation not permitted")
+    await model.setupRemoved(rig.widget)
+    #expect(model.actionError?.contains("Operation not permitted") == true)
+    #expect(rig.settings.runners == [rig.widget]) // the next launch adopts and cleans it
+    #expect(rig.settings.pausedRunners == [rig.widget.serviceLabel])
+    #expect(await rig.fleet.statuses().count == 1)
 }

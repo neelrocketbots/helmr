@@ -161,10 +161,21 @@ public final class AppModel {
         await services.fleet.refresh(config.serviceLabel, forceRemote: true)
     }
 
-    /// Setup failed or was cancelled: the runner leaves the fleet and the settings.
+    /// Setup failed or was cancelled: the runner leaves the fleet and the settings. If the fleet
+    /// cannot remove it, it stays stored and paused, so the next launch adopts and cleans it and
+    /// Remove can be pressed again; the failure is shown as for any removal.
     public func setupRemoved(_ config: RunnerConfig) async {
-        _ = try? await services.fleet.remove(config.serviceLabel, deleteFolder: true)
-        services.settings.remove(config)
+        let id = config.serviceLabel
+        services.settings.setPaused(true, config)
+        await act(on: id) {
+            do {
+                _ = try await services.fleet.remove(id, deleteFolder: true)
+            } catch let error as SupervisorError {
+                services.settings.setRemovalUnfinished(true, config)
+                throw error
+            }
+            services.settings.remove(config)
+        }
     }
 
     /// Supervision resumes after a restart only if Helmr opens at login. It is turned on once,
