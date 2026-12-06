@@ -117,6 +117,10 @@ public enum AnswerBuilder {
         case .updating:
             return Answer(tone: .working, headline: "Yes, in a moment", reason: "The runner is updating itself.", fix: nil)
         case .preparing(let doing):
+            if context.isolated?.waitingForLostJob == true {
+                // GitHub frees the runner by itself, usually within 10 minutes: nothing to fix.
+                return Answer(tone: .working, headline: "Not yet", reason: doing, fix: nil)
+            }
             return Answer(tone: .working, headline: "Yes, in a moment", reason: doing, fix: nil)
         case .registrationLost:
             return Answer(tone: .warning, headline: "Not yet, fixing it",

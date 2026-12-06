@@ -28,6 +28,9 @@ public actor IsolatedSupervisor: RunnerSupervising {
     public static let reattachPoll: TimeInterval = 30
     /// How often Helmr looks for a new runner release, and so a new image.
     public static let releaseCheck: TimeInterval = 6 * 3600
+    /// What the runner page says while GitHub keeps the registration of a container that stopped
+    /// during a job.
+    public static let lostJobWait = "The last container stopped during a job. GitHub keeps the runner until it gives up on that job, usually within 10 minutes. Helmr starts a new container then."
 
     private struct Running {
         var id: String
@@ -52,6 +55,9 @@ public actor IsolatedSupervisor: RunnerSupervising {
         case byAnotherRunner
         /// By Helmr's own runner, still online, or by one GitHub no longer lists: asked again later.
         case forNow
+        /// By Helmr's own runner whose container stopped during a job: GitHub keeps it, busy, and
+        /// refuses to delete it, until it gives up on that job. Asked again later.
+        case heldByLostJob(runnerID: Int)
     }
 
     private enum Preparation: Sendable {
@@ -116,6 +122,10 @@ public actor IsolatedSupervisor: RunnerSupervising {
     private var attention: (kind: AttentionKind, message: String)?
     /// A problem that clears by itself, such as GitHub out of reach.
     private var passingProblem: String?
+    /// The last launch found the name held by a registration whose container stopped during a job.
+    private var waitingForLostJob = false
+    /// The registration whose lost job is recorded in the history already, so it is recorded once.
+    private var lostJobRecorded: Int?
     private var events: [SupervisorEvent] = []
     private var last: Snapshot?
 
@@ -480,9 +490,18 @@ public actor IsolatedSupervisor: RunnerSupervising {
 
     private func launch(at current: Date) async {
         guard let image = ready?.image else { return }
+        waitingForLostJob = false
         let jit: JITConfig
         do {
             jit = try await registerForOneJob()
+        } catch NameTaken.heldByLostJob(let runnerID) {
+            // Not a problem: GitHub frees the name by itself, and the next check asks again.
+            waitingForLostJob = true
+            if lostJobRecorded != runnerID {
+                lostJobRecorded = runnerID
+                events.append(.containerStoppedDuringJob)
+            }
+            return
         } catch NameTaken.byAnotherRunner {
             attention = (.repairFailed,
                          "GitHub already lists a runner named \(config.runnerName) that Helmr did not start. Remove it in the repository’s runner settings, then Try Again.")
@@ -535,14 +554,21 @@ public actor IsolatedSupervisor: RunnerSupervising {
     /// A 409 means GitHub still lists a runner with this name. When it is one Helmr issued and it
     /// is offline, it is a leftover: deleted, and the registration asked for again. One Helmr
     /// issued that is still online, or one GitHub no longer lists, is asked about again later.
+    /// One Helmr issued that is busy had its container stop during a job: GitHub keeps it, and
+    /// refuses to delete it (422), until it gives up on that job, so it is not deleted.
     private func registerForOneJob() async throws -> JITConfig {
         do {
             return try await github.generateJITConfig(name: config.runnerName, labels: config.registeredLabels)
         } catch GitHubError.http(409) {
             guard let listed = try await github.runner(named: config.runnerName) else { throw NameTaken.forNow }
             guard issued.contains(listed.id) else { throw NameTaken.byAnotherRunner }
+            if listed.busy { throw NameTaken.heldByLostJob(runnerID: listed.id) }
             guard !listed.isOnline else { throw NameTaken.forNow }
-            try await github.deleteRunner(id: listed.id)
+            do {
+                try await github.deleteRunner(id: listed.id)
+            } catch GitHubError.http(422) {
+                throw NameTaken.heldByLostJob(runnerID: listed.id)
+            }
             return try await github.generateJITConfig(name: config.runnerName, labels: config.registeredLabels)
         }
     }
@@ -751,6 +777,7 @@ public actor IsolatedSupervisor: RunnerSupervising {
             return log.sessionCreatedAt != nil ? .online : .connecting
         }
         if intent.userStopped { return .stopped }
+        if waitingForLostJob { return .preparing(Self.lostJobWait) }
         if let passingProblem { return .unknown(passingProblem) }
         return .preparing(preparingReason ?? "Starting a fresh container.")
     }
@@ -764,7 +791,8 @@ public actor IsolatedSupervisor: RunnerSupervising {
             isolated: IsolatedDetails(engine: settings.engine, dockerContext: settings.dockerContext,
                                       imageTag: ready?.image.tag, containerID: running?.id,
                                       containerExitCode: lastExitCode, forkApproval: forkPolicy,
-                                      passingProblem: passingProblem))
+                                      passingProblem: passingProblem,
+                                      waitingForLostJob: running == nil && waitingForLostJob))
         var kind: AttentionKind?
         if case .needsAttention = state { kind = attention?.kind }
         let snapshot = Snapshot(state: state, events: events, queuedMatchingJobs: queuedMatching, checkedAt: current,

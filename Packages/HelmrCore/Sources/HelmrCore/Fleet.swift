@@ -380,6 +380,8 @@ public actor Fleet {
             HistoryEntry(date: date, kind: .problem, text: "Stopped: the repository became public")
         case .jobStoppedAtTimeLimit:
             HistoryEntry(date: date, kind: .problem, text: "Stopped a job that ran past 6 hours")
+        case .containerStoppedDuringJob:
+            HistoryEntry(date: date, kind: .problem, text: "A container stopped during a job")
         }
     }
 

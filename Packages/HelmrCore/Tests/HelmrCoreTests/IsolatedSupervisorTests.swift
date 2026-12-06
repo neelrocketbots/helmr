@@ -1162,3 +1162,88 @@ private func settled(_ rig: Rig, _ supervisor: IsolatedSupervisor) async -> Snap
     rig.engine.exit(id, code: 7)
     #expect(await until { await supervisor.tick().details.isolated?.containerExitCode == 7 })
 }
+
+// MARK: A container that stops during a job
+
+private func answer(_ snapshot: Snapshot) -> Answer {
+    AnswerBuilder.answer(for: snapshot.state, context: AnswerContext(
+        job: nil, repairedAt: nil, now: Date(), onACPower: true, keepsAwakeOnBattery: false, formatTime: { _ in "" },
+        attention: snapshot.attention, isolated: snapshot.details.isolated))
+}
+
+@Test(.timeLimit(.minutes(1))) func aContainerThatStopsDuringAJobWaitsForGitHubToGiveUpOnIt() async {
+    let rig = Rig()
+    let supervisor = rig.supervisor()
+    let id = "helmr-acme-site-1a2b3c4d"
+    _ = await rig.launched(supervisor)
+    await rig.connect()
+    await rig.runs("build")
+    // The container dies mid-job. GitHub keeps the job in progress and lists the runner offline and
+    // busy, and refuses to delete a runner that still has a job.
+    rig.github.runnerResult = .success(RemoteRunner(id: 101, name: "Mac-site", isOnline: false, busy: true))
+    rig.github.deleteError = .http(422)
+    let deletes = Wakes()
+    rig.github.duringDelete = { deletes.add(1) }
+    rig.github.jitAnswers = [.failure(.http(409)), .failure(.http(409))]
+    let zeroWakes = rig.wakes.all.filter { $0 == 0 }.count
+    rig.engine.exit(id, code: 137)
+    #expect(await until { rig.wakes.all.filter { $0 == 0 }.count > zeroWakes })
+
+    let waiting = await supervisor.tick()
+    #expect(rig.github.jitCalls.count == 2)
+    #expect(deletes.all.count == 1) // the ended container's own delete; none for the name GitHub holds
+    #expect(waiting.state == .preparing(IsolatedSupervisor.lostJobWait))
+    #expect(waiting.attention == nil)
+    #expect(waiting.details.isolated?.waitingForLostJob == true)
+    #expect(waiting.details.isolated?.passingProblem == nil)
+    #expect(waiting.events == [.containerStoppedDuringJob])
+    let shown = answer(waiting)
+    #expect(shown == Answer(tone: .working, headline: "Not yet", reason: IsolatedSupervisor.lostJobWait, fix: nil))
+
+    // The next check asks again: the same wait, recorded once.
+    let again = await supervisor.tick()
+    #expect(rig.github.jitCalls.count == 3)
+    #expect(again.state == .preparing(IsolatedSupervisor.lostJobWait))
+    #expect(again.events.isEmpty)
+    #expect(deletes.all.count == 1)
+
+    // GitHub gives up on the job and frees the name: the next check starts a container.
+    rig.github.deleteError = nil
+    rig.github.runnerResult = .success(nil)
+    let next = await supervisor.tick()
+    #expect(next.details.isolated?.containerID == id)
+    #expect(next.state == .connecting)
+    #expect(next.details.isolated?.waitingForLostJob == false)
+    #expect(rig.engine.live.count == 1 && rig.engine.runs.count == 2)
+}
+
+@Test(.timeLimit(.minutes(1))) func aRegistrationGitHubWillNotDeleteYetIsTheSameWait() async throws {
+    let rig = Rig()
+    _ = await rig.launched(rig.supervisor()) // runner 101
+    // Helmr closes, and its container dies meanwhile, during a job. GitHub lists runner 101 offline
+    // and idle, but will not delete it until it gives up on the job.
+    for container in rig.engine.all {
+        try await rig.engine.stop(container.id)
+        try await rig.engine.delete(container.id)
+    }
+    rig.github.runnerResult = .success(RemoteRunner(id: 101, name: "Mac-site", isOnline: false, busy: false))
+    rig.github.deleteError = .http(422)
+    rig.github.jitAnswers = [.failure(.http(409))]
+    let supervisor = rig.supervisor() // the same home: Helmr after a relaunch
+    var waiting = await supervisor.tick()
+    #expect(await until {
+        waiting = await supervisor.tick()
+        return rig.github.jitCalls.count == 2
+    })
+    #expect(waiting.state == .preparing(IsolatedSupervisor.lostJobWait))
+    #expect(waiting.attention == nil && waiting.details.isolated?.passingProblem == nil)
+    #expect(waiting.events == [.containerStoppedDuringJob])
+    #expect(answer(waiting).tone != .unknown && answer(waiting).fix == nil)
+    #expect(rig.engine.live.isEmpty)
+
+    rig.github.deleteError = nil
+    rig.github.runnerResult = .success(nil)
+    let next = await supervisor.tick()
+    #expect(next.details.isolated?.containerID == "helmr-acme-site-1a2b3c4d")
+    #expect(rig.engine.runs.last?.labels[ContainerLabels.runnerID] == "103")
+}

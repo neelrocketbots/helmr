@@ -145,6 +145,8 @@ public enum EventText {
         case .jobStoppedAtTimeLimit:
             return ("Helmr stopped a job on \(repo)",
                     "It ran past GitHub’s 6-hour limit for a job, so Helmr stopped its container.")
+        case .containerStoppedDuringJob:
+            return nil // the runner starts again by itself; the answer says why it waits
         }
     }
 

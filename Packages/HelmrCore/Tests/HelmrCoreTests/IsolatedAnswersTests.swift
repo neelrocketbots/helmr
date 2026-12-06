@@ -107,3 +107,13 @@ private func answer(_ state: RunnerState, attention: AttentionKind? = nil, isola
         details: RunnerDetails(isolated: IsolatedDetails(engine: .colima, passingProblem: problem)))
     #expect(!DetailRows.rows(for: status, now: now, formatTime: { _ in "" }).contains { $0.label == "Problem" })
 }
+
+@Test func aRunnerWaitingForGitHubToGiveUpOnALostJobIsNotYetWithoutAFix() {
+    let waiting = answer(.preparing(IsolatedSupervisor.lostJobWait),
+                         isolated: IsolatedDetails(engine: .appleContainer, waitingForLostJob: true))
+    #expect(waiting == Answer(tone: .working, headline: "Not yet", reason: IsolatedSupervisor.lostJobWait, fix: nil))
+    #expect(IsolatedSupervisor.lostJobWait == "The last container stopped during a job. GitHub keeps the runner until it gives up on that job, usually within 10 minutes. Helmr starts a new container then.")
+    #expect(Fleet.historyEntry(for: .containerStoppedDuringJob, at: now)
+        == HistoryEntry(date: now, kind: .problem, text: "A container stopped during a job"))
+    #expect(EventText.notification(for: RunnerEvent(config: site, event: .containerStoppedDuringJob), formatTime: { _ in "" }) == nil)
+}

@@ -7,6 +7,9 @@ public enum SupervisorEvent: Equatable, Sendable {
     case sessionCreateRemoved
     /// An isolated runner's container ran past GitHub's 6-hour job limit and Helmr stopped it.
     case jobStoppedAtTimeLimit
+    /// An isolated runner's container stopped during a job, so GitHub holds the runner's name
+    /// until it gives up on that job. Recorded once per registration.
+    case containerStoppedDuringJob
 }
 
 /// What GitHub was told when Helmr removed a runner.
@@ -58,11 +61,15 @@ public struct IsolatedDetails: Sendable, Equatable {
     /// A problem that clears by itself (a failed image rebuild, a stop that did not finish, a clean-up
     /// that failed). Shown in Details; it does not need the user.
     public var passingProblem: String?
+    /// No container runs because the last one stopped during a job, and GitHub keeps the runner's
+    /// name until it gives up on that job. A wait, not a problem.
+    public var waitingForLostJob: Bool
 
     public init(engine: EngineKind, dockerContext: String? = nil, imageTag: String? = nil, containerID: String? = nil,
                 containerExitCode: Int32? = nil, forkApproval: ForkApprovalPolicy? = nil,
-                passingProblem: String? = nil) {
+                passingProblem: String? = nil, waitingForLostJob: Bool = false) {
         self.passingProblem = passingProblem
+        self.waitingForLostJob = waitingForLostJob
         self.engine = engine
         self.dockerContext = dockerContext
         self.imageTag = imageTag
