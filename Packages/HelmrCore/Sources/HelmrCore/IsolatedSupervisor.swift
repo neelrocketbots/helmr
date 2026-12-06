@@ -579,7 +579,11 @@ public actor IsolatedSupervisor: RunnerSupervising {
         let pause = pause
         let live = live
         return Task { [weak self] in
-            let reader = Task { for await line in attachment.lines { feed.append(line) } }
+            let cliEnded = Latch()
+            let reader = Task {
+                for await line in attachment.lines { feed.append(line) }
+                cliEnded.set()
+            }
             var code: Int32?
             // Cancelled when a wait for it ran out: the end is then not confirmed.
             var confirmed = inspecting
@@ -597,7 +601,16 @@ public actor IsolatedSupervisor: RunnerSupervising {
                     let info: ContainerInfo?
                     do { info = try await engine.inspect(id) } catch { continue }
                     if let info {
-                        guard case .exited(let exit) = info.state else { continue }
+                        guard case .exited(let exit) = info.state else {
+                            // The follow ended by itself while the container runs: what it prints
+                            // next would be lost. Reported as an end the engine did not confirm,
+                            // so the container is followed again and its log read on from there.
+                            if info.state == .running, cliEnded.isSet {
+                                confirmed = false
+                                break
+                            }
+                            continue
+                        }
                         code = exit
                     }
                     attachment.detach()
@@ -920,6 +933,14 @@ public extension HelmrPaths {
     func issuedRunnerIDs(_ config: RunnerConfig) -> URL {
         runnerRoot(config).appendingPathComponent("issued-runner-ids.json")
     }
+}
+
+/// Set once, read from any task.
+final class Latch: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value = false
+    var isSet: Bool { lock.withLock { value } }
+    func set() { lock.withLock { value = true } }
 }
 
 /// The engine CLI an isolated runner reads its current container through. Once closed, every CLI

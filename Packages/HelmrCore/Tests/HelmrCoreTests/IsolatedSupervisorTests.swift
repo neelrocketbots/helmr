@@ -35,13 +35,15 @@ private final class Rig: Sendable {
     let contextRoot = FileManager.default.temporaryDirectory
         .appendingPathComponent("helmr-isolated-\(UUID().uuidString)")
     let images: ImageBuilds
-    let feed = ConsoleFeed()
+    let feed: ConsoleFeed
     let clock = Clock()
     let wakes = Wakes()
     let containerfile = "FROM ubuntu:24.04\n"
 
     /// `other`: a runner for another repository on the same engine, with the same image builds.
-    init(repo: String = "Site", sharingEngineWith other: Rig? = nil) {
+    /// `feed`: by default in memory only.
+    init(repo: String = "Site", sharingEngineWith other: Rig? = nil, feed: ConsoleFeed = ConsoleFeed()) {
+        self.feed = feed
         config = RunnerConfig(owner: "acme", repo: repo, runnerName: "Mac-\(repo.lowercased())",
                               labels: [repo.lowercased()],
                               kind: .isolated(IsolatedSettings(engine: .colima, cpus: 2, memoryGB: 4)))
@@ -1246,4 +1248,85 @@ private func answer(_ snapshot: Snapshot) -> Answer {
     let next = await supervisor.tick()
     #expect(next.details.isolated?.containerID == "helmr-acme-site-1a2b3c4d")
     #expect(rig.engine.runs.last?.labels[ContainerLabels.runnerID] == "103")
+}
+
+// MARK: An adopted container's later output
+
+/// The pre-quit log of a container a relaunched Helmr adopts, as the engine prints it again.
+private let preQuitLines = [
+    "√ Connected to GitHub",
+    "Current runner version: '2.338.2'",
+    "2026-12-06 02:28:40Z: Listening for Jobs",
+    "2026-12-06 02:28:45Z: Running job: long-to-cancel",
+]
+/// What the container prints after Helmr adopted it.
+private let afterAdoptionLines = [
+    "2026-12-06 02:30:09Z: Job long-to-cancel completed with result: Canceled",
+    "√ Removed .credentials",
+]
+
+private func adoptedRig(file: URL, previous: URL) async throws -> (Rig, IsolatedSupervisor) {
+    let rig = Rig(feed: ConsoleFeed(file: file, previousFile: previous))
+    rig.engine.followEndsWhenContainerExits = false // as Apple's container
+    rig.engine.inspectReportsExitCodes = false
+    try await rig.engine.buildImage(tag: rig.image.tag, context: URL(fileURLWithPath: "/x"), arguments: [:])
+    // What the Helmr before the relaunch wrote for this container.
+    try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+    try ([""] + preQuitLines).map { $0 + "\n" }.joined().write(to: file, atomically: true, encoding: .utf8)
+    rig.engine.adopt(ContainerInfo(id: "busy", labels: [ContainerLabels.runner: rig.config.serviceLabel,
+                                                        ContainerLabels.runnerID: "7"], state: .running))
+    rig.github.runnerResult = .success(RemoteRunner(id: 7, name: "Mac-site", isOnline: true, busy: true))
+    let supervisor = rig.supervisor()
+    #expect(await rig.launched(supervisor).details.isolated?.containerID == "busy")
+    return (rig, supervisor)
+}
+
+private func lines(_ url: URL) -> [String] {
+    ((try? String(contentsOf: url, encoding: .utf8)) ?? "").split(separator: "\n", omittingEmptySubsequences: false)
+        .dropLast().map(String.init)
+}
+
+@Test(.timeLimit(.minutes(1))) func anAdoptedContainersLaterOutputReachesItsLogAndTheHistory() async throws {
+    let logs = FileManager.default.temporaryDirectory.appendingPathComponent("helmr-adopt-\(UUID().uuidString)")
+    defer { try? FileManager.default.removeItem(at: logs) }
+    let file = logs.appendingPathComponent("container.log"), previous = logs.appendingPathComponent("container.previous.log")
+    let (rig, supervisor) = try await adoptedRig(file: file, previous: previous)
+    let follow = try #require(rig.engine.attachment("busy"))
+    for line in preQuitLines { follow.emit(line) } // the engine prints the log from the start
+    for line in afterAdoptionLines { follow.emit(line) } // then what the container prints next
+    #expect(await until { lines(file).count == preQuitLines.count + afterAdoptionLines.count })
+    #expect(lines(file) == preQuitLines + afterAdoptionLines)
+    #expect(rig.feed.poll().events == [.listening, .jobStarted("long-to-cancel"), .jobCompleted("long-to-cancel", result: "Canceled")])
+
+    // It exits; the next container's log starts, and this one's is kept whole.
+    rig.github.runnerResult = .success(nil)
+    rig.engine.exit("busy", code: 0)
+    #expect(await until { await supervisor.tick().details.isolated?.containerID == "helmr-acme-site-1a2b3c4d" })
+    #expect(lines(previous) == preQuitLines + afterAdoptionLines)
+}
+
+@Test(.timeLimit(.minutes(1))) func anAdoptedContainersFollowThatEndsWhileItRunsIsFollowedAgain() async throws {
+    let logs = FileManager.default.temporaryDirectory.appendingPathComponent("helmr-adopt-\(UUID().uuidString)")
+    defer { try? FileManager.default.removeItem(at: logs) }
+    let file = logs.appendingPathComponent("container.log"), previous = logs.appendingPathComponent("container.previous.log")
+    let (rig, supervisor) = try await adoptedRig(file: file, previous: previous)
+    func follows() -> Int { rig.engine.calls.filter { $0 == "follow busy" }.count }
+    let first = try #require(rig.engine.attachment("busy"))
+    for line in preQuitLines { first.emit(line) }
+    #expect(await until { rig.feed.snapshot.currentJob == "long-to-cancel" })
+    first.end(0) // `logs --follow` ends by itself; the container runs on
+    #expect(await until {
+        _ = await supervisor.tick()
+        return follows() == 2
+    })
+    let second = try #require(rig.engine.attachment("busy"))
+    for line in preQuitLines + afterAdoptionLines { second.emit(line) } // the log again, then the new lines
+    #expect(await until { lines(file).count == preQuitLines.count + afterAdoptionLines.count })
+    #expect(lines(file) == preQuitLines + afterAdoptionLines) // each line once
+    #expect(rig.feed.poll().events == [.listening, .jobStarted("long-to-cancel"), .jobCompleted("long-to-cancel", result: "Canceled")])
+    #expect(rig.engine.runs.isEmpty) // never a second container beside it
+
+    rig.github.runnerResult = .success(nil)
+    rig.engine.exit("busy", code: 0)
+    #expect(await until { await supervisor.tick().details.isolated?.containerID == "helmr-acme-site-1a2b3c4d" })
 }
