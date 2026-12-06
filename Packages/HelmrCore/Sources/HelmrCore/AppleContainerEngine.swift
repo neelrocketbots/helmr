@@ -155,12 +155,15 @@ public struct AppleContainerEngine: ContainerEngine {
         _ = try await call(Self.buildArguments(tag: tag, context: context, arguments: arguments), timeout: 1800)
     }
 
-    /// An image already gone, deleted by another runner meanwhile, is not a failure.
+    /// An image already gone, deleted by another runner meanwhile, is not a failure. container
+    /// 1.7.1 does not say why a delete failed ("failed to delete one or more images"), so the
+    /// image is looked up: the failure stands only while it is still there.
     public func deleteImage(_ tag: String) async throws {
         do {
             _ = try await call(["image", "delete", tag])
-        } catch EngineError.command(let detail) where detail.lowercased().contains("not found") {
-            return
+        } catch {
+            if (try? await imageExists(tag)) == false { return }
+            throw error
         }
     }
 

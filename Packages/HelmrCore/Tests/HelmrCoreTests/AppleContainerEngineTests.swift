@@ -156,11 +156,22 @@ private let imageList = #"""
 }
 
 @Test func anImageAlreadyGoneIsNotAFailure() async throws {
+    // What container 1.7.1 prints when the image is not there; it says nothing of why.
+    let refused = "Error: failed to delete one or more images: [\"helmr-runner:x\"]\n"
     let commands = FakeCommands()
-    commands.result = CommandResult(exitCode: 1, stderr: "Error: image helmr-runner:x not found\n")
+    commands.respond = { call in
+        call.arguments.first == "image" && call.arguments.dropFirst().first == "delete"
+            ? CommandResult(exitCode: 1, stderr: refused)
+            : CommandResult(exitCode: 1, stderr: "Error: image not found\n") // image inspect: it is gone
+    }
     try await engine(commands).deleteImage("helmr-runner:x")
-    commands.result = CommandResult(exitCode: 1, stderr: "Error: XPC connection error\n")
-    await #expect(throws: EngineError.command("Error: XPC connection error")) {
+    #expect(commands.calls.map(\.arguments) == [["image", "delete", "helmr-runner:x"], ["image", "inspect", "helmr-runner:x"]])
+
+    // Still there: the refusal stands.
+    commands.respond = { call in
+        call.arguments.dropFirst().first == "delete" ? CommandResult(exitCode: 1, stderr: refused) : CommandResult(exitCode: 0)
+    }
+    await #expect(throws: EngineError.command(#"Error: failed to delete one or more images: ["helmr-runner:x"]"#)) {
         try await engine(commands).deleteImage("helmr-runner:x")
     }
 }
