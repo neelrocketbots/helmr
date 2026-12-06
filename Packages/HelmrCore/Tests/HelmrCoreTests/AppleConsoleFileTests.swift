@@ -39,10 +39,18 @@ private final class AppleRig: @unchecked Sendable {
     private var order: [String] = []
     /// The next checks for the console file that the engine fails, as a busy apiserver would.
     var failingChecks = 0
+    /// When set, what a follow prints at once, as container 1.7.1 does after a relaunch: `logs` has
+    /// only what came before the old Helmr quit, the console file has everything.
+    var printed: (logs: [String], file: [String])?
 
     init() {
         github.runnerResult = .success(nil)
         commands.respond = { [weak self] call in self?.answer(call.arguments) ?? CommandResult(exitCode: 1, stderr: "gone") }
+        launcher.play = { [weak self] attachment in
+            guard let self, let printed, let launch = launcher.launches.last else { return }
+            let lines = launch.arguments.first == "logs" ? printed.logs : launch.arguments.first == "exec" ? printed.file : []
+            for line in lines { attachment.emit(line) }
+        }
     }
 
     deinit { try? FileManager.default.removeItem(at: home) }
@@ -165,14 +173,18 @@ private final class AppleRig: @unchecked Sendable {
     #expect(rig.github.jitCalls.isEmpty) // no second container beside the busy one meanwhile
 }
 
-@Test(.timeLimit(.minutes(1))) func anAdoptedAppleContainersJobStillHasGitHubsLimit() async throws {
+/// The job began while Helmr was closed, so only the console file names it. Its time limit counts
+/// from the adoption, whatever the file says: the job may have begun any time before, and a line
+/// read now says nothing about when.
+@Test(.timeLimit(.minutes(1))) func anAdoptedAppleContainersJobFromTheFileStillHasGitHubsLimit() async throws {
     let rig = AppleRig()
     rig.add("busy", runnerID: 7)
     rig.github.runnerResult = .success(RemoteRunner(id: 7, name: "Mac-site", isOnline: true, busy: true))
+    rig.printed = (logs: ["2026-12-06 02:28:40Z: Listening for Jobs"],
+                   file: ["2026-12-06 02:28:40Z: Listening for Jobs", "2026-12-06 02:31:00Z: Running job: build"])
     let supervisor = rig.supervisor()
     #expect(await until { await supervisor.tick().details.isolated?.containerID == "busy" })
     let follow = try #require(rig.launcher.attachments.last)
-    follow.emit("2026-12-06 02:31:00Z: Running job: build")
     #expect(await until { await supervisor.tick().state == .busy(job: "build") })
 
     rig.clock.advance(IsolatedSupervisor.jobLimit - 1)
