@@ -157,10 +157,15 @@ public enum AnswerBuilder {
     /// The warning line of an idle isolated runner on a public repository whose fork pull requests
     /// can run without the owner's approval.
     static func forkWarning(_ policy: ForkApprovalPolicy) -> String {
+        "Waiting for a job. " + forkAdvice(policy)
+    }
+
+    /// What to do about a public repository's fork approval policy, also shown when setup ends.
+    public static func forkAdvice(_ policy: ForkApprovalPolicy) -> String {
         if policy == .unknown {
-            return "Waiting for a job. Helmr could not read whether this public repository asks for your approval before running workflows from forks. Check it on GitHub."
+            return "Helmr could not read whether this public repository asks for your approval before running workflows from forks. Check it on GitHub."
         }
-        return "Waiting for a job. This public repository runs workflows from some outside contributors’ forks without your approval. Require approval for all external contributors."
+        return "This public repository runs workflows from some outside contributors’ forks without your approval. Require approval for all external contributors."
     }
 
     /// One answer for the whole Mac. With a single runner it is that runner's own answer.

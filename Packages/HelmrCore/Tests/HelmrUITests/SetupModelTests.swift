@@ -40,6 +40,16 @@ private struct CandidateAccount: GitHubAccountAPI {
     var added: [RunnerConfig] = []
     var signedIn = 0
     let candidates = TokenLog()
+    var engines = [
+        EngineStatus(kind: .appleContainer, availability: .needsNewerMacOS),
+        EngineStatus(kind: .dockerDesktop, availability: .notInstalled, dockerContext: "desktop-linux"),
+        EngineStatus(kind: .orbStack, availability: .notRunning, dockerContext: "orbstack"),
+        EngineStatus(kind: .colima, availability: .ready, dockerContext: "colima-work"),
+    ]
+    var isolatedCalls: [RunnerConfig] = []
+    var isolatedAnswer: Result<ForkApprovalPolicy?, IsolatedSetup.Failure> = .success(nil)
+    /// When set, an isolated setup waits at it, then answers even if it was cancelled meanwhile.
+    var isolatedGate: Gate?
 
     init() {
         defaults = scratch.make()
@@ -70,7 +80,16 @@ private struct CandidateAccount: GitHubAccountAPI {
                 if let error = self.setupError { throw error }
             },
             onAdded: { [weak self] in self?.added.append($0) },
-            onSignedIn: { [weak self] in self?.signedIn += 1 }), startAtChoose: startAtChoose)
+            onSignedIn: { [weak self] in self?.signedIn += 1 },
+            detectEngines: { [engines] in engines },
+            runIsolatedSetup: { @MainActor [weak self] config, progress in
+                guard let self else { return nil }
+                self.isolatedCalls.append(config)
+                progress(.buildingImage)
+                if let gate = self.isolatedGate { try? await gate.pass() }
+                return try self.isolatedAnswer.get()
+            },
+            machineCPUs: 10, machineMemoryGB: 16), startAtChoose: startAtChoose)
     }
 }
 
@@ -84,7 +103,7 @@ private struct CandidateAccount: GitHubAccountAPI {
     await model.connect()
     #expect(model.stage == .choose)
     #expect(model.login == "acme")
-    #expect(model.repositories.map(\.note) == ["private", "already has a runner", "public · not allowed"])
+    #expect(model.repositories.map(\.note) == ["private", "already has a runner", "public · needs an isolated runner"])
     #expect(model.repositories.map(\.selectable) == [true, false, false])
     #expect(model.selectedID == "acme/widget") // the first one that can be chosen
     #expect(model.runnerName == "Examples-MacBook-Pro-widget")
@@ -447,4 +466,113 @@ private struct CandidateAccount: GitHubAccountAPI {
     await model.connect()
     await model.addRunner()
     #expect(model.doneTitle == "Your next widget job will run on this Mac")
+}
+
+@MainActor @Test func setupAsksWhereJobsRunFirst() async {
+    let rig = SetupRig()
+    let model = rig.model()
+    await model.connect()
+    #expect(model.page == .runnerType && model.runnerType == .thisMac)
+    #expect(model.stepTitles == ["Runner type", "Repository", "Set up"] && model.stepIndex == 0)
+    await model.continueToNext()
+    #expect(model.page == .repository && model.stepIndex == 1) // no engine page for a runner on this Mac
+    model.goBack()
+    #expect(model.page == .runnerType)
+}
+
+@MainActor @Test func anIsolatedRunnerChoosesAnEngineAndMayServeAPublicRepository() async {
+    let rig = SetupRig()
+    let model = rig.model()
+    await model.connect()
+    model.runnerType = .isolated
+    #expect(model.stepTitles == ["Runner type", "Engine", "Repository", "Set up"])
+    #expect(model.repositories.map(\.note) == ["private", "private", "public"])
+    await model.continueToNext()
+    #expect(model.page == .engine && model.stepIndex == 1)
+    #expect(model.engines.map(\.choosable) == [false, false, true, true])
+    #expect(model.engineID == .colima) // the one already running
+    #expect(model.limitsNote == "Each job gets up to 4 CPUs and 8 GB of memory.")
+    model.engineID = .dockerDesktop // not installed: cannot be chosen
+    #expect(!model.canContinue)
+    model.engineID = .orbStack
+    #expect(model.canContinue)
+    model.engineID = .colima
+    model.cpus = 2
+    await model.continueToNext()
+    #expect(model.page == .repository && model.stepIndex == 2)
+
+    model.selectedID = "acme/site"
+    #expect(model.runsOnLine == "runs-on: [self-hosted, Linux, site]")
+    rig.isolatedAnswer = .success(.firstTimeContributors)
+    await model.addRunner()
+    #expect(model.stage == .done)
+    #expect(rig.setupCalls.isEmpty)
+    #expect(rig.isolatedCalls.first?.kind == .isolated(
+        IsolatedSettings(engine: .colima, dockerContext: "colima-work", cpus: 2, memoryGB: 8)))
+    #expect(model.doneTitle == "Your next site job will run in a fresh container")
+    #expect(model.forkWarning == "This public repository runs workflows from some outside contributors’ forks without your approval. Require approval for all external contributors.")
+    #expect(rig.added.map(\.repo) == ["site"])
+
+    model.addAnother()
+    #expect(model.page == .runnerType && model.forkWarning == nil)
+    model.runnerType = .thisMac
+    #expect(model.repositories.first { $0.name == "site" }?.selectable == false)
+}
+
+@MainActor @Test func anIsolatedSetupFailureIsExplained() async {
+    let rig = SetupRig()
+    rig.isolatedAnswer = .failure(.engineTooSmall("Colima gives containers at most 2 CPUs and 2 GB of memory."))
+    let model = rig.model()
+    await model.connect()
+    model.runnerType = .isolated
+    await model.continueToNext()
+    await model.continueToNext()
+    await model.addRunner()
+    #expect(model.stage == .failed("Colima gives containers at most 2 CPUs and 2 GB of memory."))
+    #expect(SetupModel.isolatedChecklist(current: .buildingImage).map(\.state) == [.done, .done, .current, .waiting, .waiting])
+    model.back()
+    #expect(model.stage == .choose && model.page == .repository)
+}
+
+@MainActor @Test func switchingBackToThisMacGreysOutAPublicRepositoryAndMovesTheSelection() async {
+    let rig = SetupRig()
+    let model = rig.model()
+    await model.connect()
+    model.runnerType = .isolated
+    model.selectedID = "acme/site"
+    model.runnerType = .thisMac
+    #expect(model.selectedID != "acme/site")
+    let site = model.repositories.first { $0.name == "site" }
+    #expect(site?.selectable == false)
+    #expect(site?.note == "public · needs an isolated runner")
+}
+
+@MainActor @Test(.timeLimit(.minutes(1))) func aCancelledIsolatedSetupShowsNoFailure() async {
+    let rig = SetupRig()
+    let gate = Gate() // never opened: only the cancel lets setup go on
+    rig.isolatedGate = gate
+    rig.isolatedAnswer = .failure(.notConnected("The first container did not connect."))
+    let model = rig.model()
+    await model.connect()
+    model.runnerType = .isolated
+    await model.continueToNext()
+    await model.continueToNext()
+    async let running: Void = model.addRunner()
+    await gate.reached()
+    model.cancel()
+    await running
+    #expect(model.stage == .choose)
+    #expect(rig.added.isEmpty)
+}
+
+@MainActor @Test func aRepositoryWithAnUnreadableStoredRunnerIsNotOfferedAgain() async throws {
+    let rig = SetupRig()
+    let stranger = #"{"owner":"acme","repo":"gadget","runnerName":"Mac-gadget","labels":[],"kind":"teleported"}"#
+    rig.defaults.set(Data("[\(stranger)]".utf8), forKey: "runners")
+    #expect(rig.settings.runners.isEmpty)
+    let model = rig.model()
+    await model.connect()
+    let gadget = try #require(model.repositories.first { $0.name == "gadget" })
+    #expect(gadget.hasRunner && !gadget.selectable)
+    #expect(model.selectedID == "acme/widget")
 }

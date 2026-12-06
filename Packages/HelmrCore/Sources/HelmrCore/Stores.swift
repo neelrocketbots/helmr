@@ -105,6 +105,16 @@ public struct SettingsStore {
     /// How many stored runner entries this version cannot read.
     public var unreadableRunnerCount: Int { storedRunners().unreadable.count }
 
+    /// The slugs (`owner-repo`) of the stored entries this version cannot read, so a repository
+    /// that still has one is not offered a second runner.
+    public var unreadableRunnerSlugs: Set<String> {
+        Set(storedRunners().unreadable.compactMap { entry in
+            guard let object = entry as? [String: Any], let owner = object["owner"] as? String,
+                  let repo = object["repo"] as? String else { return nil }
+            return "\(owner)-\(repo)"
+        })
+    }
+
     private func storedRunners() -> (readable: [RunnerConfig], unreadable: [Any]) {
         guard let data = defaults.data(forKey: "runners"),
               let entries = try? JSONSerialization.jsonObject(with: data) as? [Any]

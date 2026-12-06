@@ -9,19 +9,23 @@ public struct RepoChoice: Identifiable, Equatable, Sendable {
     public var isPrivate: Bool
     /// Helmr already runs a runner for it on this Mac.
     public var hasRunner: Bool
+    /// The runner being set up is isolated, so a public repository may be chosen.
+    public var allowsPublic: Bool
 
-    public init(owner: String, name: String, isPrivate: Bool, hasRunner: Bool) {
+    public init(owner: String, name: String, isPrivate: Bool, hasRunner: Bool, allowsPublic: Bool = false) {
         self.owner = owner
         self.name = name
         self.isPrivate = isPrivate
         self.hasRunner = hasRunner
+        self.allowsPublic = allowsPublic
     }
 
     public var id: String { "\(owner)/\(name)" }
-    public var selectable: Bool { isPrivate && !hasRunner }
+    public var selectable: Bool { (isPrivate || allowsPublic) && !hasRunner }
     public var note: String {
         if hasRunner { return "already has a runner" }
-        return isPrivate ? "private" : "public · not allowed"
+        if isPrivate { return "private" }
+        return allowsPublic ? "public" : "public · needs an isolated runner"
     }
 }
 
@@ -40,13 +44,30 @@ public struct RepoChoice: Identifiable, Equatable, Sendable {
     public var onAdded: (RunnerConfig) async -> Void
     /// A credential was checked and is now in use.
     public var onSignedIn: () async -> Void
+    /// The engines on this Mac, for the Engine step.
+    public var detectEngines: @Sendable () async -> [EngineStatus]
+    /// Runs the setup of an isolated runner. Returns a public repository's fork approval policy.
+    public var runIsolatedSetup: @Sendable (RunnerConfig, @escaping @Sendable (IsolatedSetup.Step) -> Void) async throws
+        -> ForkApprovalPolicy?
+    /// This Mac's CPUs and memory in GB: the most a container can be given.
+    public var machineCPUs: Int
+    public var machineMemoryGB: Int
 
     public init(gh: GHCLI?, keychain: any TokenStoring, credentials: CredentialSwitch,
                 makeAccount: @escaping (_ token: @escaping @Sendable () async -> String?) -> any GitHubAccountAPI,
                 settings: SettingsStore, hostName: String,
                 runSetup: @escaping @Sendable (RunnerConfig, @escaping @Sendable (RunnerSetup.Step) -> Void) async throws -> Void,
                 onAdded: @escaping (RunnerConfig) async -> Void,
-                onSignedIn: @escaping () async -> Void = {}) {
+                onSignedIn: @escaping () async -> Void = {},
+                detectEngines: @escaping @Sendable () async -> [EngineStatus] = { [] },
+                runIsolatedSetup: @escaping @Sendable (RunnerConfig, @escaping @Sendable (IsolatedSetup.Step) -> Void)
+                    async throws -> ForkApprovalPolicy? = { _, _ in nil },
+                machineCPUs: Int = ProcessInfo.processInfo.activeProcessorCount,
+                machineMemoryGB: Int = Int(ProcessInfo.processInfo.physicalMemory / 1_073_741_824)) {
+        self.detectEngines = detectEngines
+        self.runIsolatedSetup = runIsolatedSetup
+        self.machineCPUs = machineCPUs
+        self.machineMemoryGB = machineMemoryGB
         self.gh = gh
         self.keychain = keychain
         self.credentials = credentials
@@ -65,6 +86,18 @@ public final class SetupModel {
     public enum Stage: Equatable {
         case connect, choose, working, done
         case failed(String)
+    }
+
+    /// The pages of the `choose` stage, in order. The Engine page is shown only for an isolated runner.
+    public enum Page: Int, CaseIterable, Sendable {
+        case runnerType, engine, repository
+    }
+
+    public enum RunnerType: Sendable {
+        /// On this Mac, as you: macOS jobs, private repositories only.
+        case thisMac
+        /// A fresh Linux container per job: Linux jobs, public repositories allowed.
+        case isolated
     }
 
     public private(set) var stage: Stage = .connect
@@ -91,6 +124,32 @@ public final class SetupModel {
     public var runnerName = ""
     public var labelsText = ""
     public var advancedOpen = false
+    public private(set) var page: Page = .runnerType
+    public var runnerType: RunnerType = .thisMac {
+        didSet {
+            guard runnerType != oldValue else { return }
+            for index in repositories.indices { repositories[index].allowsPublic = runnerType == .isolated }
+            if selected?.selectable != true { selectedID = repositories.first(where: \.selectable)?.id }
+        }
+    }
+    public private(set) var engines: [EngineStatus] = []
+    public private(set) var isDetectingEngines = false
+    public var engineID: EngineKind? {
+        didSet {
+            guard engineID != oldValue, let engine = chosenEngine else { return }
+            let limits = IsolatedSettings.defaults(engine: engine.kind, dockerContext: engine.dockerContext,
+                                                   machineCPUs: services.machineCPUs,
+                                                   machineMemoryGB: services.machineMemoryGB)
+            cpus = limits.cpus
+            memoryGB = limits.memoryGB
+        }
+    }
+    public var cpus = IsolatedSettings.defaultCPUs
+    public var memoryGB = IsolatedSettings.defaultMemoryGB
+    /// The isolated setup's step while the stage is `working`.
+    public private(set) var isolatedStep: IsolatedSetup.Step?
+    /// For a public repository just set up: which fork pull requests need approval.
+    public private(set) var forkPolicy: ForkApprovalPolicy?
     public var selectedID: String? {
         didSet {
             guard selectedID != oldValue, let choice = selected else { return }
@@ -114,6 +173,42 @@ public final class SetupModel {
     // MARK: Derived
 
     public var hasCLI: Bool { services.gh != nil }
+    public var chosenEngine: EngineStatus? { engines.first { $0.kind == engineID && $0.choosable } }
+    public var maxCPUs: Int { services.machineCPUs }
+    public var maxMemoryGB: Int { services.machineMemoryGB }
+
+    /// The step bar: the pages this setup goes through, then Set up.
+    public var stepTitles: [String] {
+        runnerType == .isolated ? ["Runner type", "Engine", "Repository", "Set up"] : ["Runner type", "Repository", "Set up"]
+    }
+
+    /// Where the step bar stands.
+    public var stepIndex: Int {
+        let skipped = runnerType == .isolated ? 0 : 1
+        switch stage {
+        case .connect: return 0
+        case .choose: return page == .runnerType ? 0 : page.rawValue - (page == .repository ? skipped : 0)
+        case .working, .done, .failed: return stepTitles.count - 1
+        }
+    }
+
+    public var canContinue: Bool {
+        switch page {
+        case .runnerType: true
+        case .engine: chosenEngine != nil && cpus >= 1 && memoryGB >= 1
+        case .repository: false
+        }
+    }
+
+    /// What isolation covers, for the Engine page.
+    public var isolationNote: String {
+        "Each job runs in a fresh Linux container that is deleted afterwards. A job cannot see your files, your Keychain or your other jobs. It can reach your network and the internet, and a container shares the engine’s virtual machine with your other containers."
+    }
+
+    /// The limits line under the engine list.
+    public var limitsNote: String {
+        "Each job gets up to \(cpus) CPUs and \(memoryGB) GB of memory."
+    }
     public var selected: RepoChoice? { repositories.first { $0.id == selectedID } }
 
     public var filtered: [RepoChoice] {
@@ -133,17 +228,29 @@ public final class SetupModel {
 
     public var canAdd: Bool {
         stage == .choose && selected?.selectable == true && nameProblem == nil
+            && (runnerType == .thisMac || chosenEngine != nil)
     }
 
     public var doneTitle: String {
-        guard let repo = added?.repo, !repo.isEmpty else { return "Your next job will run on this Mac" }
-        return "Your next \(repo) job will run on this Mac"
+        let isolated = (added?.isolated ?? nil) != nil
+        let place = isolated ? "in a fresh container" : "on this Mac"
+        guard let repo = added?.repo, !repo.isEmpty else { return "Your next job will run \(place)" }
+        return "Your next \(repo) job will run \(place)"
     }
 
     /// The line to paste into a workflow, for the runner just added or the one being configured.
+    /// An isolated runner runs Linux jobs, so its line says so.
     public var runsOnLine: String {
         let used = added?.labels ?? labels
-        return "runs-on: [\((["self-hosted"] + used).joined(separator: ", "))]"
+        let isolated = added.map { $0.isolated != nil } ?? (runnerType == .isolated)
+        return "runs-on: [\((["self-hosted"] + (isolated ? ["Linux"] : []) + used).joined(separator: ", "))]"
+    }
+
+    /// The warning on the Done page for a public repository whose fork pull requests can run
+    /// without the owner's approval.
+    public var forkWarning: String? {
+        guard let forkPolicy, forkPolicy.isWeakerThanAllExternal else { return nil }
+        return AnswerBuilder.forkAdvice(forkPolicy)
     }
 
     // MARK: Steps
@@ -235,10 +342,12 @@ public final class SetupModel {
         await services.credentials.use(provider)
         services.settings.credentialSource = source
 
-        let existing = Set(services.settings.runners.map(\.slug))
+        // A stored entry this version cannot read still holds its repository's slug.
+        let existing = Set(services.settings.runners.map(\.slug)).union(services.settings.unreadableRunnerSlugs)
         repositories = found.map {
             RepoChoice(owner: $0.owner, name: $0.name, isPrivate: $0.isPrivate,
-                       hasRunner: existing.contains("\($0.owner)-\($0.name)"))
+                       hasRunner: existing.contains("\($0.owner)-\($0.name)"),
+                       allowsPublic: runnerType == .isolated)
         }
         selectedID = repositories.first(where: \.selectable)?.id
         stage = .choose
@@ -251,9 +360,47 @@ public final class SetupModel {
         stage = .connect
     }
 
+    /// Continue on the Runner type and Engine pages.
+    public func continueToNext() async {
+        guard stage == .choose, canContinue else { return }
+        switch page {
+        case .runnerType:
+            guard runnerType == .isolated else {
+                page = .repository
+                return
+            }
+            page = .engine
+            isDetectingEngines = true
+            engines = await services.detectEngines()
+            isDetectingEngines = false
+            if chosenEngine == nil {
+                engineID = (engines.first { $0.availability == .ready } ?? engines.first(where: \.choosable))?.kind
+            }
+        case .engine:
+            page = .repository
+        case .repository:
+            break
+        }
+    }
+
+    public func goBack() {
+        guard stage == .choose else { return }
+        switch page {
+        case .runnerType: break
+        case .engine: page = .runnerType
+        case .repository: page = runnerType == .isolated ? .engine : .runnerType
+        }
+    }
+
     public func addRunner() async {
         guard canAdd, let choice = selected else { return }
-        await run(RunnerConfig(owner: choice.owner, repo: choice.name, runnerName: runnerName, labels: labels))
+        var kind = RunnerKind.host
+        if runnerType == .isolated, let engine = chosenEngine {
+            kind = .isolated(IsolatedSettings(engine: engine.kind, dockerContext: engine.dockerContext,
+                                              cpus: cpus, memoryGB: memoryGB))
+        }
+        await run(RunnerConfig(owner: choice.owner, repo: choice.name, runnerName: runnerName, labels: labels,
+                               kind: kind))
     }
 
     /// After a failure, runs setup again for the same repository, runner name and labels.
@@ -265,14 +412,24 @@ public final class SetupModel {
     private func run(_ config: RunnerConfig) async {
         stage = .working
         step = nil
+        isolatedStep = nil
+        forkPolicy = nil
         added = nil
         attempted = config
         cleanupIncomplete = false
         let runSetup = services.runSetup
+        let runIsolatedSetup = services.runIsolatedSetup
         let task = Task { [weak self] in
-            try await runSetup(config) { step in
-                Task { @MainActor in self?.step = step }
+            guard config.isolated != nil else {
+                try await runSetup(config) { step in
+                    Task { @MainActor in self?.step = step }
+                }
+                return
             }
+            let policy = try await runIsolatedSetup(config) { step in
+                Task { @MainActor in self?.isolatedStep = step }
+            }
+            await MainActor.run { self?.forkPolicy = policy }
         }
         running = task
         do {
@@ -285,6 +442,9 @@ public final class SetupModel {
             stage = .done
         } catch is CancellationError {
             stage = .choose
+        } catch let failure as IsolatedSetup.Failure {
+            // A cancelled setup may fail on the way out; the person asked to stop, so say nothing.
+            stage = task.isCancelled ? .choose : .failed(failure.explanation)
         } catch let failure as RunnerSetup.Failure {
             switch failure {
             case .incompleteCleanup, .nameNowListed: cleanupIncomplete = true
@@ -296,6 +456,7 @@ public final class SetupModel {
         }
         running = nil
         step = nil
+        isolatedStep = nil
     }
 
     /// Cancels a running setup. The stage returns to `choose` once it has cleaned up.
@@ -310,7 +471,9 @@ public final class SetupModel {
     public func addAnother() {
         guard stage == .done else { return }
         added = nil
+        forkPolicy = nil
         selectedID = repositories.first(where: \.selectable)?.id
+        page = .runnerType
         stage = .choose
     }
 }
@@ -338,6 +501,31 @@ public extension SetupModel {
         (.starting, "Started the runner", "Starting the runner…", "Start the runner"),
         (.confirming, "GitHub sees the runner", "Waiting for GitHub to see it…", "Wait for GitHub to see it"),
     ]
+
+    private static let isolatedWording: [(step: IsolatedSetup.Step, done: String, current: String, waiting: String)] = [
+        (.checking, "Checked the repository", "Checking the repository…", "Check the repository"),
+        (.startingEngine, "The engine is running", "Starting the engine…", "Start the engine"),
+        (.buildingImage, "Runner image ready", "Building the runner image. The first build takes a few minutes…",
+         "Build the runner image"),
+        (.startingContainer, "Started the first container", "Starting the first container…",
+         "Start the first container"),
+        (.confirming, "GitHub sees the runner", "Waiting for GitHub to see it…", "Wait for GitHub to see it"),
+    ]
+
+    /// The checklist of an isolated runner's setup.
+    static func isolatedChecklist(current: IsolatedSetup.Step?) -> [StepRow] {
+        let position = current?.rawValue ?? 0
+        return isolatedWording.map { item in
+            if item.step.rawValue < position { return StepRow(title: item.done, state: .done) }
+            if item.step.rawValue == position { return StepRow(title: item.current, state: .current) }
+            return StepRow(title: item.waiting, state: .waiting)
+        }
+    }
+
+    /// The checklist the working page shows.
+    var currentChecklist: [StepRow] {
+        attempted?.isolated != nil ? Self.isolatedChecklist(current: isolatedStep) : Self.checklist(current: step)
+    }
 
     /// Before the first step is reported, the first line counts as under way.
     static func checklist(current: RunnerSetup.Step?) -> [StepRow] {
