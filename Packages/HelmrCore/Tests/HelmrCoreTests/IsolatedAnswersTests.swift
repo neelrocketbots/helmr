@@ -99,3 +99,11 @@ private func answer(_ state: RunnerState, attention: AttentionKind? = nil, isola
                              details: RunnerDetails(isolated: IsolatedDetails(engine: .colima)))
     #expect(!DetailRows.rows(for: clean, now: now, formatTime: { _ in "" }).contains { $0.label == "Problem" })
 }
+
+@Test func aPassingProblemTheHeadlineAlreadyShowsIsNotRepeatedInTheDetails() {
+    let problem = "GitHub still lists a runner named Mac-site from this Mac."
+    let status = RunnerStatus(
+        config: site, state: .unknown(problem), checkedAt: now,
+        details: RunnerDetails(isolated: IsolatedDetails(engine: .colima, passingProblem: problem)))
+    #expect(!DetailRows.rows(for: status, now: now, formatTime: { _ in "" }).contains { $0.label == "Problem" })
+}

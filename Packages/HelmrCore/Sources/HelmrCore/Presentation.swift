@@ -98,7 +98,8 @@ public enum DetailRows {
         if let logLine = status.details.logLine {
             rows.append(DetailRow(label: "Log", value: logLine))
         }
-        if let problem = isolated.passingProblem {
+        // When nothing runs the headline already says it; show it once.
+        if let problem = isolated.passingProblem, status.state != .unknown(problem) {
             rows.append(DetailRow(label: "Problem", value: Phrase.clip(problem, limit: 240)))
         }
         if let tag = isolated.imageTag {

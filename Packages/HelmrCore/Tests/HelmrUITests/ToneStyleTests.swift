@@ -48,3 +48,11 @@ import HelmrCore
     #expect(runner.rowSubtitle(now: GalleryData.now) == "Yes · idle · isolated")
 }
 #endif
+
+@Test func isolatedRunnersGetTheContainerLogAndHostRunnersTheOtherTwo() {
+    let host = RunnerConfig(owner: "acme", repo: "w", runnerName: "Mac-w", labels: ["w"])
+    let isolated = RunnerConfig(owner: "acme", repo: "w", runnerName: "Mac-w", labels: ["w"],
+                                kind: .isolated(IsolatedSettings(engine: .colima)))
+    #expect(LogLink.links(for: host) == [.runner, .service])
+    #expect(LogLink.links(for: isolated) == [.container])
+}

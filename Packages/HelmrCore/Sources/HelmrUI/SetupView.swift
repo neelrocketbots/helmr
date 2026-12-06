@@ -154,7 +154,12 @@ public struct SetupView: View {
 
     private func engineRow(_ status: EngineStatus) -> some View {
         let isSelected = model.engineID == status.kind
-        return Button {
+        return engineButton(status, isSelected: isSelected)
+    }
+
+    @ViewBuilder
+    private func engineButton(_ status: EngineStatus, isSelected: Bool) -> some View {
+        let button = Button {
             if status.choosable { model.engineID = status.kind }
         } label: {
             HStack {
@@ -171,8 +176,12 @@ public struct SetupView: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel("\(status.kind.displayName), \(status.note)")
-        .accessibilityHint(status.choosable ? "" : "Not available")
         .accessibilityAddTraits(isSelected ? .isSelected : [])
+        if status.choosable {
+            button
+        } else {
+            button.accessibilityHint("Not available")
+        }
     }
 
     // MARK: Choose

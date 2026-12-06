@@ -236,14 +236,15 @@ public struct RunnerPageContent: View {
                         Text("Logs").foregroundStyle(.secondary)
                             .frame(width: Self.labelColumn, alignment: .leading)
                         HStack(spacing: 12) {
-                            if runner.status.config.isolated != nil {
-                                LinkText(text: "Container log", symbol: "folder", hint: "Shows in Finder",
-                                         tooltip: "Show in Finder") { actions.revealContainerLog(runner) }
-                            } else {
-                                LinkText(text: "Runner log", symbol: "folder", hint: "Shows in Finder",
-                                         tooltip: "Show in Finder") { actions.revealRunnerLog(runner) }
-                                LinkText(text: "Service log", symbol: "folder", hint: "Shows in Finder",
-                                         tooltip: "Show in Finder") { actions.revealServiceLog(runner) }
+                            ForEach(LogLink.links(for: runner.status.config)) { link in
+                                LinkText(text: link.title, symbol: "folder", hint: "Shows in Finder",
+                                         tooltip: "Show in Finder") {
+                                    switch link {
+                                    case .runner: actions.revealRunnerLog(runner)
+                                    case .service: actions.revealServiceLog(runner)
+                                    case .container: actions.revealContainerLog(runner)
+                                    }
+                                }
                             }
                         }
                     }
@@ -352,5 +353,21 @@ private struct HistoryRow: View {
         case .repaired: "Repaired"
         case .problem: "Problem"
         }
+    }
+}
+
+/// The Logs links of a runner's Details: an isolated runner has a container log, no `_diag` folder.
+enum LogLink: String, Identifiable {
+    case runner, service, container
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .runner: "Runner log"
+        case .service: "Service log"
+        case .container: "Container log"
+        }
+    }
+    static func links(for config: RunnerConfig) -> [LogLink] {
+        config.isolated == nil ? [.runner, .service] : [.container]
     }
 }

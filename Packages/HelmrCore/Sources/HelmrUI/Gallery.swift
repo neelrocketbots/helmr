@@ -93,7 +93,7 @@ public enum GalleryData {
                          url: job.url, runNumber: 1234567, branch: "main"),
             jobStartedAt: now.addingTimeInterval(-3840), history: history)),
         GalleryScene(title: "Isolated: waiting for a job", runner: runner(
-            "site", .online, history: history, isolated: isolatedSite)),
+            "site", .online, history: history.filter { $0.kind != .repaired }, isolated: isolatedSite)),
         GalleryScene(title: "Isolated: building the image", runner: runner(
             "site", .preparing("Building the runner image. The first build takes a few minutes."),
             details: RunnerDetails(isolated: IsolatedDetails(engine: .colima, dockerContext: "colima")),
