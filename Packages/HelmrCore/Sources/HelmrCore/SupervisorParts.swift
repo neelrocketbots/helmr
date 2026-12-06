@@ -100,6 +100,53 @@ final class OperationTurn {
     }
 }
 
+/// A wait with a limit, for work that may never end.
+enum Bounded {
+    /// Whether `task` ends before `timer(limit)` returns. The timer is cancelled once it does.
+    static func ends(_ task: Task<Void, Never>, within limit: TimeInterval,
+                     timer: @escaping @Sendable (TimeInterval) async -> Void) async -> Bool {
+        let race = Race()
+        return await withCheckedContinuation { continuation in
+            race.start(continuation)
+            let clock = Task {
+                await timer(limit)
+                race.finish(false)
+            }
+            Task {
+                await task.value
+                // Finished first: a cancelled clock returns at once, and would report false.
+                race.finish(true)
+                clock.cancel()
+            }
+        }
+    }
+
+    /// The first `finish` resumes the waiter; later ones do nothing.
+    private final class Race: @unchecked Sendable {
+        private let lock = NSLock()
+        private var waiter: CheckedContinuation<Bool, Never>?
+        private var result: Bool?
+
+        func start(_ continuation: CheckedContinuation<Bool, Never>) {
+            let done = lock.withLock { () -> Bool? in
+                if result == nil { waiter = continuation }
+                return result
+            }
+            if let done { continuation.resume(returning: done) }
+        }
+
+        func finish(_ value: Bool) {
+            let waiting = lock.withLock { () -> CheckedContinuation<Bool, Never>? in
+                guard result == nil else { return nil }
+                result = value
+                defer { waiter = nil }
+                return waiter
+            }
+            waiting?.resume(returning: value)
+        }
+    }
+}
+
 /// Whether a repository is private, and for a public one, how it guards fork pull requests.
 enum Visibility: Equatable, Sendable {
     case isPrivate

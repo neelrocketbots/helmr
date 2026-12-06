@@ -39,6 +39,49 @@ private let release = RunnerRelease(version: "2.338.2", assetURL: URL(string: "h
     #expect(!text.contains("--chmod") && !text.contains("<<"))
 }
 
+/// The entrypoint script, as the Containerfile's `printf` writes it: one quoted argument per line.
+private func entrypoint(_ containerfile: String) throws -> [String] {
+    let start = try #require(containerfile.range(of: "RUN printf '%s\\n' "))
+    let end = try #require(containerfile.range(of: " > /usr/local/bin/helmr-entrypoint", range: start.upperBound..<containerfile.endIndex))
+    return containerfile[start.upperBound..<end.lowerBound].split(separator: "'", omittingEmptySubsequences: false)
+        .enumerated().filter { $0.offset % 2 == 1 }.map { String($0.element) }
+}
+
+@Test func theEntrypointCopiesTheRunnersOutputToAConsoleFileInTheContainer() throws {
+    let text = try #require(RunnerImage.bundledContainerfile())
+    #expect(RunnerImage.consoleFile == "/home/runner/.helmr/console.log")
+    #expect(try entrypoint(text) == [
+        "#!/bin/bash",
+        "set -eu",
+        // The credential reaches the runner as an argument from the environment, never as a value
+        // here, and is gone from the environment before anything else starts.
+        #"config="$HELMR_JITCONFIG""#,
+        "unset HELMR_JITCONFIG",
+        "mkdir -p /home/runner/.helmr",
+        "exec > >(tee -a \(RunnerImage.consoleFile)) 2>&1",
+        "console=$!",
+        // A stop signal goes to the runner, also one that comes before the runner started.
+        #"forward() { pending=$1; [ -z "${runner:-}" ] || kill -s "$1" "$runner" 2>/dev/null || true; }"#,
+        #"trap "forward TERM" TERM"#,
+        #"trap "forward INT" INT"#,
+        "cd /home/runner/actions-runner",
+        // Job control, so the runner in the background does not ignore SIGINT.
+        "set -m +e",
+        #"./run.sh --jitconfig "$config" &"#,
+        "runner=$!",
+        #"[ -z "${pending:-}" ] || kill -s "$pending" "$runner" 2>/dev/null"#,
+        #"while kill -0 "$runner" 2>/dev/null; do wait "$runner"; done"#,
+        #"wait "$runner""#,
+        "code=$?",
+        // The runner's last lines reach the container's output and the file before it ends; a
+        // process left holding the output cannot keep the container up more than 5 seconds.
+        "exec >&- 2>&-",
+        #"(sleep 5; kill "$console" 2>/dev/null) &"#,
+        #"wait "$console""#,
+        #"exit "$code""#,
+    ])
+}
+
 @Test func theContextHoldsOnlyTheContainerfile() throws {
     let folder = FileManager.default.temporaryDirectory.appendingPathComponent("helmr-context-\(UUID().uuidString)")
     defer { try? FileManager.default.removeItem(at: folder) }
@@ -73,6 +116,41 @@ private let release = RunnerRelease(version: "2.338.2", assetURL: URL(string: "h
     #expect(engine.builds.count == 1) // it exists now
 }
 
+private final class Heard: @unchecked Sendable {
+    private let lock = NSLock()
+    private var recorded: [Int] = []
+    func add(_ progress: BuildProgress) { lock.withLock { recorded.append(progress.step) } }
+    var steps: [Int] { lock.withLock { recorded } }
+}
+
+@Test(.timeLimit(.minutes(1))) func everyRunnerWaitingOnABuildHearsItsProgress() async throws {
+    let engine = FakeContainerEngine()
+    let gate = Gate()
+    engine.buildGate = gate
+    engine.buildProgress = [BuildProgress(step: 1, total: 7), BuildProgress(step: 3, total: 7)]
+    engine.lateBuildProgress = [BuildProgress(step: 6, total: 7)]
+    let builds = ImageBuilds(contextRoot: FileManager.default.temporaryDirectory.appendingPathComponent("helmr-ib-\(UUID().uuidString)"))
+    let image = RunnerImage(runnerVersion: "2.338.2", containerfile: "FROM x\n")
+    let first = Heard(), second = Heard()
+    async let one: Void = builds.ensure(image, containerfile: "FROM x\n", release: release, on: engine,
+                                        engineKey: "apple-container", progress: first.add)
+    await gate.reached()
+    async let two: Void = builds.ensure(image, containerfile: "FROM x\n", release: release, on: engine,
+                                        engineKey: "apple-container", progress: second.add)
+    var polls = 0
+    while await builds.waitingCount(image, engineKey: "apple-container") < 2, polls < 100_000 {
+        polls += 1
+        await Task.yield()
+    }
+    // A runner that joins hears at once how far the build has got.
+    #expect(second.steps == [3])
+    gate.open()
+    try await one
+    try await two
+    #expect(first.steps == [1, 3, 6])
+    #expect(second.steps == [3, 6])
+}
+
 @Test func aFailedBuildCanBeTriedAgain() async throws {
     let engine = FakeContainerEngine()
     engine.buildError = .command("no space left on device")
@@ -90,12 +168,37 @@ private let release = RunnerRelease(version: "2.338.2", assetURL: URL(string: "h
     let builds = ImageBuilds(contextRoot: URL(fileURLWithPath: "/unused"))
     #expect(await builds.use("old", runner: "a", engineKey: "colima").isEmpty)
     #expect(await builds.use("old", runner: "b", engineKey: "colima").isEmpty)
-    #expect(await builds.use("old", runner: "c", engineKey: "orbstack").isEmpty)
+    #expect(await builds.use("old", runner: "c", engineKey: "docker-desktop:desktop-linux").isEmpty)
     #expect(await builds.use("new", runner: "a", engineKey: "colima").isEmpty) // b still uses old
     #expect(await builds.use("new", runner: "b", engineKey: "colima") == ["old"])
     #expect(await builds.forget(runner: "a", engineKey: "colima").isEmpty)
     #expect(await builds.forget(runner: "b", engineKey: "colima") == ["new"])
-    #expect(await builds.forget(runner: "c", engineKey: "orbstack") == ["old"])
+    #expect(await builds.forget(runner: "c", engineKey: "docker-desktop:desktop-linux") == ["old"])
     #expect(ImageBuilds.engineKey(IsolatedSettings(engine: .colima, dockerContext: "colima-work")) == "colima:colima-work")
     #expect(ImageBuilds.engineKey(IsolatedSettings(engine: .appleContainer)) == "apple-container")
+}
+
+@Test func anImageBeingPreparedIsHeldUntilARunnerUsesIt() async throws {
+    let engine = FakeContainerEngine()
+    let gate = Gate()
+    engine.buildGate = gate
+    let builds = ImageBuilds(contextRoot: FileManager.default.temporaryDirectory.appendingPathComponent("helmr-ib-\(UUID().uuidString)"))
+    let image = RunnerImage(runnerVersion: "2.338.2", containerfile: "FROM x\n")
+    #expect(await builds.use("old", runner: "a", engineKey: "k").isEmpty)
+    let build = Task { try await builds.ensure(image, containerfile: "FROM x\n", release: release, on: engine, engineKey: "k") }
+    await gate.reached()
+    #expect(await builds.held(engineKey: "k") == ["old", image.tag]) // while it builds
+    #expect(await builds.held(engineKey: "other").isEmpty)
+    gate.open()
+    try await build.value
+    #expect(await builds.held(engineKey: "k") == ["old", image.tag]) // built, and no runner has it yet
+    #expect(await builds.use(image.tag, runner: "a", engineKey: "k") == ["old"])
+    #expect(await builds.held(engineKey: "k") == [image.tag])
+    #expect(await builds.forget(runner: "a", engineKey: "k") == [image.tag])
+    #expect(await builds.held(engineKey: "k").isEmpty)
+
+    engine.buildError = .command("no space left on device")
+    let failed = RunnerImage(runnerVersion: "2.339.0", containerfile: "FROM x\n")
+    _ = try? await builds.ensure(failed, containerfile: "FROM x\n", release: release, on: engine, engineKey: "k")
+    #expect(await builds.held(engineKey: "k").isEmpty) // a failed build holds nothing
 }

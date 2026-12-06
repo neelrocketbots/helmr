@@ -28,6 +28,9 @@ public actor IsolatedSupervisor: RunnerSupervising {
     public static let reattachPoll: TimeInterval = 30
     /// How often Helmr looks for a new runner release, and so a new image.
     public static let releaseCheck: TimeInterval = 6 * 3600
+    /// What the runner page says while GitHub keeps the registration of a container that stopped
+    /// during a job.
+    public static let lostJobWait = "The last container stopped during a job. GitHub keeps the runner until it gives up on that job, usually within 10 minutes. Helmr starts a new container then."
 
     private struct Running {
         var id: String
@@ -36,7 +39,14 @@ public actor IsolatedSupervisor: RunnerSupervising {
         var jobStartedAt: Date?
         /// Started before Helmr last launched, and found again.
         var adopted: Bool
+        /// The engine CLI Helmr reads the container through: the `run` that started it, or a `follow`.
+        var attachment: any ContainerAttachment
         var watcher: Task<Void, Never>
+        /// When Helmr last followed it again, after an engine CLI ended while it ran.
+        var followedAgainAt: Date?
+        /// The exit code of the CLI that ended before it was followed again: kept for when the
+        /// engine says the container ended but not with what code.
+        var earlierCode: Int32?
     }
 
     /// Why GitHub refused a registration with a 409: the name is listed.
@@ -45,6 +55,9 @@ public actor IsolatedSupervisor: RunnerSupervising {
         case byAnotherRunner
         /// By Helmr's own runner, still online, or by one GitHub no longer lists: asked again later.
         case forNow
+        /// By Helmr's own runner whose container stopped during a job: GitHub keeps it, busy, and
+        /// refuses to delete it, until it gives up on that job. Asked again later.
+        case heldByLostJob(runnerID: Int)
     }
 
     private enum Preparation: Sendable {
@@ -63,8 +76,12 @@ public actor IsolatedSupervisor: RunnerSupervising {
     private let feed: ConsoleFeed
     private let wake: @Sendable (TimeInterval) -> Void
     private let pause: @Sendable (TimeInterval) async -> Void
+    private let timeout: @Sendable (TimeInterval) async -> Void
     private let now: @Sendable () -> Date
     private let makeSuffix: @Sendable () -> String
+    /// Whether a runner label belongs to a runner Helmr stores. The sweep deletes exited
+    /// containers of runners it does not.
+    private let isStoredRunner: @Sendable (String) -> Bool
 
     private var intent: UserIntent
     private let turn = OperationTurn()
@@ -74,11 +91,23 @@ public actor IsolatedSupervisor: RunnerSupervising {
     private var remote: RemoteResult = .notAsked
     private var forkPolicy: ForkApprovalPolicy?
     private var reconciled = false
-    private var running: Running?
-    /// Containers whose process ended, with the exit code, waiting for the next tick.
-    private var ended: [(id: String, code: Int32?)] = []
+    private var running: Running? {
+        didSet { live.set(running?.attachment) }
+    }
+    /// The current container's engine CLI, reachable without waiting for the actor, so quitting
+    /// Helmr can end it at once.
+    private let live = LiveAttachment()
+    /// Containers whose engine CLI ended, with its exit code, waiting for the next tick. `confirmed`:
+    /// the engine said the container itself ended.
+    private var ended: [(id: String, code: Int32?, confirmed: Bool)] = []
+    /// A follow that ended at once while its container ran: followed again only from `notBefore`.
+    private var deferredEnd: (id: String, code: Int32?, notBefore: Date)?
     private var lastExitCode: Int32?
+    /// The runner id of the last container GitHub was asked about after it connected.
+    private var askedAfterConnecting: Int?
     private var failuresInARow = 0
+    /// Times in a row the engine stopped, or lost the image, before a container connected.
+    private var engineLossesInARow = 0
     /// The runner ids Helmr asked GitHub for. Only these are deleted there. Kept on disk too,
     /// oldest first, so a registration whose container went while Helmr was closed is still known.
     private var issued: Set<Int> = []
@@ -90,10 +119,18 @@ public actor IsolatedSupervisor: RunnerSupervising {
     private var checkReady = false
     private var preparing: Task<Void, Never>?
     private var preparingReason: String?
+    /// The furthest the current preparation's image build has reported.
+    private var building: BuildProgress?
+    /// When the last wake asked for by a build step is due, so steps are published at most once a second.
+    private var buildWakeAt: Date?
     private var releaseCheckedAt: Date?
     private var attention: (kind: AttentionKind, message: String)?
     /// A problem that clears by itself, such as GitHub out of reach.
     private var passingProblem: String?
+    /// The last launch found the name held by a registration whose container stopped during a job.
+    private var waitingForLostJob = false
+    /// The registration whose lost job is recorded in the history already, so it is recorded once.
+    private var lostJobRecorded: Int?
     private var events: [SupervisorEvent] = []
     private var last: Snapshot?
 
@@ -101,10 +138,12 @@ public actor IsolatedSupervisor: RunnerSupervising {
                 images: ImageBuilds, containerfile: String?, feed: ConsoleFeed, userStopped: Bool, watchQueue: Bool,
                 wake: @escaping @Sendable (TimeInterval) -> Void = { _ in },
                 pause: @escaping @Sendable (TimeInterval) async -> Void = { try? await Task.sleep(for: .seconds($0)) },
+                timeout: @escaping @Sendable (TimeInterval) async -> Void = { try? await Task.sleep(for: .seconds($0)) },
                 now: @escaping @Sendable () -> Date = { Date() },
                 makeSuffix: @escaping @Sendable () -> String = {
                     String(UUID().uuidString.lowercased().filter(\.isHexDigit).prefix(8))
-                }) {
+                },
+                isStoredRunner: @escaping @Sendable (String) -> Bool = { _ in true }) {
         self.config = config
         settings = config.isolated ?? IsolatedSettings(engine: .appleContainer)
         self.paths = paths
@@ -117,8 +156,10 @@ public actor IsolatedSupervisor: RunnerSupervising {
         self.watchQueue = watchQueue
         self.wake = wake
         self.pause = pause
+        self.timeout = timeout
         self.now = now
         self.makeSuffix = makeSuffix
+        self.isStoredRunner = isStoredRunner
         if let data = try? Data(contentsOf: paths.issuedRunnerIDs(config)),
            let ids = try? JSONDecoder().decode([Int].self, from: data) {
             issuedOrder = Array(ids.suffix(Self.issuedKept))
@@ -163,13 +204,14 @@ public actor IsolatedSupervisor: RunnerSupervising {
         guard !intent.removed else { return currentSnapshot() }
         attention = nil
         failuresInARow = 0
+        engineLossesInARow = 0
         checkReady = true
         schedule.askAtNextTick()
         return await run(forceRemote: true)
     }
 
     private func run(forceRemote: Bool) async -> Snapshot {
-        if intent.removed || !turn.take() { return currentSnapshot() }
+        if intent.removed || live.isClosed || !turn.take() { return currentSnapshot() }
         defer { turn.release() }
         let current = now()
         noteJobStart(at: current)
@@ -179,6 +221,7 @@ public actor IsolatedSupervisor: RunnerSupervising {
             await refreshRemote()
             schedule.answered(at: current)
         }
+        await askOnceConnected(alreadyAsked: asked)
         await enforceLimits(at: current)
         await finishEndedContainers()
         if checkReady {
@@ -242,6 +285,16 @@ public actor IsolatedSupervisor: RunnerSupervising {
         }
     }
 
+    /// GitHub lists a new container's runner offline until it connects. Once the console shows it
+    /// connected, GitHub is asked about it again, once, so Details does not keep the answer from
+    /// before. A tick that asked anyway counts. When GitHub does not answer, the next tick asks
+    /// again, once per tick, until it does.
+    private func askOnceConnected(alreadyAsked: Bool) async {
+        guard let running, feed.snapshot.sessionCreatedAt != nil, askedAfterConnecting != running.runnerID else { return }
+        let answered = alreadyAsked ? remoteAnswered : await refreshRunner()
+        if answered { askedAfterConnecting = running.runnerID }
+    }
+
     /// Asks GitHub about the runner alone. false when GitHub did not answer.
     private func refreshRunner() async -> Bool {
         do {
@@ -271,7 +324,19 @@ public actor IsolatedSupervisor: RunnerSupervising {
             return
         }
         if pastJobLimit { events.append(.jobStoppedAtTimeLimit) }
-        await running.watcher.value // its process ends with the container, and reports it
+        await waitForEnd(of: running) // its process ends with the container, and reports it
+    }
+
+    /// Waits for the watcher of a container Helmr just stopped, at most twice `reattachPoll`, so an
+    /// engine that never answers cannot hold the turn. When the wait runs out, the engine CLI is
+    /// detached and the watcher stops looking; the end is confirmed at the next check.
+    private func waitForEnd(of running: Running) async {
+        // Helmr stopped it: an end put off for a follow that ended at once is due now.
+        if deferredEnd?.id == running.id { deferredEnd?.notBefore = .distantPast }
+        if await Bounded.ends(running.watcher, within: 2 * Self.reattachPoll, timer: timeout) { return }
+        running.watcher.cancel()
+        running.attachment.detach()
+        passingProblem = "\(settings.engine.displayName) did not say whether container \(running.id) stopped. Helmr looks again at the next check."
     }
 
     private func engineProblem(_ error: any Error) -> String {
@@ -279,15 +344,50 @@ public actor IsolatedSupervisor: RunnerSupervising {
     }
 
     /// Called by a container's watcher when its process ended.
-    private func containerEnded(_ id: String, code: Int32?) {
-        ended.append((id, code))
+    private func containerEnded(_ id: String, code: Int32?, confirmed: Bool) {
+        ended.append((id, code, confirmed))
         wake(0)
     }
 
     private func finishEndedContainers() async {
+        // Helmr is quitting: a CLI it ended says nothing about the container.
+        guard !live.isClosed else { return }
+        if let deferred = deferredEnd, now() >= deferred.notBefore {
+            deferredEnd = nil
+            ended.append((deferred.id, deferred.code, false))
+        }
         while !ended.isEmpty {
-            let (id, code) = ended.removeFirst()
+            var (id, code, confirmed) = ended.removeFirst()
             guard let finished = running, finished.id == id else { continue }
+            // Whether the engine said the container's exit code: the CLI's may not be it.
+            var engineSaidCode = confirmed && code != nil
+            if !confirmed {
+                // The CLI ended; the container may not have, and Docker's `logs` reports 0 whatever it exited with.
+                do {
+                    switch try await engine.inspect(id)?.state {
+                    case .running?:
+                        if let followed = finished.followedAgainAt, now().timeIntervalSince(followed) < Self.reattachPoll {
+                            // The follow ended at once: followed again a while later, not at every wake.
+                            deferredEnd = (id, code, followed.addingTimeInterval(Self.reattachPoll))
+                            wake(Self.reattachPoll)
+                            continue
+                        }
+                        if await followAgain(finished, code: code) { continue }
+                        // Not followed: the next check finds it again, as after a relaunch.
+                        running = nil
+                        reconciled = false
+                        continue
+                    case .exited(let exit?)?:
+                        code = exit
+                        engineSaidCode = true
+                    default: break
+                    }
+                } catch {
+                    passingProblem = "Helmr could not ask whether container \(id) ended: " + engineProblem(error)
+                }
+            }
+            if !engineSaidCode, let earlier = finished.earlierCode { code = earlier }
+            if deferredEnd?.id == id { deferredEnd = nil }
             running = nil
             lastExitCode = code
             let connected = finished.adopted || feed.snapshot.sessionCreatedAt != nil || finished.jobStartedAt != nil
@@ -297,11 +397,19 @@ public actor IsolatedSupervisor: RunnerSupervising {
             if case .runner(let listed) = remote, listed.id == finished.runnerID { remote = .missing }
             if connected {
                 failuresInARow = 0
+                engineLossesInARow = 0
             } else if let tag = ready?.image.tag, !(await canStart(from: tag)) {
                 // The engine stopped, or lost the image: not the container's fault. The next check
-                // prepares again, which starts the engine or builds the image.
+                // prepares again, which starts the engine or builds the image. An engine that keeps
+                // stopping before any container connects needs the user.
                 ready = nil
                 failuresInARow = 0
+                engineLossesInARow += 1
+                if engineLossesInARow >= Self.failuresBeforeAttention {
+                    let name = settings.engine.displayName
+                    attention = (.engineNotRunning,
+                                 "\(name) stopped three times in a row before a container connected to GitHub. Check \(name), then Try Again.")
+                }
             } else {
                 failuresInARow += 1
                 if failuresInARow >= Self.failuresBeforeAttention {
@@ -341,6 +449,28 @@ public actor IsolatedSupervisor: RunnerSupervising {
             if let runnerID { try? await github.deleteRunner(id: runnerID) }
         }
         reconciled = true
+        await sweepImages()
+    }
+
+    /// Follows the container again: its engine CLI ended, the container did not. false when the
+    /// engine would not follow it.
+    private func followAgain(_ current: Running, code: Int32?) async -> Bool {
+        let attachment: any ContainerAttachment
+        do {
+            attachment = try await engine.follow(current.id)
+        } catch {
+            passingProblem = "Helmr cannot follow container \(current.id) and tries again: " + engineProblem(error)
+            return false
+        }
+        feed.rejoin()
+        var next = current
+        next.attachment = attachment
+        next.followedAgainAt = now()
+        // Only the `run` that started the container exits with its code; a `follow` does not.
+        if !current.adopted, current.followedAgainAt == nil { next.earlierCode = code }
+        next.watcher = watch(current.id, attachment, inspecting: !engine.followEndsWhenContainerExits)
+        running = next
+        return true
     }
 
     /// Follows a container that runs a job. false when the engine would not follow it.
@@ -354,17 +484,31 @@ public actor IsolatedSupervisor: RunnerSupervising {
             return false
         }
         feed.begin()
+        if let tag = info.labels[ContainerLabels.image] {
+            // Held for the runner until its next container starts, as a container it started is.
+            _ = await images.use(tag, runner: config.serviceLabel, engineKey: engineKey)
+        }
         let startedAt = info.labels[ContainerLabels.startedAt].flatMap(Double.init).map(Date.init(timeIntervalSince1970:))
         running = Running(id: info.id, runnerID: runnerID, startedAt: startedAt ?? now(), jobStartedAt: now(),
-                          adopted: true, watcher: watch(info.id, attachment, inspecting: !engine.followEndsWhenContainerExits))
+                          adopted: true, attachment: attachment,
+                          watcher: watch(info.id, attachment, inspecting: !engine.followEndsWhenContainerExits))
         return true
     }
 
     private func launch(at current: Date) async {
         guard let image = ready?.image else { return }
+        waitingForLostJob = false
         let jit: JITConfig
         do {
             jit = try await registerForOneJob()
+        } catch NameTaken.heldByLostJob(let runnerID) {
+            // Not a problem: GitHub frees the name by itself, and the next check asks again.
+            waitingForLostJob = true
+            if lostJobRecorded != runnerID {
+                lostJobRecorded = runnerID
+                events.append(.containerStoppedDuringJob)
+            }
+            return
         } catch NameTaken.byAnotherRunner {
             attention = (.repairFailed,
                          "GitHub already lists a runner named \(config.runnerName) that Helmr did not start. Remove it in the repository’s runner settings, then Try Again.")
@@ -392,13 +536,14 @@ public actor IsolatedSupervisor: RunnerSupervising {
         let spec = ContainerSpec(
             name: name, image: image.tag,
             labels: [ContainerLabels.runner: config.serviceLabel, ContainerLabels.runnerID: String(jit.runnerID),
-                     ContainerLabels.startedAt: String(Int(current.timeIntervalSince1970))],
+                     ContainerLabels.startedAt: String(Int(current.timeIntervalSince1970)),
+                     ContainerLabels.image: image.tag],
             environment: ["HELMR_JITCONFIG": jit.encoded], cpus: settings.cpus, memoryGB: settings.memoryGB)
         feed.begin()
         do {
             let attachment = try await engine.run(spec)
             running = Running(id: name, runnerID: jit.runnerID, startedAt: current, jobStartedAt: nil, adopted: false,
-                              watcher: watch(name, attachment, inspecting: false))
+                              attachment: attachment, watcher: watch(name, attachment, inspecting: false))
             remote = .runner(RemoteRunner(id: jit.runnerID, name: config.runnerName, isOnline: false, busy: false))
             wake(Self.connectTimeout + 1)
         } catch {
@@ -409,22 +554,28 @@ public actor IsolatedSupervisor: RunnerSupervising {
         }
         // The container before this one is deleted: its image goes unless a runner holds it,
         // started or prepared.
-        for unused in await images.use(image.tag, runner: config.serviceLabel, engineKey: engineKey) {
-            try? await engine.deleteImage(unused)
-        }
+        _ = await images.use(image.tag, runner: config.serviceLabel, engineKey: engineKey)
+        await sweepImages()
     }
 
     /// A 409 means GitHub still lists a runner with this name. When it is one Helmr issued and it
     /// is offline, it is a leftover: deleted, and the registration asked for again. One Helmr
     /// issued that is still online, or one GitHub no longer lists, is asked about again later.
+    /// One Helmr issued that is busy had its container stop during a job: GitHub keeps it, and
+    /// refuses to delete it (422), until it gives up on that job, so it is not deleted.
     private func registerForOneJob() async throws -> JITConfig {
         do {
             return try await github.generateJITConfig(name: config.runnerName, labels: config.registeredLabels)
         } catch GitHubError.http(409) {
             guard let listed = try await github.runner(named: config.runnerName) else { throw NameTaken.forNow }
             guard issued.contains(listed.id) else { throw NameTaken.byAnotherRunner }
+            if listed.busy { throw NameTaken.heldByLostJob(runnerID: listed.id) }
             guard !listed.isOnline else { throw NameTaken.forNow }
-            try await github.deleteRunner(id: listed.id)
+            do {
+                try await github.deleteRunner(id: listed.id)
+            } catch GitHubError.http(422) {
+                throw NameTaken.heldByLostJob(runnerID: listed.id)
+            }
             return try await github.generateJITConfig(name: config.runnerName, labels: config.registeredLabels)
         }
     }
@@ -433,19 +584,41 @@ public actor IsolatedSupervisor: RunnerSupervising {
         let feed = feed
         let engine = engine
         let pause = pause
+        let live = live
         return Task { [weak self] in
-            let reader = Task { for await line in attachment.lines { feed.append(line) } }
+            let cliEnded = Latch()
+            let reader = Task {
+                for await line in attachment.lines { feed.append(line) }
+                cliEnded.set()
+            }
             var code: Int32?
+            // Cancelled when a wait for it ran out: the end is then not confirmed.
+            var confirmed = inspecting
             if inspecting {
                 // `logs --follow` keeps going after the container exits: ask the engine instead.
                 // An engine that does not answer says nothing about the container: look again.
                 // Only a container that is gone or has exited has ended.
                 while true {
                     await pause(Self.reattachPoll)
+                    if Task.isCancelled || live.isClosed {
+                        confirmed = false
+                        attachment.detach()
+                        break
+                    }
                     let info: ContainerInfo?
                     do { info = try await engine.inspect(id) } catch { continue }
                     if let info {
-                        guard case .exited(let exit) = info.state else { continue }
+                        guard case .exited(let exit) = info.state else {
+                            // The follow ended by itself while the container runs: what it prints
+                            // next would be lost. Reported as an end the engine did not confirm,
+                            // so the container is followed again and its log read on from there.
+                            if info.state == .running, cliEnded.isSet {
+                                confirmed = false
+                                attachment.detach()
+                                break
+                            }
+                            continue
+                        }
                         code = exit
                     }
                     attachment.detach()
@@ -455,7 +628,7 @@ public actor IsolatedSupervisor: RunnerSupervising {
                 code = await attachment.exitCode()
             }
             await reader.value
-            await self?.containerEnded(id, code: code)
+            await self?.containerEnded(id, code: code, confirmed: confirmed)
         }
     }
 
@@ -467,12 +640,17 @@ public actor IsolatedSupervisor: RunnerSupervising {
         guard ready == nil || releaseDue else { return }
         releaseCheckedAt = current
         if ready == nil { preparingReason = "Starting \(settings.engine.displayName)." }
+        building = nil
         let engine = engine, github = github, images = images, containerfile = containerfile
         let engineKey = engineKey
         preparing = Task { [weak self] in
             let report: @Sendable (String) async -> Void = { [weak self] reason in await self?.preparingSays(reason) }
+            let building: @Sendable (BuildProgress) -> Void = { [weak self] progress in
+                Task { await self?.buildReached(progress) }
+            }
             let outcome = await Self.prepare(engine: engine, github: github, images: images,
-                                             containerfile: containerfile, engineKey: engineKey, report: report)
+                                             containerfile: containerfile, engineKey: engineKey, report: report,
+                                             building: building)
             await self?.preparationEnded(outcome)
         }
     }
@@ -481,9 +659,37 @@ public actor IsolatedSupervisor: RunnerSupervising {
         if ready == nil { preparingReason = reason }
     }
 
+    /// Steps arrive on tasks of their own, maybe out of order: only a further one counts, and none
+    /// once the preparation ended.
+    private func buildReached(_ progress: BuildProgress) {
+        guard preparing != nil, progress.isPast(building) else { return }
+        building = progress
+        let before = preparingReason
+        preparingSays(Self.buildingReason(progress))
+        if preparingReason != before { publishBuildStep() }
+    }
+
+    /// Asks the fleet to look, so the runner page shows a new build step within a second, and at
+    /// most once a second: a wake still to come shows the latest step anyway.
+    private func publishBuildStep() {
+        let current = now()
+        if let due = buildWakeAt, due > current { return }
+        let at = max(current, (buildWakeAt ?? .distantPast).addingTimeInterval(1))
+        buildWakeAt = at
+        wake(at.timeIntervalSince(current))
+    }
+
+    /// What the runner page says while the image builds.
+    static func buildingReason(_ progress: BuildProgress?) -> String {
+        guard let progress else { return "Building the runner image. The first build takes a few minutes." }
+        if progress.finishing { return "Finishing the runner image." }
+        return "Building the runner image: \(progress.summary)."
+    }
+
     private static func prepare(engine: any ContainerEngine, github: any GitHubAPI, images: ImageBuilds,
                                 containerfile: String?, engineKey: String,
-                                report: @Sendable (String) async -> Void) async -> Preparation {
+                                report: @Sendable (String) async -> Void,
+                                building: @escaping @Sendable (BuildProgress) -> Void) async -> Preparation {
         let name = engine.kind.displayName
         guard engine.isInstalled() else { return .failed(.engineMissing, "\(name) is not installed on this Mac.") }
         if !(await engine.isRunning()) {
@@ -505,10 +711,11 @@ public actor IsolatedSupervisor: RunnerSupervising {
         }
         let image = RunnerImage(runnerVersion: release.version, containerfile: containerfile)
         if (try? await engine.imageExists(image.tag)) != true {
-            await report("Building the runner image. The first build takes a few minutes.")
+            await report(buildingReason(nil))
         }
         do {
-            try await images.ensure(image, containerfile: containerfile, release: release, on: engine, engineKey: engineKey)
+            try await images.ensure(image, containerfile: containerfile, release: release, on: engine, engineKey: engineKey,
+                                    progress: building)
         } catch {
             return .failed(.imageBuildFailed, "The runner image did not build. "
                 + ((error as? EngineError)?.explanation(engine.kind) ?? String(describing: error)))
@@ -531,9 +738,8 @@ public actor IsolatedSupervisor: RunnerSupervising {
             preparingReason = nil
             passingProblem = nil
             // The image prepared before is deleted only if no runner holds it, prepared or started.
-            for unused in await images.use(image.tag, runner: preparedKey, engineKey: engineKey) {
-                try? await engine.deleteImage(unused)
-            }
+            _ = await images.use(image.tag, runner: preparedKey, engineKey: engineKey)
+            await sweepImages()
             wake(0)
         case .failed(let kind, let message):
             preparingReason = nil
@@ -548,6 +754,46 @@ public actor IsolatedSupervisor: RunnerSupervising {
                 releaseCheckedAt = nil // try again at the next check
             }
             wake(RemoteSchedule.activeInterval)
+        }
+    }
+
+    /// Deletes every `helmr-runner` image on this engine that no runner holds in `images` and that
+    /// no container with Helmr's runner label, for any runner, started from: images from before a
+    /// relaunch, a cancelled setup or an older Containerfile too. A failure is a passing problem.
+    /// First deletes the exited containers of runners Helmr no longer stores, such as one removed
+    /// while its engine was stopped: only exited ones, and only those labelled with a runner's
+    /// service label. Others' containers, and running ones, stay.
+    private func sweepImages() async {
+        let tags: [String], containers: [ContainerInfo]
+        do {
+            tags = try await engine.images(repository: RunnerImage.repository)
+            guard !tags.isEmpty else { return }
+            containers = try await engine.helmrContainers()
+        } catch {
+            passingProblem = "Helmr could not look for runner images no runner uses: " + engineProblem(error)
+            return
+        }
+        var started: Set<String> = []
+        for container in containers {
+            if case .exited = container.state, let label = container.labels[ContainerLabels.runner],
+               label.hasPrefix("actions.runner."), label != config.serviceLabel, !isStoredRunner(label),
+               (try? await engine.delete(container.id)) != nil {
+                continue
+            }
+            // What the engine says the container started from, and what Helmr's label says: both
+            // count, so a spelling of one that matches no tag never lets the other's image go.
+            // Unknown by both: anything may be in use, so nothing goes.
+            let named = [container.image, container.labels[ContainerLabels.image]].compactMap { $0 }
+            guard !named.isEmpty else { return }
+            started.formUnion(named)
+        }
+        let held = await images.held(engineKey: engineKey)
+        for tag in tags where RunnerImage.runnerVersion(fromTag: tag) != nil && !held.contains(tag) && !started.contains(tag) {
+            do {
+                try await engine.deleteImage(tag)
+            } catch {
+                passingProblem = "Helmr could not delete the unused runner image \(tag): " + engineProblem(error)
+            }
         }
     }
 
@@ -575,6 +821,7 @@ public actor IsolatedSupervisor: RunnerSupervising {
             return log.sessionCreatedAt != nil ? .online : .connecting
         }
         if intent.userStopped { return .stopped }
+        if waitingForLostJob { return .preparing(Self.lostJobWait) }
         if let passingProblem { return .unknown(passingProblem) }
         return .preparing(preparingReason ?? "Starting a fresh container.")
     }
@@ -587,7 +834,9 @@ public actor IsolatedSupervisor: RunnerSupervising {
             listenerPolling: log.isPolling(at: current),
             isolated: IsolatedDetails(engine: settings.engine, dockerContext: settings.dockerContext,
                                       imageTag: ready?.image.tag, containerID: running?.id,
-                                      containerExitCode: lastExitCode, forkApproval: forkPolicy))
+                                      containerExitCode: lastExitCode, forkApproval: forkPolicy,
+                                      passingProblem: passingProblem,
+                                      waitingForLostJob: running == nil && waitingForLostJob))
         var kind: AttentionKind?
         if case .needsAttention = state { kind = attention?.kind }
         let snapshot = Snapshot(state: state, events: events, queuedMatchingJobs: queuedMatching, checkedAt: current,
@@ -611,6 +860,13 @@ public actor IsolatedSupervisor: RunnerSupervising {
 
     // MARK: User actions
 
+    /// Helmr is quitting: ends the engine CLI Helmr reads the container through, without stopping
+    /// the container, which a relaunched Helmr finds again. The runner does nothing more afterwards.
+    /// Synchronous, so `applicationWillTerminate` can call it.
+    public nonisolated func detachAll() {
+        live.detachAll()
+    }
+
     public func credentialChanged() async {
         guard !intent.removed else { return }
         await turn.acquire()
@@ -629,6 +885,7 @@ public actor IsolatedSupervisor: RunnerSupervising {
         intent.userStopped = false
         attention = nil
         failuresInARow = 0
+        engineLossesInARow = 0
         schedule.askAtNextTick()
         wake(0)
     }
@@ -642,12 +899,15 @@ public actor IsolatedSupervisor: RunnerSupervising {
     }
 
     /// Stops the container if it waits for a job, and deletes its registration. One the console or
-    /// GitHub's latest answer calls busy is left to finish its job.
+    /// GitHub calls busy is left to finish its job. GitHub is asked first: it may have just given the
+    /// container a job the console has not printed yet. When it does not answer, its last answer counts.
     private func stopWaitingContainer() async throws {
         guard let running, running.jobStartedAt == nil, feed.snapshot.currentJob == nil else { return }
+        _ = await refreshRunner()
         if case .runner(let listed) = remote, listed.id == running.runnerID, listed.busy { return }
+        guard feed.snapshot.currentJob == nil else { return }
         try await engine.stop(running.id)
-        await running.watcher.value
+        await waitForEnd(of: running)
         await finishEndedContainers()
     }
 
@@ -666,7 +926,7 @@ public actor IsolatedSupervisor: RunnerSupervising {
                 intent.removalFailed()
                 throw error
             }
-            await running.watcher.value
+            await waitForEnd(of: running)
             await finishEndedContainers()
         }
         for leftover in (try? await engine.containers(labelled: config.serviceLabel)) ?? [] {
@@ -690,6 +950,8 @@ public actor IsolatedSupervisor: RunnerSupervising {
             outcome = .notTold
         }
         await dropImages(prepared: ready?.image.tag)
+        // Images no runner uses, from before a relaunch too: this may have been the last runner.
+        await sweepImages()
         if outcome == .deregistered { try? FileManager.default.removeItem(at: paths.issuedRunnerIDs(config)) }
         if deleteFolder {
             try? FileManager.default.removeItem(at: paths.logDir(config))
@@ -703,5 +965,39 @@ public extension HelmrPaths {
     /// The runner ids Helmr issued for an isolated runner, so a relaunched Helmr still knows them.
     func issuedRunnerIDs(_ config: RunnerConfig) -> URL {
         runnerRoot(config).appendingPathComponent("issued-runner-ids.json")
+    }
+}
+
+/// Set once, read from any task.
+final class Latch: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value = false
+    var isSet: Bool { lock.withLock { value } }
+    func set() { lock.withLock { value = true } }
+}
+
+/// The engine CLI an isolated runner reads its current container through. Once closed, every CLI
+/// set is ended at once.
+final class LiveAttachment: @unchecked Sendable {
+    private let lock = NSLock()
+    private var current: (any ContainerAttachment)?
+    private var closed = false
+
+    var isClosed: Bool { lock.withLock { closed } }
+
+    func set(_ attachment: (any ContainerAttachment)?) {
+        let detachNow = lock.withLock { () -> (any ContainerAttachment)? in
+            current = attachment
+            return closed ? attachment : nil
+        }
+        detachNow?.detach()
+    }
+
+    func detachAll() {
+        let attachment = lock.withLock { () -> (any ContainerAttachment)? in
+            closed = true
+            return current
+        }
+        attachment?.detach()
     }
 }

@@ -76,3 +76,62 @@ private func answer(_ state: RunnerState, attention: AttentionKind? = nil, isola
     #expect(Fleet.historyEntry(for: .jobStoppedAtTimeLimit, at: now)
         == HistoryEntry(date: now, kind: .problem, text: "Stopped a job that ran past 6 hours"))
 }
+
+@Test func theForkWarningOutranksTheBatteryWarning() {
+    let weak = IsolatedDetails(engine: .appleContainer, forkApproval: .firstTimeContributors)
+    let both = answer(.online, isolated: weak, ac: false)
+    #expect(both.reason?.contains("outside contributors") == true && both.fix == .openForkSettings)
+    // With approval for everyone the battery warning is what remains.
+    let battery = answer(.online, isolated: IsolatedDetails(engine: .appleContainer, forkApproval: .allExternalContributors), ac: false)
+    #expect(battery.fix == .keepAwakeOnBattery)
+}
+
+@Test func aPassingProblemShowsInTheDetailsWithoutBecomingAttention() {
+    let problem = "Helmr could not delete the unused runner image helmr-runner:old: engine busy"
+    let status = RunnerStatus(
+        config: site, state: .online, checkedAt: now,
+        details: RunnerDetails(remote: .missing, remoteCheckedAt: now,
+                               isolated: IsolatedDetails(engine: .colima, imageTag: "helmr-runner:new",
+                                                         containerID: "c1", passingProblem: problem)))
+    let rows = DetailRows.rows(for: status, now: now, formatTime: { _ in "14:43" })
+    #expect(rows.first { $0.label == "Problem" }?.value == problem)
+    let clean = RunnerStatus(config: site, state: .online, checkedAt: now,
+                             details: RunnerDetails(isolated: IsolatedDetails(engine: .colima)))
+    #expect(!DetailRows.rows(for: clean, now: now, formatTime: { _ in "" }).contains { $0.label == "Problem" })
+}
+
+@Test func aPassingProblemTheHeadlineAlreadyShowsIsNotRepeatedInTheDetails() {
+    let problem = "GitHub still lists a runner named Mac-site from this Mac."
+    let status = RunnerStatus(
+        config: site, state: .unknown(problem), checkedAt: now,
+        details: RunnerDetails(isolated: IsolatedDetails(engine: .colima, passingProblem: problem)))
+    #expect(!DetailRows.rows(for: status, now: now, formatTime: { _ in "" }).contains { $0.label == "Problem" })
+}
+
+@Test func aRunnerWaitingForGitHubToGiveUpOnALostJobIsNotYetWithoutAFix() {
+    let waiting = answer(.preparing(IsolatedSupervisor.lostJobWait),
+                         isolated: IsolatedDetails(engine: .appleContainer, waitingForLostJob: true))
+    #expect(waiting == Answer(tone: .working, headline: "Not yet", reason: IsolatedSupervisor.lostJobWait, fix: nil,
+                              waitsForNow: true))
+    #expect(IsolatedSupervisor.lostJobWait == "The last container stopped during a job. GitHub keeps the runner until it gives up on that job, usually within 10 minutes. Helmr starts a new container then.")
+    #expect(Fleet.historyEntry(for: .containerStoppedDuringJob, at: now)
+        == HistoryEntry(date: now, kind: .problem, text: "A container stopped during a job"))
+    #expect(EventText.notification(for: RunnerEvent(config: site, event: .containerStoppedDuringJob), formatTime: { _ in "" }) == nil)
+}
+
+@Test func theMenuHeadlineDoesNotCountARunnerThatSaysNotYet() {
+    let notYet = answer(.preparing(IsolatedSupervisor.lostJobWait),
+                        isolated: IsolatedDetails(engine: .appleContainer, waitingForLostJob: true))
+    let yes = answer(.online)
+    let both = AnswerBuilder.overall([("widget", yes), ("site", notYet)])
+    #expect(both.headline == "On 1 of 2 runners")
+    #expect(both.reason == "site: \(IsolatedSupervisor.lostJobWait)")
+    #expect(both.tone == .working) // not alarming
+    #expect(AnswerBuilder.overall([("site", notYet), ("blog", notYet)]).headline == "No, on neither runner")
+    // Another runner that is busy or between jobs still counts as running; the reason is the one that waits.
+    let moment = answer(.preparing("Starting a fresh container."))
+    let three = AnswerBuilder.overall([("widget", yes), ("blog", moment), ("site", notYet)])
+    #expect(three.headline == "On 2 of 3 runners")
+    #expect(three.reason == "site: \(IsolatedSupervisor.lostJobWait)")
+    #expect(AnswerBuilder.overall([("widget", yes), ("blog", moment)]).headline == "Yes, on both runners")
+}

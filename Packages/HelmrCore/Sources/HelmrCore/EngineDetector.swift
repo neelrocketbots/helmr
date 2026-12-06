@@ -38,19 +38,16 @@ public struct EngineStatus: Sendable, Equatable, Identifiable {
 
 /// Finds the engines on this Mac and makes the engine an isolated runner uses.
 public struct EngineDetector: Sendable {
-    private let home: URL
     private let commands: any CommandRunning
     private let launcher: any ProcessLaunching
     private let macOSMajorVersion: Int
     private let isExecutable: @Sendable (String) -> Bool
     private let fileExists: @Sendable (String) -> Bool
 
-    public init(home: URL = FileManager.default.homeDirectoryForCurrentUser,
-                commands: any CommandRunning = ProcessCommandRunner(), launcher: any ProcessLaunching = ProcessLauncher(),
+    public init(commands: any CommandRunning = ProcessCommandRunner(), launcher: any ProcessLaunching = ProcessLauncher(),
                 macOSMajorVersion: Int = ProcessInfo.processInfo.operatingSystemVersion.majorVersion,
                 isExecutable: @escaping @Sendable (String) -> Bool = { FileManager.default.isExecutableFile(atPath: $0) },
                 fileExists: @escaping @Sendable (String) -> Bool = { FileManager.default.fileExists(atPath: $0) }) {
-        self.home = home
         self.commands = commands
         self.launcher = launcher
         self.macOSMajorVersion = macOSMajorVersion
@@ -63,10 +60,10 @@ public struct EngineDetector: Sendable {
         switch settings.engine {
         case .appleContainer:
             return AppleContainerEngine(commands: commands, launcher: launcher, fileExists: isExecutable)
-        case .dockerDesktop, .orbStack, .colima:
+        case .dockerDesktop, .colima:
             return DockerEngine(
                 kind: settings.engine, context: settings.dockerContext ?? settings.engine.defaultDockerContext ?? "default",
-                docker: DockerCLI.locate(home: home, isExecutable: isExecutable),
+                docker: DockerCLI.locate(isExecutable: isExecutable),
                 colima: DockerCLI.locateColima(isExecutable: isExecutable),
                 commands: commands, launcher: launcher, fileExists: fileExists)
         }
@@ -74,7 +71,7 @@ public struct EngineDetector: Sendable {
 
     /// The Colima context to use: `colima` when it exists, else the first `colima-<profile>`.
     func colimaContext() async -> String {
-        guard let docker = DockerCLI.locate(home: home, isExecutable: isExecutable),
+        guard let docker = DockerCLI.locate(isExecutable: isExecutable),
               let result = try? await commands.run(docker, ["context", "ls", "--format", "{{.Name}}"],
                                                    environment: [:], cwd: nil, timeout: 15),
               result.exitCode == 0

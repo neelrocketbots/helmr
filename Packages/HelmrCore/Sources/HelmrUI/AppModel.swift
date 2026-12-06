@@ -105,6 +105,17 @@ public final class AppModel {
         await sync()
     }
 
+    /// Cleans up, then forgets, each isolated runner a host runner for the same repository
+    /// shadows (Helmr 0.7.0 added the host one). One whose cleanup fails stays stored, and the next
+    /// launch tries again. Call at launch, after `load`.
+    public func cleanUpShadowedRunners() async {
+        for config in services.settings.shadowedIsolatedRunners {
+            if await services.fleet.cleanUpUnsupervised(config) {
+                services.settings.forgetShadowed(config)
+            }
+        }
+    }
+
     /// Listens to the fleet. `runTimer` is false in tests, which drive refreshes themselves.
     public func start(runTimer: Bool = true) {
         guard listening == nil else { return }
@@ -150,6 +161,52 @@ public final class AppModel {
         await sync()
         selectedID = config.serviceLabel
         openAtLoginOnce()
+    }
+
+    /// Setup of an isolated runner puts it in the fleet before GitHub confirms it. It is saved at
+    /// once too, so a Helmr that quits during that wait adopts or cleans the container at the next
+    /// launch. `added` later saves it again, which changes nothing: settings key on the slug.
+    /// A runner an earlier setup could not take out again is still in the fleet, paused: it is
+    /// resumed, so the setup trying again does not wait on a runner that starts nothing. One with
+    /// other settings, such as another engine, is replaced instead, so the fleet runs what is
+    /// saved; if it cannot be removed, it is resumed as it is.
+    public func setupAdded(_ config: RunnerConfig) async {
+        let label = config.serviceLabel
+        services.settings.add(config)
+        services.settings.setPaused(false, config)
+        let fleet = services.fleet
+        if let left = await fleet.statuses().first(where: { $0.config.serviceLabel == label })?.config,
+           left != config {
+            _ = try? await fleet.remove(label, deleteFolder: false)
+        }
+        if await fleet.statuses().contains(where: { $0.config.serviceLabel == label }) {
+            try? await fleet.resume(label)
+        } else {
+            await fleet.add(config, paused: false, watchQueue: keepAwake)
+        }
+        await fleet.refresh(label, forceRemote: true)
+    }
+
+    /// Setup failed or was cancelled: the runner leaves the fleet and the settings. If the fleet
+    /// cannot remove it, it stays stored and paused, so the next launch adopts and cleans it and
+    /// Remove can be pressed again; the failure is shown as for any removal.
+    /// Returns whether the runner is gone: false when it stays, and a container may still run.
+    @discardableResult
+    public func setupRemoved(_ config: RunnerConfig) async -> Bool {
+        let id = config.serviceLabel
+        var finished = false
+        services.settings.setPaused(true, config)
+        await act(on: id) {
+            do {
+                _ = try await services.fleet.remove(id, deleteFolder: true)
+            } catch let error as SupervisorError {
+                services.settings.setRemovalUnfinished(true, config)
+                throw error
+            }
+            services.settings.remove(config)
+            finished = true
+        }
+        return finished
     }
 
     /// Supervision resumes after a restart only if Helmr opens at login. It is turned on once,
@@ -394,6 +451,10 @@ public final class AppModel {
     }
     public func revealRunnerLog(_ runner: Runner) {
         services.reveal([services.paths.diagDir(runner.status.config)])
+    }
+    /// An isolated runner keeps its container's output in `container.log`, not in `_diag`.
+    public func revealContainerLog(_ runner: Runner) {
+        services.reveal([services.paths.containerLog(runner.status.config)])
     }
     public func revealServiceLog(_ runner: Runner) {
         services.reveal([services.paths.logDir(runner.status.config)])

@@ -92,7 +92,7 @@ private func panelCard<Content: View>(@ViewBuilder _ content: () -> Content) -> 
 
     deinit { scratch.discard() }
 
-    func setupModel() -> SetupModel {
+    func setupModel(engines: [EngineStatus] = []) -> SetupModel {
         let commands = FakeCommands()
         commands.result = CommandResult(exitCode: 0, stdout: "gho_example\n")
         let gh = GHCLI(executable: URL(fileURLWithPath: "/opt/homebrew/bin/gh"), commands: commands)
@@ -101,7 +101,7 @@ private func panelCard<Content: View>(@ViewBuilder _ content: () -> Content) -> 
             gh: gh, keychain: InMemoryTokenStore(), credentials: CredentialSwitch(),
             makeAccount: { _ in account }, settings: settings, hostName: "Example’s MacBook Pro",
             runSetup: { _, progress in progress(.installing) },
-            onAdded: { _ in }), startAtChoose: false)
+            onAdded: { _ in }, detectEngines: { engines }, machineCPUs: 10, machineMemoryGB: 16), startAtChoose: false)
     }
 }
 
@@ -134,9 +134,22 @@ func rendersTheReadmeScreenshots() async throws {
     ]
 
     let rig = ShotRig()
+    let runnerType = rig.setupModel()
+    await runnerType.connect()
+    runnerType.runnerType = .isolated
+    let engine = rig.setupModel(engines: [
+        EngineStatus(kind: .appleContainer, availability: .ready),
+        EngineStatus(kind: .dockerDesktop, availability: .notInstalled, dockerContext: "desktop-linux"),
+        EngineStatus(kind: .colima, availability: .notRunning, dockerContext: "colima"),
+    ])
+    await engine.connect()
+    engine.runnerType = .isolated
+    await engine.continueToNext()
+    #expect(engine.page == .engine)
     let choose = rig.setupModel()
     await choose.connect()
-    #expect(choose.stage == .choose)
+    await choose.continueToNext()
+    #expect(choose.page == .repository)
     let done = rig.setupModel()
     await done.connect()
     await done.addRunner()
@@ -167,7 +180,14 @@ func rendersTheReadmeScreenshots() async throws {
             RunnerPageContent(runner: needsYou, canGoBack: true, isBusy: false, detailsOpen: .constant(false),
                               now: now, formatTime: format, actions: .none)
         }, dark: dark))
+        try write("setup-runner-type", screenshot(panelCard { SetupView(model: runnerType, onClose: {}) }, dark: dark))
+        try write("setup-engine", screenshot(panelCard { SetupView(model: engine, onClose: {}) }, dark: dark))
         try write("setup-choose", screenshot(panelCard { SetupView(model: choose, onClose: {}) }, dark: dark))
+        let isolated = try #require(GalleryData.scenes.first { $0.title == "Isolated: waiting for a job" }).runner
+        try write("runner-isolated", screenshot(panelCard {
+            RunnerPageContent(runner: isolated, canGoBack: true, isBusy: false, detailsOpen: .constant(true),
+                              now: now, formatTime: format, actions: .none)
+        }, dark: dark))
         try write("setup-done", screenshot(panelCard { SetupView(model: done, onClose: {}) }, dark: dark))
         // The whole Settings window's content, as the window shows it: no card around it. With the
         // released version and the update controls, as a release build has them.

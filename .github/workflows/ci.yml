@@ -59,7 +59,8 @@ jobs:
           xcodebuild -version
           swift --version
 
-      # The gated tests (HELMR_LAUNCHD_TESTS, HELMR_KEYCHAIN_TESTS) stay off.
+      # The gated tests (HELMR_LAUNCHD_TESTS, HELMR_KEYCHAIN_TESTS, HELMR_CONTAINER_TESTS,
+      # HELMR_DOCKER_TESTS, HELMR_E2E) stay off.
       - name: Run the core tests
         run: swift test --package-path Packages/HelmrCore
 

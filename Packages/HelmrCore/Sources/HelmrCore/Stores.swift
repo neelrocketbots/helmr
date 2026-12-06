@@ -88,27 +88,142 @@ public struct SettingsStore {
         self.defaults = defaults
     }
 
-    /// The stored runners this version can read. An entry it cannot read, such as one with a
-    /// `kind` from a later version, is left out here, so it never reaches a supervisor, and is
-    /// written back unchanged on every save.
+    /// Host runners, and entries of kinds this version cannot read. Helmr 0.7.0 reads this key
+    /// as host runners only and rewrites it without `kind` whenever it adds or removes a runner.
+    private static let runnersKey = "runners"
+    /// Isolated runners, kept apart so Helmr 0.7.0 never sees them: it would show them as
+    /// public runners it stopped, and its next save would turn them into host runners.
+    private static let isolatedRunnersKey = "isolatedRunners"
+
+    /// The stored runners this version can read, one per repository: host runners in their
+    /// stored order, then isolated ones. An entry it cannot read, such as one with a `kind` from a
+    /// later version, is left out here, so it never reaches a supervisor, and is written back
+    /// unchanged on every save. Each runner is saved under its kind's key, and a key is rewritten
+    /// only when its runners changed.
+    ///
+    /// Helmr 0.7.0 does not see isolated runners, so its setup may add a host runner for a private
+    /// repository that has one. The host runner wins, as the user's latest choice: a launch agent
+    /// must never run unsupervised. The isolated one is left out here but stays stored, through
+    /// every save, until `forgetShadowed` (after its cleanup) or the repository's removal.
     public var runners: [RunnerConfig] {
-        get { storedRunners().readable }
+        get {
+            let stored = storedRunners()
+            return stored.host.readable + stored.visibleIsolated
+        }
         nonmutating set {
-            let unreadable = storedRunners().unreadable
-            guard let readable = try? newValue.map({ try JSONSerialization.jsonObject(with: JSONEncoder().encode($0)) }),
-                  let data = try? JSONSerialization.data(withJSONObject: readable + unreadable)
-            else { return }
-            defaults.set(data, forKey: "runners")
+            let stored = storedRunners()
+            let host = newValue.filter { $0.isolated == nil }
+            let isolated = newValue.filter { $0.isolated != nil }
+            let hostSlugs = Set(host.map(\.slug)), isolatedSlugs = Set(isolated.map(\.slug))
+            // A shadowed runner stays while its host runner does.
+            let shadowed = stored.shadowedIsolated.filter { hostSlugs.contains($0.slug) && !isolatedSlugs.contains($0.slug) }
+            if host != stored.host.readable {
+                write(host, keeping: stored.host.unreadable, forKey: Self.runnersKey)
+            }
+            if isolated != stored.visibleIsolated || shadowed != stored.shadowedIsolated {
+                write(isolated + shadowed, keeping: stored.isolated.unreadable, forKey: Self.isolatedRunnersKey)
+            }
         }
     }
 
-    /// How many stored runner entries this version cannot read.
-    public var unreadableRunnerCount: Int { storedRunners().unreadable.count }
+    /// Isolated runners not supervised because a host runner for the same repository is stored.
+    /// Each is cleaned up as a removal would, then forgotten with `forgetShadowed`.
+    public var shadowedIsolatedRunners: [RunnerConfig] { storedRunners().shadowedIsolated }
 
-    private func storedRunners() -> (readable: [RunnerConfig], unreadable: [Any]) {
-        guard let data = defaults.data(forKey: "runners"),
+    /// Forgets a shadowed isolated runner once its containers and registration are gone. Does
+    /// nothing to an isolated runner no host runner shadows.
+    public func forgetShadowed(_ runner: RunnerConfig) {
+        let stored = storedRunners()
+        guard stored.shadowedIsolated.contains(runner) else { return }
+        let kept = stored.isolated.readable.filter { $0 != runner }
+        write(kept, keeping: stored.isolated.unreadable, forKey: Self.isolatedRunnersKey)
+    }
+
+    /// Whether a container labelled with this runner label may belong to a stored runner: a
+    /// readable entry with the service label, shadowed ones included, or an entry this version
+    /// cannot read for the same repository. An unreadable entry that names no repository may own any.
+    public func storesRunner(labelled label: String) -> Bool {
+        let stored = storedRunners()
+        if (stored.host.readable + stored.isolated.readable).contains(where: { $0.serviceLabel == label }) { return true }
+        for entry in stored.host.unreadable + stored.isolated.unreadable {
+            guard let slug = Self.slug(of: entry) else { return true }
+            if label.hasPrefix("actions.runner.\(slug).") { return true }
+        }
+        return false
+    }
+
+    /// How many stored runner entries this version cannot read.
+    public var unreadableRunnerCount: Int {
+        let stored = storedRunners()
+        return stored.host.unreadable.count + stored.isolated.unreadable.count
+    }
+
+    /// The slugs (`owner-repo`) of the stored entries this version cannot read, so a repository
+    /// that still has one is not offered a second runner.
+    public var unreadableRunnerSlugs: Set<String> {
+        let stored = storedRunners()
+        return Set((stored.host.unreadable + stored.isolated.unreadable).compactMap(Self.slug(of:)))
+    }
+
+    private struct Stored {
+        var host: (readable: [RunnerConfig], unreadable: [Any])
+        var isolated: (readable: [RunnerConfig], unreadable: [Any])
+        /// Isolated runners whose repository has no host runner stored.
+        var visibleIsolated: [RunnerConfig] {
+            let hostSlugs = Set(host.readable.map(\.slug))
+            return isolated.readable.filter { !hostSlugs.contains($0.slug) }
+        }
+        /// Isolated runners whose repository has a host runner stored.
+        var shadowedIsolated: [RunnerConfig] {
+            let hostSlugs = Set(host.readable.map(\.slug))
+            return isolated.readable.filter { hostSlugs.contains($0.slug) }
+        }
+    }
+
+    private func storedRunners() -> Stored {
+        moveIsolatedEntriesOutOfRunners()
+        return Stored(host: Self.decode(entries(forKey: Self.runnersKey)),
+                      isolated: Self.decode(entries(forKey: Self.isolatedRunnersKey)))
+    }
+
+    /// Moves every entry with `kind` "isolated" from `runners` to `isolatedRunners`, readable or
+    /// not, in its stored form. An entry whose repository already has one there is dropped
+    /// rather than added twice. Other entries stay in `runners` as they are, in their order.
+    /// Does nothing once `runners` holds no isolated entry, so it is safe on every read.
+    private func moveIsolatedEntriesOutOfRunners() {
+        let stored = entries(forKey: Self.runnersKey)
+        let moving = stored.filter(Self.isIsolated)
+        guard !moving.isEmpty else { return }
+        var isolated = entries(forKey: Self.isolatedRunnersKey)
+        var slugs = Set(isolated.compactMap(Self.slug(of:)))
+        for entry in moving {
+            if let slug = Self.slug(of: entry), !slugs.insert(slug).inserted { continue }
+            isolated.append(entry)
+        }
+        guard let isolatedData = try? JSONSerialization.data(withJSONObject: isolated),
+              let runnersData = try? JSONSerialization.data(withJSONObject: stored.filter { !Self.isIsolated($0) })
+        else { return }
+        // The new key first: if the second write never happens, the entry is in both places,
+        // and the next read drops the copy under `runners`.
+        defaults.set(isolatedData, forKey: Self.isolatedRunnersKey)
+        defaults.set(runnersData, forKey: Self.runnersKey)
+    }
+
+    private func entries(forKey key: String) -> [Any] {
+        guard let data = defaults.data(forKey: key),
               let entries = try? JSONSerialization.jsonObject(with: data) as? [Any]
-        else { return ([], []) }
+        else { return [] }
+        return entries
+    }
+
+    private func write(_ configs: [RunnerConfig], keeping unreadable: [Any], forKey key: String) {
+        guard let readable = try? configs.map({ try JSONSerialization.jsonObject(with: JSONEncoder().encode($0)) }),
+              let data = try? JSONSerialization.data(withJSONObject: readable + unreadable)
+        else { return }
+        defaults.set(data, forKey: key)
+    }
+
+    private static func decode(_ entries: [Any]) -> (readable: [RunnerConfig], unreadable: [Any]) {
         var readable: [RunnerConfig] = []
         var unreadable: [Any] = []
         for entry in entries {
@@ -120,6 +235,16 @@ public struct SettingsStore {
             }
         }
         return (readable, unreadable)
+    }
+
+    private static func isIsolated(_ entry: Any) -> Bool {
+        (entry as? [String: Any])?["kind"] as? String == "isolated"
+    }
+
+    private static func slug(of entry: Any) -> String? {
+        guard let object = entry as? [String: Any], let owner = object["owner"] as? String,
+              let repo = object["repo"] as? String else { return nil }
+        return "\(owner)-\(repo)"
     }
 
     /// Service labels of the runners the user paused.

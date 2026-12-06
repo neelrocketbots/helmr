@@ -45,11 +45,35 @@ public struct ContainerInfo: Sendable, Equatable {
     public var id: String
     public var labels: [String: String]
     public var state: ContainerState
+    /// The image the engine says the container was started from, without the default registry
+    /// (`helmr-runner:<tag>`, `alpine:3.20`). nil when the engine did not say, or named it only
+    /// by an ID or a digest, neither of which names a tag.
+    public var image: String?
 
-    public init(id: String, labels: [String: String], state: ContainerState) {
+    public init(id: String, labels: [String: String], state: ContainerState, image: String? = nil) {
         self.id = id
         self.labels = labels
         self.state = state
+        self.image = image
+    }
+}
+
+/// Where an engine's JSON could not be read, by coding path alone. Never a value from the
+/// output: a container's environment holds its just-in-time configuration.
+enum UnreadableOutput {
+    /// `(at [0].State.Status)`, or `(not JSON)`.
+    static func place(_ error: any Error) -> String {
+        let path: [any CodingKey]
+        switch error as? DecodingError {
+        case .keyNotFound(let key, let context)?: path = context.codingPath + [key]
+        case .dataCorrupted(let context)? where context.codingPath.isEmpty: return "(not JSON)"
+        case .typeMismatch(_, let context)?, .valueNotFound(_, let context)?, .dataCorrupted(let context)?:
+            path = context.codingPath
+        default: return "(not JSON)"
+        }
+        guard !path.isEmpty else { return "(at the top level)" }
+        let text = path.map { key in key.intValue.map { "[\($0)]" } ?? ".\(key.stringValue)" }.joined()
+        return "(at \(text.hasPrefix(".") ? String(text.dropFirst()) : text))"
     }
 }
 
@@ -80,6 +104,8 @@ public enum ContainerLabels {
     public static let runnerID = "app.helmr.runner-id"
     /// When the container started, in whole seconds since 1970.
     public static let startedAt = "app.helmr.started"
+    /// The image tag the container started from, so a relaunched Helmr knows which images are in use.
+    public static let image = "app.helmr.image"
 }
 
 /// One engine CLI process attached to a container: its output, and when it ends.
@@ -107,9 +133,14 @@ public protocol ContainerEngine: Sendable {
     /// by such a machine, or when the engine cannot say.
     func capacity() async -> (cpus: Int, memoryGB: Int)?
     func imageExists(_ tag: String) async throws -> Bool
-    /// Builds `context/Containerfile` as `tag`, with these build arguments.
-    func buildImage(tag: String, context: URL, arguments: [String: String]) async throws
+    /// Builds `context/Containerfile` as `tag`, with these build arguments. `progress` hears each
+    /// step as the build reaches it, from the CLI's output as it runs.
+    func buildImage(tag: String, context: URL, arguments: [String: String],
+                    progress: @escaping @Sendable (BuildProgress) -> Void) async throws
     func deleteImage(_ tag: String) async throws
+    /// The images of `repository` on this engine, each as `repository:tag`. Never another
+    /// repository's, and never an untagged image.
+    func images(repository: String) async throws -> [String]
     /// Creates and starts a container in the foreground: the attachment's process is the engine
     /// CLI, its output the container's, and its exit status the container's.
     func run(_ spec: ContainerSpec) async throws -> any ContainerAttachment
@@ -121,6 +152,44 @@ public protocol ContainerEngine: Sendable {
     func delete(_ id: String) async throws
     /// Every container, running or not, with the label `app.helmr.runner=<value>`.
     func containers(labelled value: String) async throws -> [ContainerInfo]
+    /// Every container Helmr made, for any runner, running or not: those with the label
+    /// `app.helmr.runner`, whatever its value.
+    func helmrContainers() async throws -> [ContainerInfo]
+}
+
+public extension ContainerEngine {
+    /// Builds without reporting progress.
+    func buildImage(tag: String, context: URL, arguments: [String: String]) async throws {
+        try await buildImage(tag: tag, context: context, arguments: arguments, progress: { _ in })
+    }
+}
+
+/// Image references as engines print them.
+enum ImageReference {
+    /// `reference` without the `docker.io/library/` an engine may put in front. nil when it is
+    /// empty, an image ID (`sha256:…`, or 12 to 64 hex digits) or holds a digest (`…@sha256:…`):
+    /// none of those names a tag.
+    static func short(_ reference: String) -> String? {
+        var name = reference.trimmingCharacters(in: .whitespaces)
+        if name.isEmpty || name.hasPrefix("sha256:") || name.contains("@") { return nil }
+        if (12...64).contains(name.count), name.allSatisfy(\.isHexDigit) { return nil }
+        for prefix in ["docker.io/library/", "docker.io/"] where name.hasPrefix(prefix) {
+            name.removeFirst(prefix.count)
+            break
+        }
+        return name
+    }
+
+    /// `reference` when it is a tag of `repository` on the default registry, without the
+    /// `docker.io/library/` an engine may put in front. nil for any other reference.
+    static func tag(_ reference: String, ofRepository repository: String) -> String? {
+        guard let name = short(reference) else { return nil }
+        let head = "\(repository):"
+        guard name.hasPrefix(head) else { return nil }
+        let tag = name.dropFirst(head.count)
+        guard !tag.isEmpty, tag != "<none>", !tag.contains("@"), !tag.contains("/"), !tag.contains(":") else { return nil }
+        return name
+    }
 }
 
 /// Starts long-running child processes whose output is read line by line.

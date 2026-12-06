@@ -1,6 +1,6 @@
 import Foundation
 
-/// Docker Desktop, OrbStack and Colima, through the `docker` CLI and one named Docker context.
+/// Docker Desktop and Colima, through the `docker` CLI and one named Docker context.
 /// They differ only in how they are started and in the context's name. Every container runs in
 /// the engine's one Linux virtual machine.
 public struct DockerEngine: ContainerEngine {
@@ -70,7 +70,8 @@ public struct DockerEngine: ContainerEngine {
     /// The containers in `docker inspect --type container` output.
     static func parseInspect(_ json: String) throws -> [ContainerInfo] {
         struct Container: Decodable {
-            struct Config: Decodable { let Labels: [String: String]? }
+            /// `Image` is the reference the container was started with; the top-level `Image` is its ID.
+            struct Config: Decodable { let Labels: [String: String]?; let Image: String? }
             struct State: Decodable { let Status: String; let ExitCode: Int32? }
             let Name: String
             let Config: Config
@@ -80,7 +81,7 @@ public struct DockerEngine: ContainerEngine {
         do {
             containers = try JSONDecoder().decode([Container].self, from: Data(json.utf8))
         } catch {
-            throw EngineError.command("unreadable docker inspect output: \(Phrase.clip(json, limit: 120))")
+            throw EngineError.command("unreadable docker inspect output \(UnreadableOutput.place(error))")
         }
         return containers.map { container in
             let state: ContainerState = switch container.State.Status {
@@ -89,7 +90,8 @@ public struct DockerEngine: ContainerEngine {
             default: .other(container.State.Status)
             }
             let name = container.Name.hasPrefix("/") ? String(container.Name.dropFirst()) : container.Name
-            return ContainerInfo(id: name, labels: container.Config.Labels ?? [:], state: state)
+            return ContainerInfo(id: name, labels: container.Config.Labels ?? [:], state: state,
+                                 image: container.Config.Image.flatMap(ImageReference.short))
         }
     }
 
@@ -120,7 +122,6 @@ public struct DockerEngine: ContainerEngine {
         guard docker != nil else { return false }
         return switch kind {
         case .dockerDesktop: fileExists("/Applications/Docker.app")
-        case .orbStack: fileExists("/Applications/OrbStack.app")
         case .colima: colima != nil
         case .appleContainer: false
         }
@@ -150,9 +151,8 @@ public struct DockerEngine: ContainerEngine {
             guard result.exitCode == 0 else {
                 throw EngineError.notRunning(Phrase.clip(result.stderr.trimmingCharacters(in: .whitespacesAndNewlines), limit: 200))
             }
-        case .dockerDesktop, .orbStack:
-            let app = kind == .dockerDesktop ? "Docker" : "OrbStack"
-            _ = try await commands.run(URL(fileURLWithPath: "/usr/bin/open"), ["-g", "-a", app],
+        case .dockerDesktop:
+            _ = try await commands.run(URL(fileURLWithPath: "/usr/bin/open"), ["-g", "-a", "Docker"],
                                        environment: [:], cwd: nil, timeout: 30)
             // The app answers some seconds after it opens.
             for _ in 0..<60 {
@@ -179,12 +179,29 @@ public struct DockerEngine: ContainerEngine {
         try await dockerCall(["image", "inspect", tag], timeout: 30).exitCode == 0
     }
 
-    public func buildImage(tag: String, context: URL, arguments: [String: String]) async throws {
-        _ = try await checked(Self.buildArguments(tag: tag, context: context, arguments: arguments), timeout: 1800)
+    /// Read line by line as it runs, so its steps are known before it ends. Plain progress is
+    /// asked for by variable, not with `--progress`: Docker's legacy builder, used when the buildx
+    /// component is missing, refuses that option, ignores the variable, and prints `Step n/m` lines.
+    public func buildImage(tag: String, context: URL, arguments: [String: String],
+                           progress: @escaping @Sendable (BuildProgress) -> Void) async throws {
+        guard let docker else { throw EngineError.notInstalled }
+        let command = ["--context", self.context] + Self.buildArguments(tag: tag, context: context, arguments: arguments)
+        let build = try launcher.launch(docker, command, environment: ["BUILDKIT_PROGRESS": "plain"])
+        try await BuildStream.run(build, timeout: 1800, what: "docker build", progress: progress)
     }
 
+    /// An image already gone, deleted by another runner meanwhile, is not a failure.
     public func deleteImage(_ tag: String) async throws {
-        _ = try await checked(["image", "rm", tag])
+        let result = try await dockerCall(["image", "rm", tag])
+        guard result.exitCode != 0, !result.stderr.lowercased().contains("no such image") else { return }
+        let detail = result.stderr.trimmingCharacters(in: .whitespacesAndNewlines)
+        throw EngineError.command(detail.isEmpty ? "exit code \(result.exitCode)" : Phrase.clip(detail, limit: 200))
+    }
+
+    public func images(repository: String) async throws -> [String] {
+        try await checked(["image", "ls", repository, "--format", "{{.Repository}}:{{.Tag}}"])
+            .stdout.split(whereSeparator: \.isNewline)
+            .compactMap { ImageReference.tag(String($0), ofRepository: repository) }
     }
 
     public func run(_ spec: ContainerSpec) async throws -> any ContainerAttachment {
@@ -218,23 +235,40 @@ public struct DockerEngine: ContainerEngine {
     }
 
     public func containers(labelled value: String) async throws -> [ContainerInfo] {
-        let names = try await checked(["ps", "--all", "--filter", "label=\(ContainerLabels.runner)=\(value)",
-                                       "--format", "{{.Names}}"])
+        try await containers(filter: "label=\(ContainerLabels.runner)=\(value)")
+    }
+
+    public func helmrContainers() async throws -> [ContainerInfo] {
+        try await containers(filter: "label=\(ContainerLabels.runner)")
+    }
+
+    private func containers(filter: String) async throws -> [ContainerInfo] {
+        let names = try await checked(["ps", "--all", "--filter", filter, "--format", "{{.Names}}"])
             .stdout.split(whereSeparator: \.isNewline).map(String.init)
         guard !names.isEmpty else { return [] }
-        return try Self.parseInspect(try await checked(["inspect", "--type", "container"] + names).stdout)
+        let result = try await dockerCall(["inspect", "--type", "container"] + names)
+        if result.exitCode != 0 {
+            // A container deleted between the two calls is no longer there; the rest are printed.
+            let errors = result.stderr.split(whereSeparator: \.isNewline).map { $0.lowercased() }
+            let onlyGone = !errors.isEmpty && errors.allSatisfy { $0.contains("no such object") || $0.contains("no such container") }
+            guard onlyGone else {
+                let detail = result.stderr.trimmingCharacters(in: .whitespacesAndNewlines)
+                throw EngineError.command(detail.isEmpty ? "exit code \(result.exitCode)" : Phrase.clip(detail, limit: 200))
+            }
+            let printed = result.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
+            return printed.isEmpty ? [] : try Self.parseInspect(printed)
+        }
+        return try Self.parseInspect(result.stdout)
     }
 }
 
 /// Where the `docker` and `colima` command-line programs are.
 public enum DockerCLI {
-    /// The first `docker` found: Homebrew's, then the ones Docker Desktop and OrbStack install.
-    public static func locate(home: URL, isExecutable: (String) -> Bool = { FileManager.default.isExecutableFile(atPath: $0) }) -> URL? {
+    /// The first `docker` found: Homebrew's, then the one Docker Desktop installs.
+    public static func locate(isExecutable: (String) -> Bool = { FileManager.default.isExecutableFile(atPath: $0) }) -> URL? {
         [
             "/opt/homebrew/bin/docker", "/usr/local/bin/docker",
             "/Applications/Docker.app/Contents/Resources/bin/docker",
-            home.appendingPathComponent(".orbstack/bin/docker").path,
-            "/Applications/OrbStack.app/Contents/MacOS/xbin/docker",
         ].first(where: isExecutable).map { URL(fileURLWithPath: $0) }
     }
 

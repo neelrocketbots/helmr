@@ -12,6 +12,10 @@ public final class ConsoleFeed: @unchecked Sendable {
     private let file: URL?
     private let previousFile: URL?
     private let now: @Sendable () -> Date
+    /// The current container's lines read so far, as hashes, the engine CLI's own lines among them.
+    private var linesRead: [Int] = []
+    /// While the log is printed again after `rejoin`: the lines read before, and how far it got.
+    private var replay: (lines: [Int], at: Int)?
 
     /// `file` nil keeps the output in memory only.
     public init(file: URL? = nil, previousFile: URL? = nil, now: @escaping @Sendable () -> Date = { Date() }) {
@@ -31,6 +35,8 @@ public final class ConsoleFeed: @unchecked Sendable {
     public func begin() {
         lock.withLock {
             current = .empty
+            linesRead = []
+            replay = nil
             try? handle?.close()
             handle = nil
             guard let file else { return }
@@ -45,8 +51,26 @@ public final class ConsoleFeed: @unchecked Sendable {
         }
     }
 
+    /// The current container, followed again after its engine CLI ended: the engine prints its log
+    /// again from the start, so the lines read already are skipped. They are matched in order, not
+    /// counted: a line read before that the log lacks, such as the dying CLI's own error, or the
+    /// start of a log the engine no longer keeps, is passed over. The first line read before that
+    /// matches nothing ahead is new.
+    public func rejoin() {
+        lock.withLock { replay = linesRead.isEmpty ? nil : (linesRead, 0) }
+    }
+
     public func append(_ line: String) {
         let handler = lock.withLock { () -> (@Sendable () -> Void)? in
+            let hash = line.hashValue
+            if let (lines, at) = replay {
+                if let match = lines[at...].firstIndex(of: hash) {
+                    replay = match + 1 < lines.count ? (lines, match + 1) : nil
+                    return nil
+                }
+                replay = nil
+            }
+            linesRead.append(hash)
             try? handle?.write(contentsOf: Data((line + "\n").utf8))
             var noticed = false
             if let problem = RunnerLogParser.problem(fromConsoleLine: line) {

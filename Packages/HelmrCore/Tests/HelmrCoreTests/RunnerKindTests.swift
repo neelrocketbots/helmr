@@ -48,8 +48,8 @@ private let isolated = RunnerConfig(
 @Test func theLimitsDefaultToFourCPUsAndEightGBCappedAtTheMac() {
     #expect(IsolatedSettings.defaults(engine: .appleContainer, machineCPUs: 10, machineMemoryGB: 32)
         == IsolatedSettings(engine: .appleContainer, cpus: 4, memoryGB: 8))
-    #expect(IsolatedSettings.defaults(engine: .orbStack, machineCPUs: 2, machineMemoryGB: 4)
-        == IsolatedSettings(engine: .orbStack, dockerContext: "orbstack", cpus: 2, memoryGB: 4))
+    #expect(IsolatedSettings.defaults(engine: .dockerDesktop, machineCPUs: 2, machineMemoryGB: 4)
+        == IsolatedSettings(engine: .dockerDesktop, dockerContext: "desktop-linux", cpus: 2, memoryGB: 4))
     #expect(IsolatedSettings(engine: .appleContainer).dockerContext == nil)
     #expect(IsolatedSettings(engine: .dockerDesktop).dockerContext == "desktop-linux")
     #expect(IsolatedSettings(engine: .colima, dockerContext: "colima-work").dockerContext == "colima-work")

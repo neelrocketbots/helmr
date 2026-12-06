@@ -102,6 +102,9 @@ final class NetworkProbe: @unchecked Sendable {
     var opened: [URL] = []
     var revealed: [[URL]] = []
     private(set) var fleet: Fleet
+    let engine = FakeContainerEngine(kind: .dockerDesktop)
+    let site = RunnerConfig(owner: "acme", repo: "site", runnerName: "Mac-site", labels: ["site"],
+                            kind: .isolated(IsolatedSettings(engine: .dockerDesktop)))
     let widget = RunnerConfig(owner: "acme", repo: "widget", runnerName: "Mac-widget", labels: ["widget"])
     let gadget = RunnerConfig(owner: "acme", repo: "gadget", runnerName: "Mac-widget", labels: ["gadget"])
 
@@ -112,14 +115,16 @@ final class NetworkProbe: @unchecked Sendable {
         history = HistoryStore(fileURL: paths.historyFile)
         fleet = Fleet(FleetEnvironment(
             paths: paths, service: service, registrar: registrar, history: history,
-            makeGitHub: { [github] _ in github }, now: { [clock] in clock.date }, watchEvents: false))
+            makeGitHub: { [github] _ in github }, now: { [clock] in clock.date }, watchEvents: false,
+            makeEngine: { [engine] _ in engine }, containerfile: "FROM ubuntu:24.04\n"))
     }
 
     /// A new fleet over the same settings and home, as after a relaunch. The next `model()` uses it.
     func relaunchFleet() {
         fleet = Fleet(FleetEnvironment(
             paths: paths, service: service, registrar: registrar, history: history,
-            makeGitHub: { [github] _ in github }, now: { [clock] in clock.date }, watchEvents: false))
+            makeGitHub: { [github] _ in github }, now: { [clock] in clock.date }, watchEvents: false,
+            makeEngine: { [engine] _ in engine }, containerfile: "FROM ubuntu:24.04\n"))
     }
 
     deinit {

@@ -46,6 +46,12 @@ final class FakeAttachment: ContainerAttachment, @unchecked Sendable {
         }
     }
 
+    /// The CLI itself fails: it prints its own error, which is not in the container's log, then ends.
+    func fail(_ status: Int32, saying error: String) {
+        emit(error)
+        end(status)
+    }
+
     /// SIGKILL to the CLI: it ends with 137 and the container keeps running.
     func detach() {
         lock.withLock { wasDetached = true }
@@ -81,11 +87,21 @@ final class FakeContainerEngine: ContainerEngine, @unchecked Sendable {
     var stopError: EngineError?
     var deleteError: EngineError?
     var listError: EngineError?
+    /// When set, `images(repository:)` throws this.
+    var imageListError: EngineError?
     /// When set, `follow` records the call and throws this.
     var followError: EngineError?
+    /// When set, `inspect` throws this.
+    var inspectError: EngineError?
+    /// false: `inspect` reports an exited container without its exit code, as Apple's `container` does.
+    var inspectReportsExitCodes = true
     var capacityAnswer: (cpus: Int, memoryGB: Int)?
     /// When set, `buildImage` waits at it.
     var buildGate: Gate?
+    /// What `buildImage` reports, in order, before it waits at `buildGate`.
+    var buildProgress: [BuildProgress] = []
+    /// What `buildImage` reports after it passed `buildGate`.
+    var lateBuildProgress: [BuildProgress] = []
 
     init(kind: EngineKind = .appleContainer) {
         self.kind = kind
@@ -160,10 +176,13 @@ final class FakeContainerEngine: ContainerEngine, @unchecked Sendable {
         return images.contains(tag)
     }
 
-    func buildImage(tag: String, context: URL, arguments: [String: String]) async throws {
+    func buildImage(tag: String, context: URL, arguments: [String: String],
+                    progress: @escaping @Sendable (BuildProgress) -> Void) async throws {
         record("build \(tag)")
         with { $0.builds.append((tag, arguments)) }
+        for step in buildProgress { progress(step) }
         if let buildGate { try await buildGate.pass() }
+        for step in lateBuildProgress { progress(step) }
         if let buildError { throw buildError }
         with { _ = $0.images.insert(tag) }
     }
@@ -171,6 +190,12 @@ final class FakeContainerEngine: ContainerEngine, @unchecked Sendable {
     func deleteImage(_ tag: String) async throws {
         record("deleteImage \(tag)")
         with { _ = $0.images.remove(tag) }
+    }
+
+    func images(repository: String) async throws -> [String] {
+        guard running else { throw EngineError.notRunning("") }
+        if let imageListError { throw imageListError }
+        return images.filter { $0.hasPrefix("\(repository):") }.sorted()
     }
 
     /// Like the real engines' CLIs, a run the engine cannot serve still starts the CLI, which
@@ -187,7 +212,7 @@ final class FakeContainerEngine: ContainerEngine, @unchecked Sendable {
         }
         with {
             $0.runs.append(spec)
-            $0.containers[spec.name] = ContainerInfo(id: spec.name, labels: spec.labels, state: .running)
+            $0.containers[spec.name] = ContainerInfo(id: spec.name, labels: spec.labels, state: .running, image: spec.image)
             $0.order.append(spec.name)
             $0.attachments[spec.name] = attachment
         }
@@ -209,7 +234,13 @@ final class FakeContainerEngine: ContainerEngine, @unchecked Sendable {
 
     func inspect(_ id: String) async throws -> ContainerInfo? {
         guard running else { throw EngineError.notRunning("") }
-        return with { $0.containers[id] }
+        if let inspectError { throw inspectError }
+        let info = with { $0.containers[id] }
+        if !inspectReportsExitCodes, var info, case .exited = info.state {
+            info.state = .exited(nil)
+            return info
+        }
+        return info
     }
 
     /// Stopping ends the container's process with 143, so its CLI process ends too.
@@ -242,6 +273,12 @@ final class FakeContainerEngine: ContainerEngine, @unchecked Sendable {
         if let listError { throw listError }
         return all.filter { $0.labels[ContainerLabels.runner] == value }
     }
+
+    func helmrContainers() async throws -> [ContainerInfo] {
+        guard running else { throw EngineError.notRunning("") }
+        if let listError { throw listError }
+        return all.filter { $0.labels[ContainerLabels.runner] != nil }
+    }
 }
 
 /// Records every process it is asked to start and hands back an attachment the test plays.
@@ -256,6 +293,8 @@ final class FakeLauncher: ProcessLaunching, @unchecked Sendable {
     private var made: [FakeAttachment] = []
     var launches: [Launch] { lock.withLock { recorded } }
     var attachments: [FakeAttachment] { lock.withLock { made } }
+    /// Plays each new attachment as it is handed back: its output and its end.
+    var play: (@Sendable (FakeAttachment) -> Void)?
 
     func launch(_ executable: URL, _ arguments: [String], environment: [String: String]) throws -> any ContainerAttachment {
         let attachment = FakeAttachment()
@@ -263,6 +302,7 @@ final class FakeLauncher: ProcessLaunching, @unchecked Sendable {
             recorded.append(Launch(executable: executable.path, arguments: arguments, environment: environment))
             made.append(attachment)
         }
+        play?(attachment)
         return attachment
     }
 }

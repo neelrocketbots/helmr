@@ -14,6 +14,18 @@ It is untracked. Without it, add `CODE_SIGN_IDENTITY=-` to the `xcodebuild` comm
     # Keychain test (writes and deletes one throwaway item in the login keychain)
     HELMR_KEYCHAIN_TESTS=1 swift test --package-path Packages/HelmrCore --filter keychainTokenStore
 
+    # isolated runner engines (build a tiny image, start and stop throwaway containers);
+    # each needs its engine installed: Apple container, or the current Docker context
+    HELMR_CONTAINER_TESTS=1 swift test --package-path Packages/HelmrCore --filter EngineIntegrationTests
+    HELMR_DOCKER_TESTS=1 swift test --package-path Packages/HelmrCore --filter EngineIntegrationTests
+
+    # isolated runners end to end on Apple container, Colima and the real GitHub API: sets up,
+    # pauses, resumes, relaunches and removes throwaway helmr-e2e-* runners on
+    # neelrocketbots/algolia-mcp (override with HELMR_E2E_REPO_APPLE, HELMR_E2E_REPO_DOCKER)
+    # A Helmr running on the same engine deletes the suite's exited containers, whose runners it
+    # does not store. That is fine: the suite cleans up its own anyway.
+    HELMR_E2E=1 HELMR_E2E_TOKEN="$(gh auth token)" swift test --package-path Packages/HelmrCore --filter EndToEnd
+
     # app
     xcodegen generate
     xcodebuild -project Helmr.xcodeproj -scheme Helmr -configuration Debug -derivedDataPath build build
@@ -59,10 +71,10 @@ Run one test command at a time. Never point a test at a real runner folder.
 ## Continuous integration
 
 `.github/workflows/ci.yml` runs on every pull request and every push to `main`: the core tests
-(the gated launchd and Keychain tests stay off), the Debug app build signed ad hoc, the
-`--smoke` launch check, and `Scripts/release.sh 0.0.0 --dry-run`, so the Release archive, the
-zip and the disk image are built on every pull request rather than first at a tag. A newer push
-to the same pull request or branch cancels the run it replaces.
+(the gated launchd, Keychain, engine and end-to-end tests stay off), the Debug app build signed
+ad hoc, the `--smoke` launch check, and `Scripts/release.sh 0.0.0 --dry-run`, so the Release
+archive, the zip and the disk image are built on every pull request rather than first at a tag.
+A newer push to the same pull request or branch cancels the run it replaces.
 
 Both workflows install a pinned XcodeGen release from GitHub and check its SHA-256 before
 running it (`XCODEGEN_VERSION` and `XCODEGEN_SHA256` in each), and `release.sh` runs that
@@ -107,10 +119,9 @@ tag. To force a version number, put `Release-As: 1.0.0` in a commit message's fo
 `release.yml` first checks the secrets below, and stops before building anything if they are
 not a complete set. `SPARKLE_ED_PRIVATE_KEY` is always needed. For the signing secrets:
 
-- **None**: the app is signed ad hoc and not notarized. This is how Helmr is released today,
-  without a paid Apple Developer Program membership.
+- **None**: the app is signed ad hoc and not notarized.
 - **The two certificate secrets**: signed with Developer ID, not notarized.
-- **All five**: signed with Developer ID and notarized.
+- **All five**: signed with Developer ID and notarized. This is how Helmr is released today.
 
 A release that is not notarized tells users in its notes how to open it. The workflow also
 stops there if the tagged commit is not on `main` or a `release/*` branch, if there is no

@@ -14,9 +14,11 @@
 
 # Helmr
 
-Helmr is a macOS menu bar app that turns your Mac into a GitHub Actions self-hosted runner
-for your private repositories, and keeps it working. It answers one question from the menu
-bar: **will my next job run?**
+**GitHub Actions runners on your Mac that keep working.**
+
+Helmr sets up GitHub's official runner without Terminal, on your Mac for private repositories or
+isolated in a fresh Linux container for public ones, and answers one question from the menu bar:
+**will my next job run?**
 
 Helmr sets up and supervises GitHub's official [actions/runner](https://github.com/actions/runner).
 It does not modify or replace it.
@@ -32,10 +34,17 @@ One runner while a job runs, with its recent history and details open, and a run
 <img src=".github/images/runner-running-dark.png" alt="A runner's page while a job runs. It says “Yes, one is running” with a link to the job on GitHub, then the repository, the runner name, recent jobs and technical details." width="320">
 <img src=".github/images/runner-needs-you-dark.png" alt="A runner's page that needs you. It says “No”, explains that GitHub rejected the sign-in, and offers a Sign In to GitHub Again button, with details open below." width="320">
 
-Setup: choose a repository, then paste one line into your workflow.
+Setup: choose where jobs run, the engine for an isolated runner, and a repository, then paste
+one line into your workflow.
 
-<img src=".github/images/setup-choose-dark.png" alt="The setup window's repository step. Private repositories acme/widget, acme/gadget and acme/docs-site can be chosen; the public acme/website is greyed out as not allowed. An Add Runner button is at the bottom." width="440">
+<img src=".github/images/setup-runner-type-dark.png" alt="The setup window's first step, Where should jobs run? Two cards: On this Mac, for macOS jobs in private repositories, and Isolated, selected, for Linux jobs each in a fresh container, public repositories too." width="440">
+<img src=".github/images/setup-engine-dark.png" alt="The setup window's engine step. It explains what isolation covers, lists Apple container (ready, selected), Docker Desktop (not installed) and Colima (not running, Helmr starts it), and says each job gets up to 4 CPUs and 8 GB of memory." width="440">
+<img src=".github/images/setup-choose-dark.png" alt="The setup window's repository step for a runner on this Mac. Private repositories acme/widget, acme/gadget and acme/docs-site can be chosen; the public acme/website is greyed out as needing an isolated runner. Back and Add Runner buttons are at the bottom." width="440">
 <img src=".github/images/setup-done-dark.png" alt="The setup window when it is done. It says the next widget job will run on this Mac and shows the line runs-on: [self-hosted, widget] with a Copy button." width="440">
+
+An isolated runner's page: the engine, the container waiting for a job, and the image it came from.
+
+<img src=".github/images/runner-isolated-dark.png" alt="An isolated runner's page. It says Yes, runs in Isolated, Colima, and its details list the engine, the waiting container, its last exit code, the runner image and the runner version." width="320">
 
 Settings:
 
@@ -55,27 +64,39 @@ Helmr notices each of these and repairs or explains it.
 
 ## What it does
 
-- **Guided setup.** Connect GitHub, choose a repository, and Helmr downloads the runner,
-  checks its SHA-256, registers it and starts it. No Terminal.
-- **Several runners.** One per repository, running jobs at the same time. The runner is
-  downloaded once and shared.
+- **Guided setup.** Connect GitHub, choose where jobs run and a repository, and Helmr
+  downloads the runner, checks its SHA-256, registers it and starts it. For an isolated runner
+  it first builds the runner's image and shows each step. No Terminal.
+- **Several runners.** One per repository, running jobs at the same time. On this Mac, the
+  runner is downloaded once and shared.
 - **A plain answer.** The menu bar panel says "Yes", "No" or "Not yet" for each runner, with
   the reason, one button that fixes it, links to the running job on GitHub, a short history
   and technical details on request.
-- **Automatic repair.** When GitHub drops a runner's registration, Helmr registers it again
-  and tells you.
-- **Code signing that works.** Helmr's launch agent leaves out `SessionCreate`, so jobs can
-  use your login keychain.
+- **Automatic repair.** When GitHub drops the registration of a runner on this Mac, Helmr
+  registers it again and tells you.
+- **Code signing that works.** For runners on this Mac, Helmr's launch agent leaves out
+  `SessionCreate`, so jobs can use your login keychain.
 - **Optional keep-awake** while jobs are queued or running.
-- **Public repositories are refused.** A pull request from a fork could otherwise run any code
-  on your Mac as you.
+- **Isolated runners.** Each job runs in a fresh Linux container on Apple container, Docker
+  Desktop or Colima, from an image Helmr builds on your Mac, and the container is deleted when
+  the job ends. A job cannot see your files, your Keychain or another job's files. It can reach
+  your network and the internet. On Docker Desktop and Colima the containers share the engine's
+  virtual machine; on Apple container each one is its own. Linux jobs only; up to 4 CPUs and
+  8 GB per job by default, less when the engine gives containers less.
+- **Public repositories only in isolation.** A runner on your Mac refuses a public repository:
+  a pull request from a fork could otherwise run any code on your Mac as you. An isolated runner
+  may take one, and Helmr warns you when the repository does not require your approval for
+  workflows from all outside contributors.
 - **Light on your Mac.** Helmr reacts to events instead of polling, and asks GitHub every five
   minutes while everything is healthy.
 
 ## Requirements
 
 - macOS 14 or later on Apple silicon.
-- Admin access to the private repositories you want to run jobs for.
+- Admin access to the repositories you want to run jobs for.
+- For isolated runners, one engine: [Apple container](https://github.com/apple/container)
+  (macOS 26 or later), [Docker Desktop](https://www.docker.com/products/docker-desktop/) or
+  [Colima](https://github.com/abiosoft/colima). Helmr starts it when a runner needs it.
 - Either the [GitHub CLI](https://cli.github.com), signed in with `gh auth login`, or a
   fine-grained personal access token with these permissions on those repositories:
   Administration (read and write), Actions (read) and Metadata (read).
@@ -113,6 +134,9 @@ open build/Build/Products/Debug/Helmr.app
 Helmr checks for a new version once a day and asks before installing it. To check now: Settings,
 About, **Check for Updates**. Your runners keep taking jobs while Helmr updates.
 
+Helmr keeps isolated runners where 0.7.0 and earlier do not look. If you go back to one of
+those versions, it does not show them, and it finds them again when you update.
+
 Versions before 0.3 don't update themselves: quit Helmr from Settings, About, and install the
 new dmg over it.
 
@@ -120,6 +144,9 @@ new dmg over it.
 
 Helmr opens the setup window on its first launch. Afterwards, use the plus in the menu bar
 panel to add another runner.
+
+For an isolated runner, setup starts the engine if it is not running, then builds the runner's
+image and shows each step. The first build takes a few minutes.
 
 Then point a workflow at your Mac, using the label Helmr shows when setup finishes:
 
@@ -129,13 +156,18 @@ jobs:
     runs-on: [self-hosted, your-repo-name]
 ```
 
+An isolated runner's line adds `Linux`: `runs-on: [self-hosted, Linux, your-repo-name]`.
+
 ## Where it keeps things
 
 | What | Where |
 |---|---|
 | Runners | `~/.helmr/<owner>-<repo>/` |
 | Downloaded runner releases | `~/.helmr/_cache/` |
-| Launch agents | `~/Library/LaunchAgents/actions.runner.<owner>-<repo>.<name>.plist` |
+| The runner ids Helmr issued for an isolated runner | `~/.helmr/<owner>-<repo>/issued-runner-ids.json` |
+| Isolated runners' images | In the engine, as `helmr-runner:<version>-<hash>`. Built from a folder in `~/.helmr/_image/`, deleted after the build. |
+| Isolated runners' container output | `~/Library/Logs/actions.runner.<owner>-<repo>.<name>/container.log`, and the container before in `container.previous.log` |
+| Launch agents, for runners on this Mac | `~/Library/LaunchAgents/actions.runner.<owner>-<repo>.<name>.plist` |
 | Service logs | `~/Library/Logs/actions.runner.<owner>-<repo>.<name>/` |
 | History | `~/Library/Application Support/Helmr/history.json` |
 | A pasted token | Your login keychain. Never in a file or in settings. |
@@ -143,20 +175,29 @@ jobs:
 Helmr only touches runners it set up itself. A runner you installed with `svc.sh` keeps
 running untouched; setup refuses to reuse its service name.
 
+Every 6 hours Helmr asks GitHub for the latest runner release for Linux, and builds a new image
+when there is one. The waiting container keeps its image; the next one uses the new image. Helmr
+deletes a `helmr-runner` image once no runner and no container uses it.
+
 ## Removing a runner or Helmr
 
 Remove a runner with the trash icon on its page in the panel. Helmr stops it, removes its
-registration from GitHub and, if you choose, deletes its folder.
+registration from GitHub and, if you choose, deletes its folder. For an isolated runner it also
+stops and deletes its containers, even one running a job, deletes the image if no other runner
+uses it, and deletes its logs along with its folder.
 
 To remove Helmr, remove each runner first, then quit Helmr from Settings, About, and delete
-the app. Quitting Helmr alone leaves your runners running. What stays behind, if you want it
+the app. Quitting Helmr, or deleting it, does not remove your runners. A runner on this Mac
+keeps running from its launch agent. An isolated runner's waiting container stays and can take
+one more job; no new container starts until Helmr runs again. What stays behind, if you want it
 gone: `~/.helmr/`, `~/Library/Application Support/Helmr/`, the runners' folders in
-`~/Library/Logs/`, `defaults delete app.helmr.Helmr`, and the `app.helmr.token` Keychain item
-if you pasted a token.
+`~/Library/Logs/`, `defaults delete app.helmr.Helmr`, the `app.helmr.token` Keychain item
+if you pasted a token, and, in your container engine, images named `helmr-runner` and containers
+whose names start with `helmr-`.
 
 ## Contributing
 
-See [DEVELOPMENT.md](DEVELOPMENT.md) for building, running the tests and the project layout.
+See [DEVELOPMENT.md](DEVELOPMENT.md) for building, running the tests and making a release.
 
 ## Security
 

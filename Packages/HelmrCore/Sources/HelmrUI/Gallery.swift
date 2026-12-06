@@ -18,13 +18,16 @@ public enum GalleryData {
 
     static func runner(_ repo: String, _ state: RunnerState, job: JobLink? = nil, jobStartedAt: Date? = nil,
                        attention: AttentionKind? = nil, details: RunnerDetails? = nil, repairedAt: Date? = nil,
-                       onACPower: Bool = true, history: [HistoryEntry] = []) -> AppModel.Runner {
-        let config = RunnerConfig(owner: "acme", repo: repo, runnerName: "Mac-\(repo)",
-                                  labels: [repo])
-        let healthy = RunnerDetails(
-            pid: 4242, loaded: true,
+                       onACPower: Bool = true, history: [HistoryEntry] = [],
+                       isolated: IsolatedDetails? = nil) -> AppModel.Runner {
+        let config = RunnerConfig(owner: "acme", repo: repo, runnerName: "Mac-\(repo)", labels: [repo],
+                                  kind: isolated.map { .isolated(IsolatedSettings(engine: $0.engine,
+                                                                                  dockerContext: $0.dockerContext)) } ?? .host)
+        var healthy = RunnerDetails(
+            pid: isolated == nil ? 4242 : nil, loaded: isolated == nil,
             remote: .runner(RemoteRunner(id: 9, name: config.runnerName, isOnline: true, busy: state.isBusy)),
             remoteCheckedAt: now.addingTimeInterval(-20))
+        healthy.isolated = isolated
         let status = RunnerStatus(
             config: config, state: state, job: job, jobStartedAt: jobStartedAt, checkedAt: now,
             attention: attention, details: details ?? healthy, runnerVersion: "2.338.2",
@@ -32,7 +35,7 @@ public enum GalleryData {
         let context = AnswerContext(job: job, repairedAt: repairedAt, now: now, onACPower: onACPower,
                                     keepsAwakeOnBattery: false, formatTime: { _ in "14:43" }, attention: attention,
                                     processRunning: status.details.pid != nil,
-                                    listenerPolling: status.details.listenerPolling)
+                                    listenerPolling: status.details.listenerPolling, isolated: status.details.isolated)
         return AppModel.Runner(status: status, answer: AnswerBuilder.answer(for: state, context: context),
                                history: history)
     }
@@ -89,7 +92,40 @@ public enum GalleryData {
             job: JobLink(name: "a job with a long name that should be cut in the middle somewhere sensible",
                          url: job.url, runNumber: 1234567, branch: "main"),
             jobStartedAt: now.addingTimeInterval(-3840), history: history)),
+        GalleryScene(title: "Isolated: waiting for a job", runner: runner(
+            "site", .online, history: history.filter { $0.kind != .repaired }, isolated: isolatedSite)),
+        GalleryScene(title: "Isolated: building the image", runner: runner(
+            "site", .preparing("Building the runner image: step 3 of 7."),
+            details: RunnerDetails(isolated: IsolatedDetails(engine: .colima, dockerContext: "colima")),
+            isolated: IsolatedDetails(engine: .colima, dockerContext: "colima"))),
+        GalleryScene(title: "Isolated: public, fork approval too weak", runner: runner(
+            "site", .online, isolated: IsolatedDetails(
+                engine: .appleContainer, imageTag: isolatedSite.imageTag, containerID: isolatedSite.containerID,
+                forkApproval: .firstTimeContributors))),
+        GalleryScene(title: "Isolated: engine not running", runner: runner(
+            "site", .needsAttention("Colima is not running: it did not start within two minutes"),
+            attention: .engineNotRunning,
+            details: RunnerDetails(remote: .missing, remoteCheckedAt: now.addingTimeInterval(-40),
+                                   isolated: IsolatedDetails(engine: .colima, dockerContext: "colima",
+                                                             containerExitCode: 143)),
+            isolated: IsolatedDetails(engine: .colima, dockerContext: "colima"))),
+        GalleryScene(title: "Isolated: engine not installed", runner: runner(
+            "site", .needsAttention("Colima is not installed on this Mac."), attention: .engineMissing,
+            details: RunnerDetails(remote: .missing, remoteCheckedAt: now.addingTimeInterval(-40),
+                                   isolated: IsolatedDetails(engine: .colima, dockerContext: "colima")),
+            isolated: IsolatedDetails(engine: .colima, dockerContext: "colima"))),
+        GalleryScene(title: "Isolated: containers failing", runner: runner(
+            "site", .needsAttention("Three containers in a row stopped before connecting to GitHub. Not configured."),
+            attention: .containerFailing,
+            details: RunnerDetails(remote: .missing, logLine: "Not configured.",
+                                   isolated: IsolatedDetails(engine: .dockerDesktop, dockerContext: "desktop-linux",
+                                                             containerExitCode: 1)),
+            isolated: IsolatedDetails(engine: .dockerDesktop, dockerContext: "desktop-linux"))),
     ]
+
+    static let isolatedSite = IsolatedDetails(
+        engine: .colima, dockerContext: "colima", imageTag: "helmr-runner:2.338.2-da2fe84f2c45",
+        containerID: "helmr-acme-site-1a2b3c4d", containerExitCode: 0)
 
     public static let list: [AppModel.Runner] = [
         runner("widget", .busy(job: "build and test"), job: job, jobStartedAt: now.addingTimeInterval(-150)),

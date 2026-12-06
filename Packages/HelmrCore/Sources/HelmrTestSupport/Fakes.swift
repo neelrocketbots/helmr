@@ -16,12 +16,15 @@ final class FakeCommands: CommandRunning, @unchecked Sendable {
     var result = CommandResult(exitCode: 0)
     /// When set, answers each call instead of `result`.
     var respond: ((Call) -> CommandResult)?
+    /// When set, each call is recorded and throws this, as a command that timed out or could not start.
+    var error: (any Error)?
 
     func run(_ executable: URL, _ arguments: [String], environment: [String: String],
              cwd: URL?, timeout: TimeInterval) async throws -> CommandResult {
         let call = Call(executable: executable.path, arguments: arguments,
                         environment: environment, cwd: cwd?.path)
         lock.withLock { recorded.append(call) }
+        if let error { throw error }
         return respond?(call) ?? result
     }
 }

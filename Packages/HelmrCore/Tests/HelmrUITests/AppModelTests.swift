@@ -290,9 +290,9 @@ import HelmrCore
     await model.perform(.resume, for: id)
     #expect(rig.settings.pausedRunners.isEmpty)
 
-    await model.perform(.installEngine(.orbStack), for: id)
+    await model.perform(.installEngine(.dockerDesktop), for: id)
     await model.perform(.openForkSettings, for: id)
-    #expect(rig.opened.suffix(2) == [URL(string: "https://orbstack.dev/download")!,
+    #expect(rig.opened.suffix(2) == [URL(string: "https://www.docker.com/products/docker-desktop/")!,
                                      URL(string: "https://github.com/acme/widget/settings/actions")!])
 }
 
@@ -390,6 +390,16 @@ import HelmrCore
     model.revealRunnerLog(runner)
     model.revealServiceLog(runner)
     #expect(rig.revealed == [[rig.paths.diagDir(rig.widget)], [rig.paths.logDir(rig.widget)]])
+}
+
+@MainActor @Test func theContainerLogLinkRevealsTheContainersLogFile() async throws {
+    let rig = ModelRig()
+    let model = rig.model()
+    await model.added(rig.widget)
+    let runner = try #require(model.runners.first)
+
+    model.revealContainerLog(runner)
+    #expect(rig.revealed == [[rig.paths.containerLog(rig.widget)]])
 }
 
 @MainActor @Test func aFailedRemoveKeepsTheRunnerPaused() async {
@@ -595,4 +605,134 @@ import HelmrCore
     #expect(rig.settings.pausedRunners.isEmpty)
     #expect(rig.settings.unfinishedRemovals.isEmpty)
     #expect(model.actionError == nil)
+}
+
+@MainActor @Test func setupSavesTheRunnerAtOnceAndForgetsItWhenSetupIsUndone() async {
+    let rig = ModelRig()
+    let model = rig.model()
+    await model.load()
+    await model.setupAdded(rig.site)
+    #expect(rig.settings.runners == [rig.site]) // a quit during the wait leaves it adoptable
+    #expect(await rig.fleet.statuses().map(\.config) == [rig.site])
+
+    #expect(await model.setupRemoved(rig.site)) // finished
+    #expect(rig.settings.runners.isEmpty)
+    #expect(await rig.fleet.statuses().isEmpty)
+}
+
+@MainActor @Test func theNormalAddAfterSetupLeavesExactlyOneEntry() async {
+    let rig = ModelRig()
+    let model = rig.model()
+    await model.load()
+    await model.setupAdded(rig.site)
+    await model.added(rig.site)
+    #expect(rig.settings.runners == [rig.site])
+    #expect(model.runners.map(\.name) == ["site"])
+}
+
+@MainActor @Test func aFailedUndoOfSetupKeepsTheRunnerStoredAndShowsTheError() async {
+    let rig = ModelRig()
+    rig.registrar.configured = true
+    let model = rig.model()
+    await model.load()
+    await model.setupAdded(rig.widget)
+    rig.service.uninstallError = ServiceError.launchctl("Operation not permitted")
+    #expect(await model.setupRemoved(rig.widget) == false) // setup must not say nothing was left
+    #expect(model.actionError?.contains("Operation not permitted") == true)
+    #expect(rig.settings.runners == [rig.widget]) // the next launch adopts and cleans it
+    #expect(rig.settings.pausedRunners == [rig.widget.serviceLabel])
+    #expect(await rig.fleet.statuses().count == 1)
+}
+
+/// Setup's Try Again after a cleanup that did not finish: the runner left paused in the fleet is
+/// resumed, not left paused while setup waits for it.
+@MainActor @Test func setupAddingARunnerLeftPausedResumesIt() async {
+    let rig = ModelRig()
+    let model = rig.model()
+    await model.load()
+    await model.setupAdded(rig.site)
+    await model.refresh()
+    await model.pause(rig.site.serviceLabel)
+    #expect(rig.settings.pausedRunners == [rig.site.serviceLabel])
+    #expect(await rig.fleet.statuses().first?.state == .stopped)
+
+    await model.setupAdded(rig.site)
+    #expect(rig.settings.pausedRunners.isEmpty)
+    #expect(rig.settings.runners == [rig.site])
+    #expect(await rig.fleet.statuses().count == 1)
+    #expect(await rig.fleet.statuses().first?.state != .stopped)
+}
+
+/// A runner left in the fleet with other settings than the new setup's, such as another engine:
+/// the old entry is replaced, so the fleet runs what the settings hold.
+@MainActor @Test func setupAddingARunnerWithOtherSettingsReplacesTheEntryLeftBehind() async {
+    let rig = ModelRig()
+    let model = rig.model()
+    await model.load()
+    await model.setupAdded(rig.site)
+    await model.refresh()
+    await model.pause(rig.site.serviceLabel)
+
+    var changed = rig.site
+    changed.kind = .isolated(IsolatedSettings(engine: .dockerDesktop, cpus: 2, memoryGB: 2))
+    #expect(changed.serviceLabel == rig.site.serviceLabel)
+    await model.setupAdded(changed)
+    #expect(rig.settings.runners == [changed])
+    #expect(rig.settings.pausedRunners.isEmpty)
+    let statuses = await rig.fleet.statuses()
+    #expect(statuses.map(\.config) == [changed])
+    #expect(statuses.first?.state != .stopped)
+}
+
+/// Helmr 0.7.0 added a host runner for a repository that has an isolated runner. The host one is
+/// shown; the isolated one is cleaned up at launch, and forgotten only once that worked.
+@MainActor @Test func anIsolatedRunnerShadowedByAHostRunnerIsCleanedUpThenForgotten() async throws {
+    let rig = ModelRig()
+    let host = RunnerConfig(owner: "acme", repo: "site", runnerName: "Mac-site", labels: ["site"])
+    rig.settings.add(rig.site)
+    rig.defaults.set(try JSONEncoder().encode([host]), forKey: "runners")
+    rig.engine.adopt(ContainerInfo(id: "helmr-acme-site-left", labels: [ContainerLabels.runner: rig.site.serviceLabel,
+                                                                       ContainerLabels.runnerID: "41"],
+                                   state: .running))
+    rig.github.runnerResult = .success(RemoteRunner(id: 41, name: "Mac-site", isOnline: true, busy: false))
+    rig.engine.listError = .notRunning("stopped")
+
+    let model = rig.model()
+    await model.load()
+    #expect(model.runners.map(\.status.config) == [host])
+    await model.cleanUpShadowedRunners()
+    #expect(rig.settings.shadowedIsolatedRunners == [rig.site]) // the engine did not answer: kept for next launch
+    #expect(rig.engine.all.count == 1)
+
+    rig.engine.listError = nil
+    await model.cleanUpShadowedRunners()
+    #expect(rig.settings.shadowedIsolatedRunners.isEmpty)
+    #expect(rig.engine.all.isEmpty)
+    #expect(rig.github.deleted == [41])
+    #expect(rig.settings.runners == [host])
+    #expect(model.runners.map(\.status.config) == [host])
+}
+
+@MainActor @Test func aShadowedIsolatedRunnerBusyWithAJobIsKeptUntilItIsDone() async throws {
+    let rig = ModelRig()
+    let host = RunnerConfig(owner: "acme", repo: "site", runnerName: "Mac-site", labels: ["site"])
+    rig.settings.add(rig.site)
+    rig.defaults.set(try JSONEncoder().encode([host]), forKey: "runners")
+    rig.engine.adopt(ContainerInfo(id: "helmr-acme-site-busy", labels: [ContainerLabels.runner: rig.site.serviceLabel,
+                                                                       ContainerLabels.runnerID: "41"],
+                                   state: .running))
+    rig.github.runnerResult = .success(RemoteRunner(id: 41, name: "Mac-site", isOnline: true, busy: true))
+
+    let model = rig.model()
+    await model.load()
+    await model.cleanUpShadowedRunners()
+    #expect(rig.settings.shadowedIsolatedRunners == [rig.site])
+    #expect(rig.engine.live.count == 1)
+    #expect(rig.github.deleted.isEmpty)
+
+    rig.github.runnerResult = .success(RemoteRunner(id: 41, name: "Mac-site", isOnline: true, busy: false))
+    await model.cleanUpShadowedRunners()
+    #expect(rig.settings.shadowedIsolatedRunners.isEmpty)
+    #expect(rig.engine.all.isEmpty)
+    #expect(rig.github.deleted == [41])
 }

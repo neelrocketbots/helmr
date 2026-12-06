@@ -30,12 +30,16 @@ public struct Answer: Equatable, Sendable {
     public var headline: String
     public var reason: String?
     public var fix: FixAction?
+    /// Nothing is wrong, but the next job cannot start yet ("Not yet"). The tone stays calm; the
+    /// answer for all runners does not count this one as running.
+    public var waitsForNow: Bool
 
-    public init(tone: Tone, headline: String, reason: String?, fix: FixAction?) {
+    public init(tone: Tone, headline: String, reason: String?, fix: FixAction?, waitsForNow: Bool = false) {
         self.tone = tone
         self.headline = headline
         self.reason = reason
         self.fix = fix
+        self.waitsForNow = waitsForNow
     }
 
     /// An SF Symbol. Each tone has its own shape, so colour is never the only signal.
@@ -50,7 +54,7 @@ public struct Answer: Equatable, Sendable {
         }
     }
 
-    var willRun: Bool { tone == .good || tone == .working }
+    var willRun: Bool { !waitsForNow && (tone == .good || tone == .working) }
 }
 
 public struct AnswerContext: Sendable {
@@ -117,6 +121,10 @@ public enum AnswerBuilder {
         case .updating:
             return Answer(tone: .working, headline: "Yes, in a moment", reason: "The runner is updating itself.", fix: nil)
         case .preparing(let doing):
+            if context.isolated?.waitingForLostJob == true {
+                // GitHub frees the runner by itself, usually within 10 minutes: nothing to fix.
+                return Answer(tone: .working, headline: "Not yet", reason: doing, fix: nil, waitsForNow: true)
+            }
             return Answer(tone: .working, headline: "Yes, in a moment", reason: doing, fix: nil)
         case .registrationLost:
             return Answer(tone: .warning, headline: "Not yet, fixing it",
@@ -157,10 +165,15 @@ public enum AnswerBuilder {
     /// The warning line of an idle isolated runner on a public repository whose fork pull requests
     /// can run without the owner's approval.
     static func forkWarning(_ policy: ForkApprovalPolicy) -> String {
+        "Waiting for a job. " + forkAdvice(policy)
+    }
+
+    /// What to do about a public repository's fork approval policy, also shown when setup ends.
+    public static func forkAdvice(_ policy: ForkApprovalPolicy) -> String {
         if policy == .unknown {
-            return "Waiting for a job. Helmr could not read whether this public repository asks for your approval before running workflows from forks. Check it on GitHub."
+            return "Helmr could not read whether this public repository asks for your approval before running workflows from forks. Check it on GitHub."
         }
-        return "Waiting for a job. This public repository runs workflows from some outside contributors’ forks without your approval. Require approval for all external contributors."
+        return "This public repository runs workflows from some outside contributors’ forks without your approval. Require approval for all external contributors."
     }
 
     /// One answer for the whole Mac. With a single runner it is that runner's own answer.
@@ -181,7 +194,9 @@ public enum AnswerBuilder {
         let headline = running == 0
             ? (total == 2 ? "No, on neither runner" : "No, on none of the \(total) runners")
             : "On \(running) of \(total) runners"
+        // The reason is a runner that will not run: one that waits may have a calmer tone than one that runs.
+        let stuck = runners.filter { !$0.answer.willRun }.max { $0.answer.tone < $1.answer.tone } ?? worst
         return Answer(tone: worst.answer.tone, headline: headline,
-                      reason: "\(worst.repo): \(worst.answer.reason ?? worst.answer.headline)", fix: nil)
+                      reason: "\(stuck.repo): \(stuck.answer.reason ?? stuck.answer.headline)", fix: nil)
     }
 }

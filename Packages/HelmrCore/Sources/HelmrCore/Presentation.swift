@@ -98,6 +98,10 @@ public enum DetailRows {
         if let logLine = status.details.logLine {
             rows.append(DetailRow(label: "Log", value: logLine))
         }
+        // When nothing runs the headline already says it; show it once.
+        if let problem = isolated.passingProblem, status.state != .unknown(problem) {
+            rows.append(DetailRow(label: "Problem", value: Phrase.clip(problem, limit: 240)))
+        }
         if let tag = isolated.imageTag {
             rows.append(DetailRow(label: "Image", value: tag))
         }
@@ -141,6 +145,8 @@ public enum EventText {
         case .jobStoppedAtTimeLimit:
             return ("Helmr stopped a job on \(repo)",
                     "It ran past GitHub’s 6-hour limit for a job, so Helmr stopped its container.")
+        case .containerStoppedDuringJob:
+            return nil // the runner starts again by itself; the answer says why it waits
         }
     }
 

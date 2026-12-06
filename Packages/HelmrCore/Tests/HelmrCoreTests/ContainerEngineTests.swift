@@ -63,7 +63,7 @@ private func collect(_ attachment: any ContainerAttachment) async -> [String] {
 }
 
 @Test func engineErrorsNameTheEngine() {
-    #expect(EngineError.notInstalled.explanation(.orbStack) == "OrbStack is not installed on this Mac.")
+    #expect(EngineError.notInstalled.explanation(.dockerDesktop) == "Docker Desktop is not installed on this Mac.")
     #expect(EngineError.notRunning("").explanation(.colima) == "Colima is not running.")
     #expect(EngineError.notRunning("socket refused").explanation(.dockerDesktop) == "Docker Desktop is not running: socket refused")
     #expect(EngineError.command("no space left").explanation(.appleContainer) == "Apple container refused: no space left")
@@ -79,4 +79,12 @@ private func collect(_ attachment: any ContainerAttachment) async -> [String] {
     }
     #expect("\(spec)".contains("HELMR_JITCONFIG")) // names only
     #expect("\(spec)".contains("c1") && "\(jit)".contains("23"))
+}
+
+@Test func aDigestOrAnIDNamesNoImage() {
+    #expect(ImageReference.short("docker.io/library/helmr-runner@sha256:f6863ad2f11f3750abf3e977803047c17dab50a56ecb98631633cf241e757747") == nil)
+    #expect(ImageReference.short("helmr-runner:2.338.2-796cd0a9769d@sha256:f6863ad2") == nil)
+    #expect(ImageReference.short("sha256:f6863ad2f11f") == nil)
+    #expect(ImageReference.short("f6863ad2f11f") == nil)
+    #expect(ImageReference.short("docker.io/library/alpine:3.20") == "alpine:3.20")
 }

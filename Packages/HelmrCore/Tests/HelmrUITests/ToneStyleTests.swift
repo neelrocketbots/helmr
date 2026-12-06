@@ -15,7 +15,7 @@ import HelmrCore
         .signInAgain: "Sign In to GitHub Again", .retry: "Try Again", .start: "Start Runner",
         .resume: "Resume", .keepAwakeOnBattery: "Keep Awake on Battery Too",
         .explainPublicBlock: "Why Helmr Does This", .checkAgain: "Check Again",
-        .showHistory: "See What Happened", .startEngine(.orbStack): "Start OrbStack",
+        .showHistory: "See What Happened", .startEngine(.dockerDesktop): "Start Docker Desktop",
         .startEngine(.appleContainer): "Start Apple container", .installEngine(.colima): "How to Install",
         .openForkSettings: "Open Settings on GitHub",
     ]
@@ -40,4 +40,19 @@ import HelmrCore
     #expect(runner(.busy(job: nil), headline: "Yes, one is running").rowSubtitle(now: now) == "Running a job")
     #expect(runner(.stopped, headline: "No, paused").rowSubtitle(now: now) == "No, paused")
     #expect(runner(.registrationLost, headline: "Not yet, fixing it").rowSubtitle(now: now) == "Not yet, fixing it")
+}
+
+#if DEBUG
+@MainActor @Test func anIsolatedRunnersRowSaysSo() {
+    let runner = GalleryData.runner("site", .online, isolated: GalleryData.isolatedSite)
+    #expect(runner.rowSubtitle(now: GalleryData.now) == "Yes · idle · isolated")
+}
+#endif
+
+@Test func isolatedRunnersGetTheContainerLogAndHostRunnersTheOtherTwo() {
+    let host = RunnerConfig(owner: "acme", repo: "w", runnerName: "Mac-w", labels: ["w"])
+    let isolated = RunnerConfig(owner: "acme", repo: "w", runnerName: "Mac-w", labels: ["w"],
+                                kind: .isolated(IsolatedSettings(engine: .colima)))
+    #expect(LogLink.links(for: host) == [.runner, .service])
+    #expect(LogLink.links(for: isolated) == [.container])
 }

@@ -70,12 +70,17 @@ public struct FleetEnvironment: Sendable {
     public var images: ImageBuilds
     /// The Containerfile in Helmr's resources.
     public var containerfile: String?
+    /// Whether a runner label belongs to a runner Helmr stores. An isolated runner's image sweep
+    /// deletes the exited containers of runners it does not. By default every label does.
+    public var isStoredRunner: @Sendable (String) -> Bool
 
     public init(paths: HelmrPaths, service: any ServiceControlling, registrar: any Registering,
                 history: HistoryStore, makeGitHub: @escaping @Sendable (RunnerConfig) -> any GitHubAPI,
                 now: @escaping @Sendable () -> Date = { Date() }, watchEvents: Bool = true,
                 makeEngine: @escaping @Sendable (IsolatedSettings) -> any ContainerEngine = { EngineDetector().engine(for: $0) },
-                images: ImageBuilds? = nil, containerfile: String? = RunnerImage.bundledContainerfile()) {
+                images: ImageBuilds? = nil, containerfile: String? = RunnerImage.bundledContainerfile(),
+                isStoredRunner: @escaping @Sendable (String) -> Bool = { _ in true }) {
+        self.isStoredRunner = isStoredRunner
         self.makeEngine = makeEngine
         self.images = images ?? ImageBuilds(contextRoot: paths.imageContextDir)
         self.containerfile = containerfile
@@ -182,7 +187,16 @@ public actor Fleet {
         }
     }
 
+    /// What ends each isolated runner's engine CLIs, reachable without waiting for the actor.
+    private final class Detachers: @unchecked Sendable {
+        private let lock = NSLock()
+        private var byLabel: [String: @Sendable () -> Void] = [:]
+        var all: [@Sendable () -> Void] { lock.withLock { Array(byLabel.values) } }
+        func set(_ label: String, _ detach: (@Sendable () -> Void)?) { lock.withLock { byLabel[label] = detach } }
+    }
+
     private let environment: FleetEnvironment
+    private let detachers = Detachers()
     private var entries: [String: Entry] = [:]
     private var order: [String] = []
     private let subscribers = Subscribers()
@@ -219,12 +233,14 @@ public actor Fleet {
             if environment.watchEvents {
                 feed.onChange { [weak self] in Task { await self?.logChanged(label) } }
             }
-            supervisor = IsolatedSupervisor(
+            let isolated = IsolatedSupervisor(
                 config: config, paths: environment.paths, github: github, engine: environment.makeEngine(settings),
                 images: environment.images, containerfile: environment.containerfile, feed: feed,
                 userStopped: paused, watchQueue: watchQueue,
                 wake: { [weak self] delay in Task { await self?.checkSoon(label, after: delay) } },
-                now: environment.now)
+                now: environment.now, isStoredRunner: environment.isStoredRunner)
+            detachers.set(label) { isolated.detachAll() }
+            supervisor = isolated
             log = .console(feed)
         }
         entries[label] = Entry(
@@ -369,6 +385,8 @@ public actor Fleet {
             HistoryEntry(date: date, kind: .problem, text: "Stopped: the repository became public")
         case .jobStoppedAtTimeLimit:
             HistoryEntry(date: date, kind: .problem, text: "Stopped a job that ran past 6 hours")
+        case .containerStoppedDuringJob:
+            HistoryEntry(date: date, kind: .problem, text: "A container stopped during a job")
         }
     }
 
@@ -447,6 +465,13 @@ public actor Fleet {
         await refresh(label)
     }
 
+    /// Helmr is quitting: ends the engine CLIs Helmr reads isolated runners' containers through,
+    /// so none outlives Helmr. No container is stopped: a relaunched Helmr finds them again.
+    /// Synchronous and callable from any thread, for `applicationWillTerminate`.
+    public nonisolated func detachContainers() {
+        for detach in detachers.all { detach() }
+    }
+
     public func resume(_ label: String) async throws {
         guard let entry = entries[label] else { return }
         try await entry.supervisor.start()
@@ -479,11 +504,40 @@ public actor Fleet {
             throw error
         }
         entry.cancelWatchers()
+        detachers.set(label, nil)
         entries[label] = nil
         order.removeAll { $0 == label }
         environment.history.forget(label)
         publish([])
         return outcome
+    }
+
+    /// Removes an isolated runner the fleet does not supervise, as Remove would: stops and
+    /// deletes the containers labelled with it, and deletes on GitHub the registration Helmr
+    /// issued for it. Its folder and logs stay: a host runner for the same repository (one that
+    /// Helmr 0.7.0 added) uses them, and its supervision is not touched.
+    /// True only when GitHub was told (or listed a runner Helmr did not issue) and no container
+    /// labelled with the runner is left. Refuses a runner the fleet supervises as isolated.
+    /// Nobody confirmed this removal, so it never stops a job: unless GitHub answers that no
+    /// runner with this name is busy, it touches nothing and returns false, for the next launch.
+    public func cleanUpUnsupervised(_ config: RunnerConfig) async -> Bool {
+        guard let settings = config.isolated, entries[config.serviceLabel]?.config.isolated == nil else { return false }
+        let github = environment.makeGitHub(config)
+        do {
+            if let listed = try await github.runner(named: config.runnerName), listed.busy { return false }
+        } catch {
+            return false
+        }
+        let engine = environment.makeEngine(settings)
+        // Never ticked, so it starts nothing; the console stays in memory, off the shared log folder.
+        let supervisor = IsolatedSupervisor(
+            config: config, paths: environment.paths, github: github, engine: engine,
+            images: environment.images, containerfile: environment.containerfile, feed: ConsoleFeed(),
+            userStopped: true, watchQueue: false, now: environment.now, isStoredRunner: environment.isStoredRunner)
+        guard let outcome = try? await supervisor.remove(deleteFolder: false), outcome != .notTold,
+              let left = try? await engine.containers(labelled: config.serviceLabel)
+        else { return false }
+        return left.isEmpty
     }
 
     // MARK: The one timer
