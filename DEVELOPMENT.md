@@ -22,6 +22,8 @@ It is untracked. Without it, add `CODE_SIGN_IDENTITY=-` to the `xcodebuild` comm
     # isolated runners end to end on Apple container, Colima and the real GitHub API: sets up,
     # pauses, resumes, relaunches and removes throwaway helmr-e2e-* runners on
     # neelrocketbots/algolia-mcp (override with HELMR_E2E_REPO_APPLE, HELMR_E2E_REPO_DOCKER)
+    # A Helmr running on the same engine deletes the suite's exited containers, whose runners it
+    # does not store. That is fine: the suite cleans up its own anyway.
     HELMR_E2E=1 HELMR_E2E_TOKEN="$(gh auth token)" swift test --package-path Packages/HelmrCore --filter EndToEnd
 
     # app
