@@ -155,8 +155,13 @@ public struct AppleContainerEngine: ContainerEngine {
         _ = try await call(Self.buildArguments(tag: tag, context: context, arguments: arguments), timeout: 1800)
     }
 
+    /// An image already gone, deleted by another runner meanwhile, is not a failure.
     public func deleteImage(_ tag: String) async throws {
-        _ = try await call(["image", "delete", tag])
+        do {
+            _ = try await call(["image", "delete", tag])
+        } catch EngineError.command(let detail) where detail.lowercased().contains("not found") {
+            return
+        }
     }
 
     public func images(repository: String) async throws -> [String] {

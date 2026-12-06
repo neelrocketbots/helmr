@@ -205,3 +205,26 @@ private func engine(_ kind: EngineKind = .colima, context: String = "colima", co
     ])
     #expect(found.count == 3)
 }
+
+@Test func anImageOrContainerAlreadyGoneIsNotAFailure() async throws {
+    let commands = FakeCommands()
+    commands.respond = { call in
+        if call.arguments.contains("rm") {
+            return CommandResult(exitCode: 1, stderr: "Error response from daemon: No such image: helmr-runner:x\n")
+        }
+        if call.arguments.contains("ps") { return CommandResult(exitCode: 0, stdout: "a\ngone\n") }
+        // Another runner deleted `gone` between the two calls: the rest are still printed.
+        return CommandResult(exitCode: 1, stdout: inspected, stderr: "Error: No such object: gone\n")
+    }
+    let docker = engine(commands: commands)
+    try await docker.deleteImage("helmr-runner:x")
+    #expect(try await docker.helmrContainers().count == 3)
+
+    commands.respond = { _ in CommandResult(exitCode: 1, stderr: "Error response from daemon: conflict: image is in use\n") }
+    await #expect(throws: EngineError.self) { try await docker.deleteImage("helmr-runner:x") }
+    commands.respond = { call in
+        call.arguments.contains("ps") ? CommandResult(exitCode: 0, stdout: "a\n")
+            : CommandResult(exitCode: 1, stderr: "Cannot connect to the Docker daemon\n")
+    }
+    await #expect(throws: EngineError.self) { try await docker.helmrContainers() }
+}

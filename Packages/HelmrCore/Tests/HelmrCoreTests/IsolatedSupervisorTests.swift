@@ -983,3 +983,82 @@ private func settled(_ rig: Rig, _ supervisor: IsolatedSupervisor) async -> Snap
     #expect(rig.engine.calls.filter { $0 == "follow busy" }.count == 1) // nor followed again
     #expect(rig.github.deleted.isEmpty)
 }
+
+@Test(.timeLimit(.minutes(1))) func theDyingCLIsOwnErrorDoesNotHideTheJobAfterAFollowAgain() async {
+    let rig = Rig()
+    let supervisor = rig.supervisor()
+    let id = "helmr-acme-site-1a2b3c4d"
+    _ = await rig.launched(supervisor)
+    await rig.connect()
+    _ = await supervisor.tick(forceRemote: true)
+    rig.engine.latest?.fail(1, saying: "error waiting for container: unexpected EOF")
+    #expect(await until {
+        _ = await supervisor.tick()
+        return rig.engine.calls.contains("follow \(id)")
+    })
+    rig.engine.latest?.emit("√ Connected to GitHub") // the log, printed again
+    rig.engine.latest?.emit("2026-12-05 10:00:00Z: Listening for Jobs")
+    await rig.runs("build") // the next line the container prints
+    #expect(await supervisor.tick().state == .busy(job: "build"))
+    rig.github.runnerResult = .success(nil)
+    rig.engine.exit(id, code: 0)
+}
+
+@Test(.timeLimit(.minutes(1))) func aFollowThatEndsAtOnceIsNotStartedAgainAtEveryWake() async {
+    let rig = Rig()
+    let supervisor = rig.supervisor()
+    let id = "helmr-acme-site-1a2b3c4d"
+    func follows() -> Int { rig.engine.calls.filter { $0 == "follow \(id)" }.count }
+    _ = await rig.launched(supervisor)
+    await rig.connect()
+    _ = await supervisor.tick(forceRemote: true)
+    rig.engine.latest?.end(1) // the CLI dies; the container runs on
+    #expect(await until {
+        _ = await supervisor.tick()
+        return follows() == 1
+    })
+    let endsBefore = rig.wakes.all.filter { $0 == 0 }.count
+    rig.engine.attachment(id)?.end(1) // and the follow ends at once, the container still running
+    rig.clock.advance(1)
+    #expect(await until { rig.wakes.all.filter { $0 == 0 }.count > endsBefore }) // its end asks for a check
+    for _ in 0..<20 { _ = await supervisor.tick() }
+    #expect(follows() == 1) // not at every wake
+    #expect(rig.wakes.all.contains(IsolatedSupervisor.reattachPoll))
+    #expect(await supervisor.tick().details.isolated?.containerID == id)
+    #expect(rig.engine.runs.count == 1)
+
+    rig.clock.advance(IsolatedSupervisor.reattachPoll)
+    _ = await supervisor.tick()
+    #expect(follows() == 2) // a while later, it is followed again
+
+    // Its follow ends at once again, and Helmr stops it meanwhile: its end is not put off.
+    let putOff = rig.wakes.all.filter { $0 == IsolatedSupervisor.reattachPoll }.count
+    rig.engine.attachment(id)?.end(1)
+    rig.clock.advance(1)
+    #expect(await until {
+        _ = await supervisor.tick()
+        return rig.wakes.all.filter { $0 == IsolatedSupervisor.reattachPoll }.count > putOff
+    })
+    try? await supervisor.stop()
+    #expect(rig.engine.live.isEmpty)
+    #expect(await supervisor.tick().state == .stopped)
+}
+
+@Test(.timeLimit(.minutes(1))) func anEndWithoutTheEnginesExitCodeKeepsTheCLIs() async {
+    let rig = Rig()
+    rig.engine.followEndsWhenContainerExits = false
+    rig.engine.inspectReportsExitCodes = false // as Apple's container
+    let supervisor = rig.supervisor()
+    let id = "helmr-acme-site-1a2b3c4d"
+    _ = await rig.launched(supervisor)
+    await rig.connect()
+    _ = await supervisor.tick(forceRemote: true)
+    rig.engine.latest?.end(7) // the run CLI ends with the container's code, just before the engine says it exited
+    #expect(await until {
+        _ = await supervisor.tick()
+        return rig.engine.calls.contains("follow \(id)")
+    })
+    rig.github.runnerResult = .success(nil)
+    rig.engine.exit(id, code: 7)
+    #expect(await until { await supervisor.tick().details.isolated?.containerExitCode == 7 })
+}

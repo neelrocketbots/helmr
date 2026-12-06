@@ -39,6 +39,11 @@ public actor IsolatedSupervisor: RunnerSupervising {
         /// The engine CLI Helmr reads the container through: the `run` that started it, or a `follow`.
         var attachment: any ContainerAttachment
         var watcher: Task<Void, Never>
+        /// When Helmr last followed it again, after an engine CLI ended while it ran.
+        var followedAgainAt: Date?
+        /// The exit code of the CLI that ended before it was followed again: kept for when the
+        /// engine says the container ended but not with what code.
+        var earlierCode: Int32?
     }
 
     /// Why GitHub refused a registration with a 409: the name is listed.
@@ -86,6 +91,8 @@ public actor IsolatedSupervisor: RunnerSupervising {
     /// Containers whose engine CLI ended, with its exit code, waiting for the next tick. `confirmed`:
     /// the engine said the container itself ended.
     private var ended: [(id: String, code: Int32?, confirmed: Bool)] = []
+    /// A follow that ended at once while its container ran: followed again only from `notBefore`.
+    private var deferredEnd: (id: String, code: Int32?, notBefore: Date)?
     private var lastExitCode: Int32?
     private var failuresInARow = 0
     /// Times in a row the engine stopped, or lost the image, before a container connected.
@@ -292,6 +299,8 @@ public actor IsolatedSupervisor: RunnerSupervising {
     /// engine that never answers cannot hold the turn. When the wait runs out, the engine CLI is
     /// detached and the watcher stops looking; the end is confirmed at the next check.
     private func waitForEnd(of running: Running) async {
+        // Helmr stopped it: an end put off for a follow that ended at once is due now.
+        if deferredEnd?.id == running.id { deferredEnd?.notBefore = .distantPast }
         if await Bounded.ends(running.watcher, within: 2 * Self.reattachPoll, timer: timeout) { return }
         running.watcher.cancel()
         running.attachment.detach()
@@ -311,26 +320,42 @@ public actor IsolatedSupervisor: RunnerSupervising {
     private func finishEndedContainers() async {
         // Helmr is quitting: a CLI it ended says nothing about the container.
         guard !live.isClosed else { return }
+        if let deferred = deferredEnd, now() >= deferred.notBefore {
+            deferredEnd = nil
+            ended.append((deferred.id, deferred.code, false))
+        }
         while !ended.isEmpty {
             var (id, code, confirmed) = ended.removeFirst()
             guard let finished = running, finished.id == id else { continue }
+            // Whether the engine said the container's exit code: the CLI's may not be it.
+            var engineSaidCode = confirmed && code != nil
             if !confirmed {
                 // The CLI ended; the container may not have, and Docker's `logs` reports 0 whatever it exited with.
                 do {
                     switch try await engine.inspect(id)?.state {
                     case .running?:
-                        if await followAgain(finished) { continue }
+                        if let followed = finished.followedAgainAt, now().timeIntervalSince(followed) < Self.reattachPoll {
+                            // The follow ended at once: followed again a while later, not at every wake.
+                            deferredEnd = (id, code, followed.addingTimeInterval(Self.reattachPoll))
+                            wake(Self.reattachPoll)
+                            continue
+                        }
+                        if await followAgain(finished, code: code) { continue }
                         // Not followed: the next check finds it again, as after a relaunch.
                         running = nil
                         reconciled = false
                         continue
-                    case .exited(let exit?)?: code = exit
+                    case .exited(let exit?)?:
+                        code = exit
+                        engineSaidCode = true
                     default: break
                     }
                 } catch {
                     passingProblem = "Helmr could not ask whether container \(id) ended: " + engineProblem(error)
                 }
             }
+            if !engineSaidCode, let earlier = finished.earlierCode { code = earlier }
+            if deferredEnd?.id == id { deferredEnd = nil }
             running = nil
             lastExitCode = code
             let connected = finished.adopted || feed.snapshot.sessionCreatedAt != nil || finished.jobStartedAt != nil
@@ -397,7 +422,7 @@ public actor IsolatedSupervisor: RunnerSupervising {
 
     /// Follows the container again: its engine CLI ended, the container did not. false when the
     /// engine would not follow it.
-    private func followAgain(_ current: Running) async -> Bool {
+    private func followAgain(_ current: Running, code: Int32?) async -> Bool {
         let attachment: any ContainerAttachment
         do {
             attachment = try await engine.follow(current.id)
@@ -408,6 +433,9 @@ public actor IsolatedSupervisor: RunnerSupervising {
         feed.rejoin()
         var next = current
         next.attachment = attachment
+        next.followedAgainAt = now()
+        // Only the `run` that started the container exits with its code; a `follow` does not.
+        if !current.adopted, current.followedAgainAt == nil { next.earlierCode = code }
         next.watcher = watch(current.id, attachment, inspecting: !engine.followEndsWhenContainerExits)
         running = next
         return true

@@ -46,6 +46,12 @@ final class FakeAttachment: ContainerAttachment, @unchecked Sendable {
         }
     }
 
+    /// The CLI itself fails: it prints its own error, which is not in the container's log, then ends.
+    func fail(_ status: Int32, saying error: String) {
+        emit(error)
+        end(status)
+    }
+
     /// SIGKILL to the CLI: it ends with 137 and the container keeps running.
     func detach() {
         lock.withLock { wasDetached = true }
@@ -87,6 +93,8 @@ final class FakeContainerEngine: ContainerEngine, @unchecked Sendable {
     var followError: EngineError?
     /// When set, `inspect` throws this.
     var inspectError: EngineError?
+    /// false: `inspect` reports an exited container without its exit code, as Apple's `container` does.
+    var inspectReportsExitCodes = true
     var capacityAnswer: (cpus: Int, memoryGB: Int)?
     /// When set, `buildImage` waits at it.
     var buildGate: Gate?
@@ -220,7 +228,12 @@ final class FakeContainerEngine: ContainerEngine, @unchecked Sendable {
     func inspect(_ id: String) async throws -> ContainerInfo? {
         guard running else { throw EngineError.notRunning("") }
         if let inspectError { throw inspectError }
-        return with { $0.containers[id] }
+        let info = with { $0.containers[id] }
+        if !inspectReportsExitCodes, var info, case .exited = info.state {
+            info.state = .exited(nil)
+            return info
+        }
+        return info
     }
 
     /// Stopping ends the container's process with 143, so its CLI process ends too.

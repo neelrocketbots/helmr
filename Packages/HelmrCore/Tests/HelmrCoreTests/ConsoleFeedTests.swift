@@ -67,3 +67,25 @@ private final class Counter: @unchecked Sendable {
     feed.append("2026-12-05 11:00:00Z: Listening for Jobs")
     #expect(feed.poll().events == [.listening])
 }
+
+@Test func aCLIsOwnErrorDoesNotHideTheNextLineAfterAFollowAgain() {
+    let feed = ConsoleFeed()
+    feed.begin()
+    feed.append("2026-12-05 10:00:00Z: Listening for Jobs")
+    feed.append("error waiting for container: unexpected EOF") // the dying CLI's own line, not the container's
+    _ = feed.poll()
+    feed.rejoin()
+    feed.append("2026-12-05 10:00:00Z: Listening for Jobs") // the container's log, printed again
+    feed.append("2026-12-05 10:01:00Z: Running job: build")
+    #expect(feed.poll().events == [.jobStarted("build")])
+    #expect(feed.snapshot.currentJob == "build")
+
+    // A log printed again without its first lines is still read once.
+    feed.append("2026-12-05 10:03:00Z: Job build completed with result: Succeeded")
+    _ = feed.poll()
+    feed.rejoin()
+    feed.append("2026-12-05 10:01:00Z: Running job: build")
+    feed.append("2026-12-05 10:03:00Z: Job build completed with result: Succeeded")
+    feed.append("2026-12-05 10:04:00Z: Running job: test")
+    #expect(feed.poll().events == [.jobStarted("test")])
+}

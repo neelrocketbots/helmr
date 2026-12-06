@@ -183,8 +183,12 @@ public struct DockerEngine: ContainerEngine {
         _ = try await checked(Self.buildArguments(tag: tag, context: context, arguments: arguments), timeout: 1800)
     }
 
+    /// An image already gone, deleted by another runner meanwhile, is not a failure.
     public func deleteImage(_ tag: String) async throws {
-        _ = try await checked(["image", "rm", tag])
+        let result = try await dockerCall(["image", "rm", tag])
+        guard result.exitCode != 0, !result.stderr.lowercased().contains("no such image") else { return }
+        let detail = result.stderr.trimmingCharacters(in: .whitespacesAndNewlines)
+        throw EngineError.command(detail.isEmpty ? "exit code \(result.exitCode)" : Phrase.clip(detail, limit: 200))
     }
 
     public func images(repository: String) async throws -> [String] {
@@ -235,7 +239,19 @@ public struct DockerEngine: ContainerEngine {
         let names = try await checked(["ps", "--all", "--filter", filter, "--format", "{{.Names}}"])
             .stdout.split(whereSeparator: \.isNewline).map(String.init)
         guard !names.isEmpty else { return [] }
-        return try Self.parseInspect(try await checked(["inspect", "--type", "container"] + names).stdout)
+        let result = try await dockerCall(["inspect", "--type", "container"] + names)
+        if result.exitCode != 0 {
+            // A container deleted between the two calls is no longer there; the rest are printed.
+            let errors = result.stderr.split(whereSeparator: \.isNewline).map { $0.lowercased() }
+            let onlyGone = !errors.isEmpty && errors.allSatisfy { $0.contains("no such object") || $0.contains("no such container") }
+            guard onlyGone else {
+                let detail = result.stderr.trimmingCharacters(in: .whitespacesAndNewlines)
+                throw EngineError.command(detail.isEmpty ? "exit code \(result.exitCode)" : Phrase.clip(detail, limit: 200))
+            }
+            let printed = result.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
+            return printed.isEmpty ? [] : try Self.parseInspect(printed)
+        }
+        return try Self.parseInspect(result.stdout)
     }
 }
 

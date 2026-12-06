@@ -154,3 +154,13 @@ private let imageList = #"""
     #expect(commands.calls.map(\.arguments) == [["list", "--all", "--format", "json"]])
     #expect(found.map(\.id) == ["helmr-acme-widget-1a2b3c4d", "helmr-acme-widget-99999999"])
 }
+
+@Test func anImageAlreadyGoneIsNotAFailure() async throws {
+    let commands = FakeCommands()
+    commands.result = CommandResult(exitCode: 1, stderr: "Error: image helmr-runner:x not found\n")
+    try await engine(commands).deleteImage("helmr-runner:x")
+    commands.result = CommandResult(exitCode: 1, stderr: "Error: XPC connection error\n")
+    await #expect(throws: EngineError.command("Error: XPC connection error")) {
+        try await engine(commands).deleteImage("helmr-runner:x")
+    }
+}
