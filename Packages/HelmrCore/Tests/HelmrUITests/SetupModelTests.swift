@@ -88,7 +88,8 @@ private struct CandidateAccount: GitHubAccountAPI {
             onSignedIn: { [weak self] in self?.signedIn += 1 },
             detectEngines: { [engines, detectGate, detectCalls] in
                 detectCalls.bump()
-                try? await detectGate?.pass()
+                // Only a later look is held, so a test can have visited the Engine page before.
+                if detectCalls.count > 1 { try? await detectGate?.pass() }
                 return engines
             },
             runIsolatedSetup: { @MainActor [weak self] config, progress in
@@ -609,17 +610,41 @@ struct OddError: Error {}
     let model = rig.model()
     await model.connect()
     model.runnerType = .isolated
-    async let first: Void = model.continueToNext()
+    await model.continueToNext() // first visit: an engine is now chosen, so a stale one remains
+    model.goBack()
+    #expect(model.chosenEngine != nil)
+    async let second: Void = model.continueToNext()
     await gate.reached()
-    #expect(model.isDetectingEngines)
+    #expect(model.isDetectingEngines && model.page == .engine)
     #expect(!model.canContinue)
     await model.continueToNext()
-    #expect(rig.detectCalls.count == 1)
+    #expect(model.page == .engine)
+    #expect(rig.detectCalls.count == 2)
     gate.open()
-    await first
-    #expect(rig.detectCalls.count == 1)
+    await second
+    #expect(rig.detectCalls.count == 2)
     #expect(model.page == .engine)
     #expect(!model.isDetectingEngines)
+}
+
+@MainActor @Test(.timeLimit(.minutes(1))) func goingBackWhileLookingForEnginesIsIgnored() async {
+    let rig = SetupRig()
+    let gate = Gate()
+    rig.detectGate = gate
+    let model = rig.model()
+    await model.connect()
+    model.runnerType = .isolated
+    await model.continueToNext()
+    model.goBack()
+    async let second: Void = model.continueToNext()
+    await gate.reached()
+    model.goBack()
+    #expect(model.page == .engine)
+    gate.open()
+    await second
+    #expect(model.page == .engine)
+    model.goBack()
+    #expect(model.page == .runnerType)
 }
 
 @MainActor @Test func theEngineAndRepositoryAdvancedDisclosuresAreIndependent() {

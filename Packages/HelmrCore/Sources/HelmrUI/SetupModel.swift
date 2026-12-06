@@ -387,7 +387,8 @@ public final class SetupModel {
     }
 
     public func goBack() {
-        guard stage == .choose else { return }
+        // The late result of a look for engines belongs to the Engine page.
+        guard stage == .choose, !isDetectingEngines else { return }
         switch page {
         case .runnerType: break
         case .engine: page = .runnerType

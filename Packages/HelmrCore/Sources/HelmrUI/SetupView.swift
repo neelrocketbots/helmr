@@ -129,7 +129,7 @@ public struct SetupView: View {
                 }
             }
             .background(.quinary, in: RoundedRectangle(cornerRadius: 7))
-            if let missing = model.engines.first(where: { $0.availability == .notInstalled }) {
+            ForEach(model.engines.filter { $0.availability == .notInstalled }) { missing in
                 Link("How to install \(missing.kind.displayName)", destination: missing.kind.installURL)
             }
             note(model.limitsNote)
@@ -142,7 +142,7 @@ public struct SetupView: View {
                 .padding(.top, 6)
             }
             HStack {
-                Button("Back") { model.goBack() }
+                Button("Back") { model.goBack() }.disabled(model.isDetectingEngines)
                 Spacer()
                 Button("Continue") { Task { await model.continueToNext() } }
                     .prominentAction()
@@ -161,7 +161,7 @@ public struct SetupView: View {
                 Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
                     .foregroundStyle(isSelected ? AnyShapeStyle(Brand.accentText) : AnyShapeStyle(.tertiary))
                     .accessibilityHidden(true)
-                Text(status.kind.displayName)
+                Text(status.kind.displayName).foregroundStyle(status.choosable ? .primary : .secondary)
                 Spacer(minLength: 8)
                 Text(status.note).font(.caption).foregroundStyle(.secondary)
             }
@@ -170,8 +170,6 @@ public struct SetupView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .opacity(status.choosable ? 1 : 0.5)
-        .disabled(!status.choosable)
         .accessibilityLabel("\(status.kind.displayName), \(status.note)")
         .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
