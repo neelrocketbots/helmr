@@ -185,15 +185,27 @@ public struct AppleContainerEngine: ContainerEngine {
     /// container 1.7.1 stops keeping a container's output once the `container run` that started it
     /// is gone, so after a relaunch `logs` would never show what came next. The `exec` ends when
     /// the container stops. A container from an older image has no such file, and `tail -F` would
-    /// wait for it forever: its log is read instead, as is any container the check fails on.
+    /// wait for it forever: its log is read instead. Only a plain "no such file" (`test` exits 1 and
+    /// the CLI says nothing) means that. Any other failure of the check throws, and the supervisor
+    /// tries again: read through `logs`, a container from a new image would lose its later lines.
     public func follow(_ id: String) async throws -> any ContainerAttachment {
-        let check = try? await commands.run(executable, ["exec", id, "test", "-f", RunnerImage.consoleFile],
-                                            environment: [:], cwd: nil, timeout: 15)
-        guard check?.exitCode == 0 else {
-            return try launcher.launch(executable, ["logs", "--follow", id], environment: [:])
+        let arguments = ["exec", id, "test", "-f", RunnerImage.consoleFile]
+        let check: CommandResult
+        do {
+            check = try await commands.run(executable, arguments, environment: [:], cwd: nil, timeout: 15)
+        } catch CommandError.timedOut {
+            throw EngineError.timedOut(arguments.prefix(2).joined(separator: " "))
         }
-        return try launcher.launch(executable, ["exec", id, "tail", "-n", "+1", "-F", RunnerImage.consoleFile],
-                                   environment: [:])
+        let said = check.stderr.trimmingCharacters(in: .whitespacesAndNewlines)
+        switch check.exitCode {
+        case 0:
+            return try launcher.launch(executable, ["exec", id, "tail", "-n", "+1", "-F", RunnerImage.consoleFile],
+                                       environment: [:])
+        case 1 where said.isEmpty:
+            return try launcher.launch(executable, ["logs", "--follow", id], environment: [:])
+        default:
+            throw EngineError.command(said.isEmpty ? "exit code \(check.exitCode)" : Phrase.clip(said, limit: 200))
+        }
     }
 
     public func inspect(_ id: String) async throws -> ContainerInfo? {

@@ -105,10 +105,30 @@ private func engine(_ commands: FakeCommands = FakeCommands(), launcher: FakeLau
     #expect(commands.calls.map(\.arguments) == [["exec", "c1", "test", "-f", RunnerImage.consoleFile]])
     #expect(launcher.launches.map(\.arguments) == [["logs", "--follow", "c1"]])
 
-    // An engine that cannot run the check reads the log, as before.
-    commands.result = CommandResult(exitCode: 1, stderr: "Error: get failed: container c1 not found")
+    commands.result = CommandResult(exitCode: 1, stderr: "\n") // nothing said: still a missing file
     _ = try await engine(commands, launcher: launcher).follow("c1")
-    #expect(launcher.launches.map(\.arguments).last == ["logs", "--follow", "c1"])
+    #expect(launcher.launches.map(\.arguments) == [["logs", "--follow", "c1"], ["logs", "--follow", "c1"]])
+}
+
+/// Only a plain "no such file" reads the log: a check that failed otherwise says nothing about the
+/// image, and the log of a container from a new image would miss its later lines. The supervisor
+/// tries the follow again at the next check.
+@Test func aFollowWhoseCheckFailsIsNotTakenForAnOlderImage() async throws {
+    let commands = FakeCommands()
+    let launcher = FakeLauncher()
+    commands.result = CommandResult(exitCode: 1, stderr: "Error: get failed: container c1 not found\n")
+    await #expect(throws: EngineError.command("Error: get failed: container c1 not found")) {
+        try await engine(commands, launcher: launcher).follow("c1")
+    }
+    commands.result = CommandResult(exitCode: 126)
+    await #expect(throws: EngineError.command("exit code 126")) { try await engine(commands, launcher: launcher).follow("c1") }
+    commands.error = CommandError.timedOut
+    await #expect(throws: EngineError.timedOut("exec c1")) { try await engine(commands, launcher: launcher).follow("c1") }
+    struct Unstartable: Error {}
+    commands.error = Unstartable()
+    await #expect(throws: Unstartable.self) { try await engine(commands, launcher: launcher).follow("c1") }
+    #expect(launcher.launches.isEmpty)
+    #expect(commands.calls.count == 4)
 }
 
 @Test func listsOnlyThisRunnersContainersInEitherStatusShape() async throws {

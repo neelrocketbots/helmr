@@ -37,10 +37,12 @@ private final class AppleRig: @unchecked Sendable {
     private let lock = NSLock()
     private var containers: [String: (labels: [String: String], running: Bool)] = [:]
     private var order: [String] = []
+    /// The next checks for the console file that the engine fails, as a busy apiserver would.
+    var failingChecks = 0
 
     init() {
         github.runnerResult = .success(nil)
-        commands.respond = { [unowned self] call in self.answer(call.arguments) }
+        commands.respond = { [weak self] call in self?.answer(call.arguments) ?? CommandResult(exitCode: 1, stderr: "gone") }
     }
 
     deinit { try? FileManager.default.removeItem(at: home) }
@@ -89,7 +91,16 @@ private final class AppleRig: @unchecked Sendable {
             case "inspect":
                 guard containers[arguments[1]] != nil else { return CommandResult(exitCode: 1, stderr: "Error: container not found") }
                 return CommandResult(exitCode: 0, stdout: json([arguments[1]]))
-            case "exec": return CommandResult(exitCode: containers[arguments[1]]?.running == true ? 0 : 1)
+            case "exec":
+                if failingChecks > 0 {
+                    failingChecks -= 1
+                    return CommandResult(exitCode: 1, stderr: "Error: XPC connection interrupted\n")
+                }
+                guard let container = containers[arguments[1]] else {
+                    return CommandResult(exitCode: 1, stderr: "Error: get failed: container \(arguments[1]) not found\n")
+                }
+                return container.running ? CommandResult(exitCode: 0)
+                    : CommandResult(exitCode: 1, stderr: "Error: container \(arguments[1]) is not running\n")
             case "stop":
                 containers[arguments[1]]?.running = false
                 return CommandResult(exitCode: 0)
@@ -138,6 +149,20 @@ private final class AppleRig: @unchecked Sendable {
         return rig.launcher.launches.last?.arguments.first == "run"
     })
     #expect(rig.launcher.launches.filter { $0.arguments.first == "exec" }.count == 1) // never followed again
+}
+
+/// A check for the console file that the engine fails is not taken for an older image: the busy
+/// container is followed through its file at a later check, never through `logs`.
+@Test(.timeLimit(.minutes(1))) func aFailedCheckForTheConsoleFileIsTriedAgainNotReadThroughLogs() async throws {
+    let rig = AppleRig()
+    rig.add("busy", runnerID: 7)
+    rig.github.runnerResult = .success(RemoteRunner(id: 7, name: "Mac-site", isOnline: true, busy: true))
+    rig.failingChecks = 1
+    let supervisor = rig.supervisor()
+    #expect(await until { await supervisor.tick().details.isolated?.containerID == "busy" })
+    #expect(rig.commandLines.filter { $0.first == "exec" }.count == 2) // the failed check, then the one that found the file
+    #expect(rig.launcher.launches.map(\.arguments) == [["exec", "busy"] + tailArguments])
+    #expect(rig.github.jitCalls.isEmpty) // no second container beside the busy one meanwhile
 }
 
 @Test(.timeLimit(.minutes(1))) func anAdoptedAppleContainersJobStillHasGitHubsLimit() async throws {
