@@ -134,6 +134,9 @@ open build/Build/Products/Debug/Helmr.app
 Helmr checks for a new version once a day and asks before installing it. To check now: Settings,
 About, **Check for Updates**. Your runners keep taking jobs while Helmr updates.
 
+Helmr keeps isolated runners where 0.7.0 and earlier do not look. If you go back to one of
+those versions, it does not show them, and it finds them again when you update.
+
 Versions before 0.3 don't update themselves: quit Helmr from Settings, About, and install the
 new dmg over it.
 
@@ -141,6 +144,9 @@ new dmg over it.
 
 Helmr opens the setup window on its first launch. Afterwards, use the plus in the menu bar
 panel to add another runner.
+
+For an isolated runner, setup starts the engine if it is not running, then builds the runner's
+image and shows each step. The first build takes a few minutes.
 
 Then point a workflow at your Mac, using the label Helmr shows when setup finishes:
 
@@ -158,9 +164,10 @@ An isolated runner's line adds `Linux`: `runs-on: [self-hosted, Linux, your-repo
 |---|---|
 | Runners | `~/.helmr/<owner>-<repo>/` |
 | Downloaded runner releases | `~/.helmr/_cache/` |
-| Isolated runners' images | In the engine, as `helmr-runner:<version>-<hash>` |
-| Isolated runners' container output | `~/Library/Logs/actions.runner.<owner>-<repo>.<name>/container.log` |
-| Launch agents | `~/Library/LaunchAgents/actions.runner.<owner>-<repo>.<name>.plist` |
+| The runner ids Helmr issued for an isolated runner | `~/.helmr/<owner>-<repo>/issued-runner-ids.json` |
+| Isolated runners' images | In the engine, as `helmr-runner:<version>-<hash>`. Built from a folder in `~/.helmr/_image/`, deleted after the build. |
+| Isolated runners' container output | `~/Library/Logs/actions.runner.<owner>-<repo>.<name>/container.log`, and the container before in `container.previous.log` |
+| Launch agents, for runners on this Mac | `~/Library/LaunchAgents/actions.runner.<owner>-<repo>.<name>.plist` |
 | Service logs | `~/Library/Logs/actions.runner.<owner>-<repo>.<name>/` |
 | History | `~/Library/Application Support/Helmr/history.json` |
 | A pasted token | Your login keychain. Never in a file or in settings. |
@@ -168,14 +175,21 @@ An isolated runner's line adds `Linux`: `runs-on: [self-hosted, Linux, your-repo
 Helmr only touches runners it set up itself. A runner you installed with `svc.sh` keeps
 running untouched; setup refuses to reuse its service name.
 
+Every 6 hours Helmr asks GitHub for the latest runner release for Linux, and builds a new image
+when there is one. The waiting container keeps its image; the next one uses the new image. Helmr
+deletes a `helmr-runner` image once no runner and no container uses it.
+
 ## Removing a runner or Helmr
 
 Remove a runner with the trash icon on its page in the panel. Helmr stops it, removes its
 registration from GitHub and, if you choose, deletes its folder. For an isolated runner it also
-stops and deletes its containers, and deletes the image if no other runner uses it.
+stops and deletes its containers, even one running a job, deletes the image if no other runner
+uses it, and deletes its logs along with its folder.
 
 To remove Helmr, remove each runner first, then quit Helmr from Settings, About, and delete
-the app. Quitting Helmr alone leaves your runners running. What stays behind, if you want it
+the app. Quitting Helmr, or deleting it, does not remove your runners. A runner on this Mac
+keeps running from its launch agent. An isolated runner's waiting container stays and can take
+one more job; no new container starts until Helmr runs again. What stays behind, if you want it
 gone: `~/.helmr/`, `~/Library/Application Support/Helmr/`, the runners' folders in
 `~/Library/Logs/`, `defaults delete app.helmr.Helmr`, the `app.helmr.token` Keychain item
 if you pasted a token, and, in your container engine, images named `helmr-runner` and containers
@@ -183,7 +197,7 @@ whose names start with `helmr-`.
 
 ## Contributing
 
-See [DEVELOPMENT.md](DEVELOPMENT.md) for building, running the tests and the project layout.
+See [DEVELOPMENT.md](DEVELOPMENT.md) for building, running the tests and making a release.
 
 ## Security
 

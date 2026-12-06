@@ -20,18 +20,26 @@ Only the latest release gets security fixes. Update by installing the newest rel
 
 In scope, for example:
 
-- Helmr leaking a GitHub token: into a file, a log, a process's command line, or settings.
-- Helmr registering or running a runner for a public repository, or for a repository you did
-  not choose.
-- Helmr stopping, changing or removing a runner or launch agent it did not set up.
+- Helmr leaking a GitHub token or a runner's just-in-time configuration: into a file, a log, a
+  process's command line, settings, or a container's environment beyond the one job it is for.
+- Helmr registering or running a runner on this Mac for a public repository, or any runner for
+  a repository you did not choose.
+- An isolated runner's container getting at your files, your Keychain, Helmr's token or another
+  job. Helmr mounts nothing from your Mac into it and passes it only the configuration for one
+  job.
+- Helmr stopping, changing or removing a runner, launch agent, container or image it did not
+  set up.
 - Anything in this repository's workflows that lets a pull request reach secrets or write
   access.
 
 Out of scope:
 
-- What a workflow does on your runner once it runs: a self-hosted runner runs your
-  repository's jobs as you, by design. That is why Helmr only allows private repositories.
+- What a workflow does on a runner on this Mac once it runs: a self-hosted runner runs your
+  repository's jobs as you, by design. That is why a runner on this Mac refuses public
+  repositories.
+- Escapes from the container engine's own isolation; report those to Apple, Docker or the
+  Colima project.
+- What a job does with your network or the internet: an isolated runner's containers can reach
+  both.
 - Vulnerabilities in GitHub's [actions/runner](https://github.com/actions/runner) itself;
   report those to GitHub.
-- The first-open warning from macOS: releases are signed ad hoc and not notarized, as the
-  README explains.

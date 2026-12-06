@@ -158,7 +158,7 @@ FORM: macOS desktop at night, brief-pinned (native, quiet Mac app page); no seed
         <ol class="steps">
           <li><strong>Connect GitHub</strong> with the GitHub CLI you already use, or a fine-grained token.</li>
           <li><strong>Choose where jobs run:</strong> on this Mac, or isolated, in a fresh Linux container on the engine you have.</li>
-          <li><strong>Choose a repository.</strong> Helmr downloads the runner, checks its SHA-256, registers it and starts it.</li>
+          <li><strong>Choose a repository.</strong> Helmr downloads the runner, checks its SHA-256, registers it and starts it. For an isolated runner it first builds the runner’s image and shows each step.</li>
           <li><strong>Put one line in your workflow.</strong>
             <pre class="code"><code><span class="code-key">runs-on:</span> [self-hosted, widget]</code></pre>
           </li>
