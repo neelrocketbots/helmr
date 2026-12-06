@@ -121,6 +121,8 @@ public actor IsolatedSupervisor: RunnerSupervising {
     private var preparingReason: String?
     /// The furthest the current preparation's image build has reported.
     private var building: BuildProgress?
+    /// When the last wake asked for by a build step is due, so steps are published at most once a second.
+    private var buildWakeAt: Date?
     private var releaseCheckedAt: Date?
     private var attention: (kind: AttentionKind, message: String)?
     /// A problem that clears by itself, such as GitHub out of reach.
@@ -662,7 +664,19 @@ public actor IsolatedSupervisor: RunnerSupervising {
     private func buildReached(_ progress: BuildProgress) {
         guard preparing != nil, progress.isPast(building) else { return }
         building = progress
+        let before = preparingReason
         preparingSays(Self.buildingReason(progress))
+        if preparingReason != before { publishBuildStep() }
+    }
+
+    /// Asks the fleet to look, so the runner page shows a new build step within a second, and at
+    /// most once a second: a wake still to come shows the latest step anyway.
+    private func publishBuildStep() {
+        let current = now()
+        if let due = buildWakeAt, due > current { return }
+        let at = max(current, (buildWakeAt ?? .distantPast).addingTimeInterval(1))
+        buildWakeAt = at
+        wake(at.timeIntervalSince(current))
     }
 
     /// What the runner page says while the image builds.

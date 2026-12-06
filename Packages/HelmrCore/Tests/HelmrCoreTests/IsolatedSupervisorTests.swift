@@ -561,6 +561,29 @@ private extension RunnerState {
     #expect(snapshot.state == .connecting)
 }
 
+/// A build step reaches the panel within a second, not at the next check: each step change asks
+/// the fleet to look, at most once a second.
+@Test(.timeLimit(.minutes(1))) func aBuildStepIsPublishedPromptlyAndAtMostOnceASecond() async throws {
+    let rig = Rig()
+    let gate = Gate()
+    rig.engine.buildGate = gate
+    rig.engine.buildProgress = [BuildProgress(step: 1, total: 5), BuildProgress(step: 2, total: 5),
+                                BuildProgress(step: 3, total: 5)]
+    rig.engine.lateBuildProgress = [BuildProgress(step: 4, total: 5)]
+    let supervisor = rig.supervisor()
+    _ = await supervisor.tick()
+    await gate.reached()
+    #expect(await until { await supervisor.tick().state == .preparing("Building the runner image: step 3 of 5.") })
+    // The first step now, the next two together a second later.
+    #expect(rig.wakes.all == [0, 1])
+
+    rig.clock.advance(5)
+    gate.open()
+    #expect(await until { rig.wakes.all.count >= 3 })
+    #expect(rig.wakes.all.prefix(3) == [0, 1, 0])
+    #expect(await rig.launched(supervisor).state == .connecting)
+}
+
 @Test(.timeLimit(.minutes(1))) func theExportSaysTheImageIsFinishing() async throws {
     let rig = Rig()
     let gate = Gate()
