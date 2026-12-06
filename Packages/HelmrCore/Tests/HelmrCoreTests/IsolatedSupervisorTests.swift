@@ -962,3 +962,24 @@ private func settled(_ rig: Rig, _ supervisor: IsolatedSupervisor) async -> Snap
     #expect(rig.engine.calls.filter { $0 == "start" }.count == 4) // not a fifth time
     #expect(rig.engine.live.isEmpty)
 }
+
+// MARK: Quitting
+
+@Test(.timeLimit(.minutes(1))) func detachingOnQuitLeavesTheContainersRunning() async throws {
+    let rig = Rig()
+    try await rig.engine.buildImage(tag: rig.image.tag, context: URL(fileURLWithPath: "/x"), arguments: [:])
+    rig.engine.adopt(ContainerInfo(id: "busy", labels: [ContainerLabels.runner: rig.config.serviceLabel,
+                                                        ContainerLabels.runnerID: "7"], state: .running))
+    rig.github.runnerResult = .success(RemoteRunner(id: 7, name: "Mac-site", isOnline: true, busy: true))
+    let supervisor = rig.supervisor()
+    _ = await rig.launched(supervisor)
+    let follow = try #require(rig.engine.attachment("busy"))
+
+    supervisor.detachAll() // synchronous: applicationWillTerminate cannot wait
+    #expect(follow.detached)
+    _ = await supervisor.tick(forceRemote: true) // the end of the CLI is not taken for the container's
+    #expect(rig.engine.live.map(\.id) == ["busy"])
+    #expect(rig.engine.calls.filter { $0.hasPrefix("stop ") || $0.hasPrefix("delete ") || $0.hasPrefix("run ") }.isEmpty)
+    #expect(rig.engine.calls.filter { $0 == "follow busy" }.count == 1) // nor followed again
+    #expect(rig.github.deleted.isEmpty)
+}

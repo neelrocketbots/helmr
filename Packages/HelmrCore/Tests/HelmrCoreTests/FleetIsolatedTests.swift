@@ -59,3 +59,31 @@ private func until(_ condition: () async -> Bool) async {
     #expect(try await fleet.remove(site.serviceLabel, deleteFolder: false) == .deregistered)
     #expect(engine.all.isEmpty && engine.images.isEmpty)
 }
+
+@Test(.timeLimit(.minutes(1))) func quittingDetachesEveryIsolatedRunnersContainer() async throws {
+    let home = FileManager.default.temporaryDirectory.appendingPathComponent("helmr-fleet-iso-\(UUID().uuidString)")
+    defer { try? FileManager.default.removeItem(at: home) }
+    let paths = HelmrPaths(home: home)
+    let site = RunnerConfig(owner: "acme", repo: "site", runnerName: "Mac-site", labels: ["site"],
+                            kind: .isolated(IsolatedSettings(engine: .orbStack)))
+    let widget = RunnerConfig(owner: "acme", repo: "widget", runnerName: "Mac-widget", labels: ["widget"])
+    let hub = FakeGitHub()
+    hub.runnerResult = .success(nil)
+    let engine = FakeContainerEngine(kind: .orbStack)
+    let fleet = Fleet(FleetEnvironment(
+        paths: paths, service: FakeService(), registrar: FakeRegistrar(), history: HistoryStore(fileURL: paths.historyFile),
+        makeGitHub: { $0.slug == site.slug ? hub : FakeGitHub() }, watchEvents: false,
+        makeEngine: { _ in engine }, containerfile: "FROM ubuntu:24.04\n"))
+    await fleet.add(widget, paused: false, watchQueue: false)
+    await fleet.add(site, paused: false, watchQueue: false)
+    await until {
+        await fleet.refresh(site.serviceLabel)
+        return engine.live.count == 1
+    }
+    let attachment = try #require(engine.latest)
+
+    fleet.detachContainers() // synchronous, for applicationWillTerminate
+    #expect(attachment.detached)
+    #expect(engine.live.count == 1) // the container keeps running
+    #expect(!engine.calls.contains { $0.hasPrefix("stop ") || $0.hasPrefix("delete ") })
+}

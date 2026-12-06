@@ -182,7 +182,16 @@ public actor Fleet {
         }
     }
 
+    /// What ends each isolated runner's engine CLIs, reachable without waiting for the actor.
+    private final class Detachers: @unchecked Sendable {
+        private let lock = NSLock()
+        private var byLabel: [String: @Sendable () -> Void] = [:]
+        var all: [@Sendable () -> Void] { lock.withLock { Array(byLabel.values) } }
+        func set(_ label: String, _ detach: (@Sendable () -> Void)?) { lock.withLock { byLabel[label] = detach } }
+    }
+
     private let environment: FleetEnvironment
+    private let detachers = Detachers()
     private var entries: [String: Entry] = [:]
     private var order: [String] = []
     private let subscribers = Subscribers()
@@ -219,12 +228,14 @@ public actor Fleet {
             if environment.watchEvents {
                 feed.onChange { [weak self] in Task { await self?.logChanged(label) } }
             }
-            supervisor = IsolatedSupervisor(
+            let isolated = IsolatedSupervisor(
                 config: config, paths: environment.paths, github: github, engine: environment.makeEngine(settings),
                 images: environment.images, containerfile: environment.containerfile, feed: feed,
                 userStopped: paused, watchQueue: watchQueue,
                 wake: { [weak self] delay in Task { await self?.checkSoon(label, after: delay) } },
                 now: environment.now)
+            detachers.set(label) { isolated.detachAll() }
+            supervisor = isolated
             log = .console(feed)
         }
         entries[label] = Entry(
@@ -447,6 +458,13 @@ public actor Fleet {
         await refresh(label)
     }
 
+    /// Helmr is quitting: ends the engine CLIs Helmr reads isolated runners' containers through,
+    /// so none outlives Helmr. No container is stopped: a relaunched Helmr finds them again.
+    /// Synchronous and callable from any thread, for `applicationWillTerminate`.
+    public nonisolated func detachContainers() {
+        for detach in detachers.all { detach() }
+    }
+
     public func resume(_ label: String) async throws {
         guard let entry = entries[label] else { return }
         try await entry.supervisor.start()
@@ -479,6 +497,7 @@ public actor Fleet {
             throw error
         }
         entry.cancelWatchers()
+        detachers.set(label, nil)
         entries[label] = nil
         order.removeAll { $0 == label }
         environment.history.forget(label)

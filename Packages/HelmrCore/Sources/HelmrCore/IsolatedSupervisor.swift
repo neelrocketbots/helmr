@@ -77,7 +77,12 @@ public actor IsolatedSupervisor: RunnerSupervising {
     private var remote: RemoteResult = .notAsked
     private var forkPolicy: ForkApprovalPolicy?
     private var reconciled = false
-    private var running: Running?
+    private var running: Running? {
+        didSet { live.set(running?.attachment) }
+    }
+    /// The current container's engine CLI, reachable without waiting for the actor, so quitting
+    /// Helmr can end it at once.
+    private let live = LiveAttachment()
     /// Containers whose engine CLI ended, with its exit code, waiting for the next tick. `confirmed`:
     /// the engine said the container itself ended.
     private var ended: [(id: String, code: Int32?, confirmed: Bool)] = []
@@ -178,7 +183,7 @@ public actor IsolatedSupervisor: RunnerSupervising {
     }
 
     private func run(forceRemote: Bool) async -> Snapshot {
-        if intent.removed || !turn.take() { return currentSnapshot() }
+        if intent.removed || live.isClosed || !turn.take() { return currentSnapshot() }
         defer { turn.release() }
         let current = now()
         noteJobStart(at: current)
@@ -304,6 +309,8 @@ public actor IsolatedSupervisor: RunnerSupervising {
     }
 
     private func finishEndedContainers() async {
+        // Helmr is quitting: a CLI it ended says nothing about the container.
+        guard !live.isClosed else { return }
         while !ended.isEmpty {
             var (id, code, confirmed) = ended.removeFirst()
             guard let finished = running, finished.id == id else { continue }
@@ -501,6 +508,7 @@ public actor IsolatedSupervisor: RunnerSupervising {
         let feed = feed
         let engine = engine
         let pause = pause
+        let live = live
         return Task { [weak self] in
             let reader = Task { for await line in attachment.lines { feed.append(line) } }
             var code: Int32?
@@ -512,7 +520,7 @@ public actor IsolatedSupervisor: RunnerSupervising {
                 // Only a container that is gone or has exited has ended.
                 while true {
                     await pause(Self.reattachPoll)
-                    if Task.isCancelled {
+                    if Task.isCancelled || live.isClosed {
                         confirmed = false
                         attachment.detach()
                         break
@@ -714,6 +722,13 @@ public actor IsolatedSupervisor: RunnerSupervising {
 
     // MARK: User actions
 
+    /// Helmr is quitting: ends the engine CLI Helmr reads the container through, without stopping
+    /// the container, which a relaunched Helmr finds again. The runner does nothing more afterwards.
+    /// Synchronous, so `applicationWillTerminate` can call it.
+    public nonisolated func detachAll() {
+        live.detachAll()
+    }
+
     public func credentialChanged() async {
         guard !intent.removed else { return }
         await turn.acquire()
@@ -810,5 +825,31 @@ public extension HelmrPaths {
     /// The runner ids Helmr issued for an isolated runner, so a relaunched Helmr still knows them.
     func issuedRunnerIDs(_ config: RunnerConfig) -> URL {
         runnerRoot(config).appendingPathComponent("issued-runner-ids.json")
+    }
+}
+
+/// The engine CLI an isolated runner reads its current container through. Once closed, every CLI
+/// set is ended at once.
+final class LiveAttachment: @unchecked Sendable {
+    private let lock = NSLock()
+    private var current: (any ContainerAttachment)?
+    private var closed = false
+
+    var isClosed: Bool { lock.withLock { closed } }
+
+    func set(_ attachment: (any ContainerAttachment)?) {
+        let detachNow = lock.withLock { () -> (any ContainerAttachment)? in
+            current = attachment
+            return closed ? attachment : nil
+        }
+        detachNow?.detach()
+    }
+
+    func detachAll() {
+        let attachment = lock.withLock { () -> (any ContainerAttachment)? in
+            closed = true
+            return current
+        }
+        attachment?.detach()
     }
 }
