@@ -40,7 +40,8 @@ public struct AppleContainerEngine: ContainerEngine {
     }
 
     static func buildArguments(tag: String, context: URL, arguments: [String: String]) -> [String] {
-        var result = ["build", "--tag", tag, "--file", context.appendingPathComponent("Containerfile").path]
+        // Plain progress: one line per event, steps as `#7 [3/5] RUN …`, read for the build's progress.
+        var result = ["build", "--progress", "plain", "--tag", tag, "--file", context.appendingPathComponent("Containerfile").path]
         for (key, value) in arguments.sorted(by: { $0.key < $1.key }) {
             result += ["--build-arg", "\(key)=\(value)"]
         }
@@ -151,8 +152,12 @@ public struct AppleContainerEngine: ContainerEngine {
         return result.exitCode == 0
     }
 
-    public func buildImage(tag: String, context: URL, arguments: [String: String]) async throws {
-        _ = try await call(Self.buildArguments(tag: tag, context: context, arguments: arguments), timeout: 1800)
+    /// Read line by line as it runs, so its steps are known before it ends.
+    public func buildImage(tag: String, context: URL, arguments: [String: String],
+                           progress: @escaping @Sendable (BuildProgress) -> Void) async throws {
+        let build = try launcher.launch(executable, Self.buildArguments(tag: tag, context: context, arguments: arguments),
+                                        environment: [:])
+        try await BuildStream.run(build, timeout: 1800, what: "build --tag", progress: progress)
     }
 
     /// An image already gone, deleted by another runner meanwhile, is not a failure. container

@@ -52,6 +52,8 @@ private struct CandidateAccount: GitHubAccountAPI {
     var isolatedGate: Gate?
     /// Thrown by an isolated setup after its gate, when set.
     var isolatedError: (any Error)?
+    /// What an isolated setup's image build reports, before its gate.
+    var isolatedProgress: [BuildProgress] = []
     /// When set, looking for engines waits at it.
     var detectGate: Gate?
     let detectCalls = DetectCounter()
@@ -92,10 +94,11 @@ private struct CandidateAccount: GitHubAccountAPI {
                 if detectCalls.count > 1 { try? await detectGate?.pass() }
                 return engines
             },
-            runIsolatedSetup: { @MainActor [weak self] config, progress in
+            runIsolatedSetup: { @MainActor [weak self] config, progress, building in
                 guard let self else { return nil }
                 self.isolatedCalls.append(config)
                 progress(.buildingImage)
+                for step in self.isolatedProgress { building(step) }
                 if let gate = self.isolatedGate { try? await gate.pass() }
                 if let error = self.isolatedError { throw error }
                 return try self.isolatedAnswer.get()
@@ -574,6 +577,43 @@ private struct CandidateAccount: GitHubAccountAPI {
     await running
     #expect(model.stage == .choose)
     #expect(rig.added.isEmpty)
+}
+
+@MainActor @Test(.timeLimit(.minutes(1))) func theChecklistSaysTheImageBuildsStep() async {
+    let rig = SetupRig()
+    let gate = Gate()
+    rig.isolatedGate = gate
+    rig.isolatedProgress = [BuildProgress(step: 1, total: 5), BuildProgress(step: 3, total: 5)]
+    let model = rig.model()
+    await model.connect()
+    model.runnerType = .isolated
+    await model.continueToNext()
+    await model.continueToNext()
+    async let running: Void = model.addRunner()
+    await gate.reached()
+    let expected = StepRow(title: "Building the runner image: step 3 of 5…", state: .current, progress: 0.6)
+    var polls = 0
+    while model.currentChecklist[2] != expected, polls < 10_000 {
+        polls += 1
+        await Task.yield()
+    }
+    #expect(model.currentChecklist[2] == expected)
+    gate.open()
+    await running
+    #expect(model.stage == .done)
+}
+
+@MainActor @Test func theBuildRowSaysTheStepOnlyWhileItBuilds() {
+    let step = BuildProgress(step: 3, total: 5)
+    // No step known yet: the first build's sentence.
+    #expect(SetupModel.isolatedChecklist(current: .buildingImage)[2]
+        == StepRow(title: "Building the runner image. The first build takes a few minutes…", state: .current))
+    #expect(SetupModel.isolatedChecklist(current: .buildingImage, building: step)[2]
+        == StepRow(title: "Building the runner image: step 3 of 5…", state: .current, progress: 0.6))
+    #expect(SetupModel.isolatedChecklist(current: .startingContainer, building: step)[2]
+        == StepRow(title: "Runner image ready", state: .done))
+    #expect(SetupModel.isolatedChecklist(current: .startingEngine, building: step)[2]
+        == StepRow(title: "Build the runner image", state: .waiting))
 }
 
 

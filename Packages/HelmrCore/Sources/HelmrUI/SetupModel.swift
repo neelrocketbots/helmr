@@ -46,8 +46,10 @@ public struct RepoChoice: Identifiable, Equatable, Sendable {
     public var onSignedIn: () async -> Void
     /// The engines on this Mac, for the Engine step.
     public var detectEngines: @Sendable () async -> [EngineStatus]
-    /// Runs the setup of an isolated runner. Returns a public repository's fork approval policy.
-    public var runIsolatedSetup: @Sendable (RunnerConfig, @escaping @Sendable (IsolatedSetup.Step) -> Void) async throws
+    /// Runs the setup of an isolated runner, reporting each step and the image build's progress.
+    /// Returns a public repository's fork approval policy.
+    public var runIsolatedSetup: @Sendable (RunnerConfig, @escaping @Sendable (IsolatedSetup.Step) -> Void,
+                                            @escaping @Sendable (BuildProgress) -> Void) async throws
         -> ForkApprovalPolicy?
     /// This Mac's CPUs and memory in GB: the most a container can be given.
     public var machineCPUs: Int
@@ -60,8 +62,9 @@ public struct RepoChoice: Identifiable, Equatable, Sendable {
                 onAdded: @escaping (RunnerConfig) async -> Void,
                 onSignedIn: @escaping () async -> Void = {},
                 detectEngines: @escaping @Sendable () async -> [EngineStatus] = { [] },
-                runIsolatedSetup: @escaping @Sendable (RunnerConfig, @escaping @Sendable (IsolatedSetup.Step) -> Void)
-                    async throws -> ForkApprovalPolicy? = { _, _ in nil },
+                runIsolatedSetup: @escaping @Sendable (RunnerConfig, @escaping @Sendable (IsolatedSetup.Step) -> Void,
+                                                       @escaping @Sendable (BuildProgress) -> Void)
+                    async throws -> ForkApprovalPolicy? = { _, _, _ in nil },
                 machineCPUs: Int = ProcessInfo.processInfo.activeProcessorCount,
                 machineMemoryGB: Int = Int(ProcessInfo.processInfo.physicalMemory / 1_073_741_824)) {
         self.detectEngines = detectEngines
@@ -150,6 +153,8 @@ public final class SetupModel {
     public var memoryGB = IsolatedSettings.defaultMemoryGB
     /// The isolated setup's step while the stage is `working`.
     public private(set) var isolatedStep: IsolatedSetup.Step?
+    /// How far the isolated setup's image build has got, once it says.
+    public private(set) var buildProgress: BuildProgress?
     /// For a public repository just set up: which fork pull requests need approval.
     public private(set) var forkPolicy: ForkApprovalPolicy?
     public var selectedID: String? {
@@ -417,6 +422,7 @@ public final class SetupModel {
         stage = .working
         step = nil
         isolatedStep = nil
+        buildProgress = nil
         forkPolicy = nil
         added = nil
         attempted = config
@@ -430,9 +436,11 @@ public final class SetupModel {
                 }
                 return
             }
-            let policy = try await runIsolatedSetup(config) { step in
+            let policy = try await runIsolatedSetup(config, { step in
                 Task { @MainActor in self?.isolatedStep = step }
-            }
+            }, { progress in
+                Task { @MainActor in self?.buildReached(progress) }
+            })
             await MainActor.run { self?.forkPolicy = policy }
         }
         running = task
@@ -462,6 +470,14 @@ public final class SetupModel {
         running = nil
         step = nil
         isolatedStep = nil
+        buildProgress = nil
+    }
+
+    /// Steps arrive on tasks of their own, maybe out of order: only a higher one counts, and only
+    /// while setup works.
+    private func buildReached(_ progress: BuildProgress) {
+        guard stage == .working, progress.step > (buildProgress?.step ?? 0) else { return }
+        buildProgress = progress
     }
 
     /// Cancels a running setup. The stage returns to `choose` once it has cleaned up.
@@ -488,11 +504,14 @@ public struct StepRow: Identifiable, Equatable {
     public enum State { case done, current, waiting }
     public var title: String
     public var state: State
+    /// How much of a step under way is done, from 0 to 1, when it says.
+    public var progress: Double?
     public var id: String { title }
 
-    public init(title: String, state: State) {
+    public init(title: String, state: State, progress: Double? = nil) {
         self.title = title
         self.state = state
+        self.progress = progress
     }
 }
 
@@ -517,19 +536,27 @@ public extension SetupModel {
         (.confirming, "GitHub sees the runner", "Waiting for GitHub to see it…", "Wait for GitHub to see it"),
     ]
 
-    /// The checklist of an isolated runner's setup.
-    static func isolatedChecklist(current: IsolatedSetup.Step?) -> [StepRow] {
+    /// The checklist of an isolated runner's setup. While the image builds, its row says the
+    /// step the build has reached, once it says one.
+    static func isolatedChecklist(current: IsolatedSetup.Step?, building: BuildProgress? = nil) -> [StepRow] {
         let position = current?.rawValue ?? 0
         return isolatedWording.map { item in
             if item.step.rawValue < position { return StepRow(title: item.done, state: .done) }
-            if item.step.rawValue == position { return StepRow(title: item.current, state: .current) }
+            if item.step.rawValue == position {
+                if item.step == .buildingImage, let building {
+                    return StepRow(title: "Building the runner image: \(building.summary)…", state: .current,
+                                   progress: building.fraction)
+                }
+                return StepRow(title: item.current, state: .current)
+            }
             return StepRow(title: item.waiting, state: .waiting)
         }
     }
 
     /// The checklist the working page shows.
     var currentChecklist: [StepRow] {
-        attempted?.isolated != nil ? Self.isolatedChecklist(current: isolatedStep) : Self.checklist(current: step)
+        attempted?.isolated != nil ? Self.isolatedChecklist(current: isolatedStep, building: buildProgress)
+            : Self.checklist(current: step)
     }
 
     /// Before the first step is reported, the first line counts as under way.

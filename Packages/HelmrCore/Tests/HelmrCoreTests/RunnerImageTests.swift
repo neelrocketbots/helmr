@@ -73,6 +73,41 @@ private let release = RunnerRelease(version: "2.338.2", assetURL: URL(string: "h
     #expect(engine.builds.count == 1) // it exists now
 }
 
+private final class Heard: @unchecked Sendable {
+    private let lock = NSLock()
+    private var recorded: [Int] = []
+    func add(_ progress: BuildProgress) { lock.withLock { recorded.append(progress.step) } }
+    var steps: [Int] { lock.withLock { recorded } }
+}
+
+@Test(.timeLimit(.minutes(1))) func everyRunnerWaitingOnABuildHearsItsProgress() async throws {
+    let engine = FakeContainerEngine()
+    let gate = Gate()
+    engine.buildGate = gate
+    engine.buildProgress = [BuildProgress(step: 1, total: 7), BuildProgress(step: 3, total: 7)]
+    engine.lateBuildProgress = [BuildProgress(step: 6, total: 7)]
+    let builds = ImageBuilds(contextRoot: FileManager.default.temporaryDirectory.appendingPathComponent("helmr-ib-\(UUID().uuidString)"))
+    let image = RunnerImage(runnerVersion: "2.338.2", containerfile: "FROM x\n")
+    let first = Heard(), second = Heard()
+    async let one: Void = builds.ensure(image, containerfile: "FROM x\n", release: release, on: engine,
+                                        engineKey: "apple-container", progress: first.add)
+    await gate.reached()
+    async let two: Void = builds.ensure(image, containerfile: "FROM x\n", release: release, on: engine,
+                                        engineKey: "apple-container", progress: second.add)
+    var polls = 0
+    while await builds.waitingCount(image, engineKey: "apple-container") < 2, polls < 100_000 {
+        polls += 1
+        await Task.yield()
+    }
+    // A runner that joins hears at once how far the build has got.
+    #expect(second.steps == [3])
+    gate.open()
+    try await one
+    try await two
+    #expect(first.steps == [1, 3, 6])
+    #expect(second.steps == [3, 6])
+}
+
 @Test func aFailedBuildCanBeTriedAgain() async throws {
     let engine = FakeContainerEngine()
     engine.buildError = .command("no space left on device")

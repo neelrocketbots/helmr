@@ -95,7 +95,7 @@ public enum GalleryData {
         GalleryScene(title: "Isolated: waiting for a job", runner: runner(
             "site", .online, history: history.filter { $0.kind != .repaired }, isolated: isolatedSite)),
         GalleryScene(title: "Isolated: building the image", runner: runner(
-            "site", .preparing("Building the runner image. The first build takes a few minutes."),
+            "site", .preparing("Building the runner image: step 3 of 7."),
             details: RunnerDetails(isolated: IsolatedDetails(engine: .colima, dockerContext: "colima")),
             isolated: IsolatedDetails(engine: .colima, dockerContext: "colima"))),
         GalleryScene(title: "Isolated: public, fork approval too weak", runner: runner(

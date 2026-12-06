@@ -493,6 +493,37 @@ private extension RunnerState {
     #expect(rig.github.jitCalls.count == 1)
 }
 
+@Test(.timeLimit(.minutes(1))) func beforeTheBuildSaysAStepThePreparingTextSaysItTakesAWhile() async throws {
+    let rig = Rig()
+    let gate = Gate()
+    rig.engine.buildGate = gate
+    let supervisor = rig.supervisor()
+    _ = await supervisor.tick()
+    await gate.reached()
+    #expect(await supervisor.tick().state == .preparing("Building the runner image. The first build takes a few minutes."))
+    gate.open()
+    #expect(await rig.launched(supervisor).state == .connecting)
+}
+
+@Test(.timeLimit(.minutes(1))) func theBuildsProgressReachesThePreparingText() async throws {
+    let rig = Rig()
+    let gate = Gate()
+    rig.engine.buildGate = gate
+    rig.engine.buildProgress = [BuildProgress(step: 1, total: 5), BuildProgress(step: 3, total: 5)]
+    let supervisor = rig.supervisor()
+    _ = await supervisor.tick()
+    await gate.reached()
+    var state = await supervisor.tick().state
+    let shown = await until {
+        state = await supervisor.tick().state
+        return state == .preparing("Building the runner image: step 3 of 5.")
+    }
+    #expect(shown, "\(state)")
+    gate.open()
+    let snapshot = await rig.launched(supervisor)
+    #expect(snapshot.state == .connecting)
+}
+
 @Test(.timeLimit(.minutes(1))) func aBuildThatEndsAfterRemoveLeavesNoImage() async throws {
     let rig = Rig()
     let gate = Gate()

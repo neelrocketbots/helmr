@@ -265,7 +265,14 @@ public struct SetupView: View {
                     HStack(spacing: 8) {
                         switch row.state {
                         case .done: Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
-                        case .current: ProgressView().controlSize(.small)
+                        case .current:
+                            if let progress = row.progress {
+                                // Brand.accent fills the gauge; it is never text.
+                                ProgressView(value: progress).progressViewStyle(.circular).controlSize(.small)
+                                    .tint(Brand.accent)
+                            } else {
+                                ProgressView().controlSize(.small)
+                            }
                         case .waiting: Image(systemName: "circle").foregroundStyle(.tertiary)
                         }
                         Text(row.title).foregroundStyle(row.state == .waiting ? .secondary : .primary)

@@ -108,6 +108,8 @@ public actor IsolatedSupervisor: RunnerSupervising {
     private var checkReady = false
     private var preparing: Task<Void, Never>?
     private var preparingReason: String?
+    /// The highest step the current preparation's image build has reported.
+    private var buildStep = 0
     private var releaseCheckedAt: Date?
     private var attention: (kind: AttentionKind, message: String)?
     /// A problem that clears by itself, such as GitHub out of reach.
@@ -578,12 +580,17 @@ public actor IsolatedSupervisor: RunnerSupervising {
         guard ready == nil || releaseDue else { return }
         releaseCheckedAt = current
         if ready == nil { preparingReason = "Starting \(settings.engine.displayName)." }
+        buildStep = 0
         let engine = engine, github = github, images = images, containerfile = containerfile
         let engineKey = engineKey
         preparing = Task { [weak self] in
             let report: @Sendable (String) async -> Void = { [weak self] reason in await self?.preparingSays(reason) }
+            let building: @Sendable (BuildProgress) -> Void = { [weak self] progress in
+                Task { await self?.buildReached(progress) }
+            }
             let outcome = await Self.prepare(engine: engine, github: github, images: images,
-                                             containerfile: containerfile, engineKey: engineKey, report: report)
+                                             containerfile: containerfile, engineKey: engineKey, report: report,
+                                             building: building)
             await self?.preparationEnded(outcome)
         }
     }
@@ -592,9 +599,24 @@ public actor IsolatedSupervisor: RunnerSupervising {
         if ready == nil { preparingReason = reason }
     }
 
+    /// Steps arrive on tasks of their own, maybe out of order: only a higher one counts, and none
+    /// once the preparation ended.
+    private func buildReached(_ progress: BuildProgress) {
+        guard preparing != nil, progress.step > buildStep else { return }
+        buildStep = progress.step
+        preparingSays(Self.buildingReason(progress))
+    }
+
+    /// What the runner page says while the image builds.
+    static func buildingReason(_ progress: BuildProgress?) -> String {
+        guard let progress else { return "Building the runner image. The first build takes a few minutes." }
+        return "Building the runner image: \(progress.summary)."
+    }
+
     private static func prepare(engine: any ContainerEngine, github: any GitHubAPI, images: ImageBuilds,
                                 containerfile: String?, engineKey: String,
-                                report: @Sendable (String) async -> Void) async -> Preparation {
+                                report: @Sendable (String) async -> Void,
+                                building: @escaping @Sendable (BuildProgress) -> Void) async -> Preparation {
         let name = engine.kind.displayName
         guard engine.isInstalled() else { return .failed(.engineMissing, "\(name) is not installed on this Mac.") }
         if !(await engine.isRunning()) {
@@ -616,10 +638,11 @@ public actor IsolatedSupervisor: RunnerSupervising {
         }
         let image = RunnerImage(runnerVersion: release.version, containerfile: containerfile)
         if (try? await engine.imageExists(image.tag)) != true {
-            await report("Building the runner image. The first build takes a few minutes.")
+            await report(buildingReason(nil))
         }
         do {
-            try await images.ensure(image, containerfile: containerfile, release: release, on: engine, engineKey: engineKey)
+            try await images.ensure(image, containerfile: containerfile, release: release, on: engine, engineKey: engineKey,
+                                    progress: building)
         } catch {
             return .failed(.imageBuildFailed, "The runner image did not build. "
                 + ((error as? EngineError)?.explanation(engine.kind) ?? String(describing: error)))

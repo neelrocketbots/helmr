@@ -45,22 +45,26 @@ private func engine(_ kind: EngineKind = .colima, context: String = "colima", co
     #expect(launch.environment == spec.environment)
 }
 
-@Test func everyCommandNamesTheContext() async throws {
+@Test(.timeLimit(.minutes(1))) func everyCommandNamesTheContext() async throws {
     let commands = FakeCommands()
     commands.respond = { call in
         if call.arguments.contains("ps") { return CommandResult(exitCode: 0, stdout: "a\nb\n") }
         if call.arguments.contains("inspect") { return CommandResult(exitCode: 0, stdout: inspected) }
         return CommandResult(exitCode: 0)
     }
-    let docker = engine(.dockerDesktop, context: "desktop-linux", commands: commands)
+    let launcher = FakeLauncher()
+    launcher.play = { $0.end(0) }
+    let docker = engine(.dockerDesktop, context: "desktop-linux", commands: commands, launcher: launcher)
     try await docker.buildImage(tag: "t", context: URL(fileURLWithPath: "/ctx"), arguments: ["A": "1"])
     #expect(try await docker.imageExists("t"))
     try await docker.deleteImage("t")
     try await docker.stop("c1")
     try await docker.delete("c1")
     _ = try await docker.containers(labelled: "actions.runner.acme-widget.Mac-widget")
-    #expect(commands.calls.map(\.arguments) == [
+    #expect(launcher.launches.map(\.arguments) == [
         ["--context", "desktop-linux", "build", "--tag", "t", "--file", "/ctx/Containerfile", "--build-arg", "A=1", "/ctx"],
+    ])
+    #expect(commands.calls.map(\.arguments) == [
         ["--context", "desktop-linux", "image", "inspect", "t"],
         ["--context", "desktop-linux", "image", "rm", "t"],
         ["--context", "desktop-linux", "stop", "--time", "10", "c1"],

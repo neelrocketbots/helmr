@@ -179,8 +179,15 @@ public struct DockerEngine: ContainerEngine {
         try await dockerCall(["image", "inspect", tag], timeout: 30).exitCode == 0
     }
 
-    public func buildImage(tag: String, context: URL, arguments: [String: String]) async throws {
-        _ = try await checked(Self.buildArguments(tag: tag, context: context, arguments: arguments), timeout: 1800)
+    /// Read line by line as it runs, so its steps are known before it ends. Plain progress is
+    /// asked for by variable, not with `--progress`: Docker's legacy builder, used when the buildx
+    /// component is missing, refuses that option, ignores the variable, and prints `Step n/m` lines.
+    public func buildImage(tag: String, context: URL, arguments: [String: String],
+                           progress: @escaping @Sendable (BuildProgress) -> Void) async throws {
+        guard let docker else { throw EngineError.notInstalled }
+        let command = ["--context", self.context] + Self.buildArguments(tag: tag, context: context, arguments: arguments)
+        let build = try launcher.launch(docker, command, environment: ["BUILDKIT_PROGRESS": "plain"])
+        try await BuildStream.run(build, timeout: 1800, what: "docker build", progress: progress)
     }
 
     /// An image already gone, deleted by another runner meanwhile, is not a failure.

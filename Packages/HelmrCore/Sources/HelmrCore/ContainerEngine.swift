@@ -109,8 +109,10 @@ public protocol ContainerEngine: Sendable {
     /// by such a machine, or when the engine cannot say.
     func capacity() async -> (cpus: Int, memoryGB: Int)?
     func imageExists(_ tag: String) async throws -> Bool
-    /// Builds `context/Containerfile` as `tag`, with these build arguments.
-    func buildImage(tag: String, context: URL, arguments: [String: String]) async throws
+    /// Builds `context/Containerfile` as `tag`, with these build arguments. `progress` hears each
+    /// step as the build reaches it, from the CLI's output as it runs.
+    func buildImage(tag: String, context: URL, arguments: [String: String],
+                    progress: @escaping @Sendable (BuildProgress) -> Void) async throws
     func deleteImage(_ tag: String) async throws
     /// The images of `repository` on this engine, each as `repository:tag`. Never another
     /// repository's, and never an untagged image.
@@ -129,6 +131,13 @@ public protocol ContainerEngine: Sendable {
     /// Every container Helmr made, for any runner, running or not: those with the label
     /// `app.helmr.runner`, whatever its value.
     func helmrContainers() async throws -> [ContainerInfo]
+}
+
+public extension ContainerEngine {
+    /// Builds without reporting progress.
+    func buildImage(tag: String, context: URL, arguments: [String: String]) async throws {
+        try await buildImage(tag: tag, context: context, arguments: arguments, progress: { _ in })
+    }
 }
 
 /// Image references as engines print them.

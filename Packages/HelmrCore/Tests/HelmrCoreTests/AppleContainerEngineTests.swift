@@ -41,13 +41,14 @@ private func engine(_ commands: FakeCommands = FakeCommands(), launcher: FakeLau
     #expect(launch.environment == ["HELMR_JITCONFIG": "c2VjcmV0LWNyZWRlbnRpYWxz"])
 }
 
-@Test func buildsFromTheContainerfileWithItsArguments() async throws {
-    let commands = FakeCommands()
-    try await engine(commands).buildImage(
+@Test(.timeLimit(.minutes(1))) func buildsFromTheContainerfileWithItsArguments() async throws {
+    let launcher = FakeLauncher()
+    launcher.play = { $0.end(0) }
+    try await engine(launcher: launcher).buildImage(
         tag: "helmr-runner:2.338.2-0123456789ab", context: URL(fileURLWithPath: "/h/.helmr/_image"),
         arguments: ["RUNNER_VERSION": "2.338.2", "RUNNER_SHA256": "9f8e"])
-    #expect(commands.calls.map(\.arguments) == [[
-        "build", "--tag", "helmr-runner:2.338.2-0123456789ab", "--file", "/h/.helmr/_image/Containerfile",
+    #expect(launcher.launches.map(\.arguments) == [[
+        "build", "--progress", "plain", "--tag", "helmr-runner:2.338.2-0123456789ab", "--file", "/h/.helmr/_image/Containerfile",
         "--build-arg", "RUNNER_SHA256=9f8e", "--build-arg", "RUNNER_VERSION=2.338.2", "/h/.helmr/_image",
     ]])
 }

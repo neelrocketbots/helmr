@@ -49,6 +49,21 @@ private func services(_ github: FakeGitHub, _ engine: FakeContainerEngine, _ ste
     #expect(steps.removals == 0)
 }
 
+private final class Progress: @unchecked Sendable {
+    private let lock = NSLock()
+    private var recorded: [BuildProgress] = []
+    func add(_ progress: BuildProgress) { lock.withLock { recorded.append(progress) } }
+    var all: [BuildProgress] { lock.withLock { recorded } }
+}
+
+@Test func setupPassesTheImageBuildsProgressOn() async throws {
+    let github = FakeGitHub(), engine = FakeContainerEngine(kind: .colima), steps = Steps(), progress = Progress()
+    engine.buildProgress = [BuildProgress(step: 2, total: 7), BuildProgress(step: 5, total: 7)]
+    steps.answer([.online])
+    _ = try await IsolatedSetup.run(site, services: services(github, engine, steps), building: progress.add) { _ in }
+    #expect(progress.all.map(\.summary) == ["step 2 of 7", "step 5 of 7"])
+}
+
 @Test func aPublicRepositoryReturnsItsForkPolicy() async throws {
     let github = FakeGitHub(), engine = FakeContainerEngine(kind: .colima), steps = Steps()
     github.repo = .success(RepoInfo(isPrivate: false))

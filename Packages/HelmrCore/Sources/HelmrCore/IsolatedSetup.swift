@@ -61,7 +61,9 @@ public enum IsolatedSetup {
     }
 
     /// Returns the fork pull request approval policy when the repository is public, else nil.
+    /// `building` hears the image build's steps.
     public static func run(_ config: RunnerConfig, services: Services,
+                           building: @escaping @Sendable (BuildProgress) -> Void = { _ in },
                            report: @Sendable (Step) -> Void) async throws -> ForkApprovalPolicy? {
         guard let settings = config.isolated else { throw Failure.engine("This runner is not an isolated runner.") }
         let engine = services.engine
@@ -100,7 +102,7 @@ public enum IsolatedSetup {
         let image = RunnerImage(runnerVersion: release.version, containerfile: containerfile)
         do {
             try await services.images.ensure(image, containerfile: containerfile, release: release, on: engine,
-                                             engineKey: ImageBuilds.engineKey(settings))
+                                             engineKey: ImageBuilds.engineKey(settings), progress: building)
         } catch {
             throw Failure.image("The runner image did not build. "
                 + ((error as? EngineError)?.explanation(settings.engine) ?? String(describing: error)))

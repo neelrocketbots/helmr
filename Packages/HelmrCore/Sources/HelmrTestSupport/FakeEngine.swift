@@ -98,6 +98,10 @@ final class FakeContainerEngine: ContainerEngine, @unchecked Sendable {
     var capacityAnswer: (cpus: Int, memoryGB: Int)?
     /// When set, `buildImage` waits at it.
     var buildGate: Gate?
+    /// What `buildImage` reports, in order, before it waits at `buildGate`.
+    var buildProgress: [BuildProgress] = []
+    /// What `buildImage` reports after it passed `buildGate`.
+    var lateBuildProgress: [BuildProgress] = []
 
     init(kind: EngineKind = .appleContainer) {
         self.kind = kind
@@ -172,10 +176,13 @@ final class FakeContainerEngine: ContainerEngine, @unchecked Sendable {
         return images.contains(tag)
     }
 
-    func buildImage(tag: String, context: URL, arguments: [String: String]) async throws {
+    func buildImage(tag: String, context: URL, arguments: [String: String],
+                    progress: @escaping @Sendable (BuildProgress) -> Void) async throws {
         record("build \(tag)")
         with { $0.builds.append((tag, arguments)) }
+        for step in buildProgress { progress(step) }
         if let buildGate { try await buildGate.pass() }
+        for step in lateBuildProgress { progress(step) }
         if let buildError { throw buildError }
         with { _ = $0.images.insert(tag) }
     }
@@ -286,6 +293,8 @@ final class FakeLauncher: ProcessLaunching, @unchecked Sendable {
     private var made: [FakeAttachment] = []
     var launches: [Launch] { lock.withLock { recorded } }
     var attachments: [FakeAttachment] { lock.withLock { made } }
+    /// Plays each new attachment as it is handed back: its output and its end.
+    var play: (@Sendable (FakeAttachment) -> Void)?
 
     func launch(_ executable: URL, _ arguments: [String], environment: [String: String]) throws -> any ContainerAttachment {
         let attachment = FakeAttachment()
@@ -293,6 +302,7 @@ final class FakeLauncher: ProcessLaunching, @unchecked Sendable {
             recorded.append(Launch(executable: executable.path, arguments: arguments, environment: environment))
             made.append(attachment)
         }
+        play?(attachment)
         return attachment
     }
 }

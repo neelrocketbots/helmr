@@ -163,7 +163,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     }
                 },
                 detectEngines: { await engines.detectAll() },
-                runIsolatedSetup: { config, progress in
+                runIsolatedSetup: { config, progress, building in
                     guard let isolated = config.isolated else { return nil }
                     return try await IsolatedSetup.run(config, services: IsolatedSetup.Services(
                         github: GitHubClient(owner: config.owner, repo: config.repo, transport: transport),
@@ -177,7 +177,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                             return await fleet.statuses().first { $0.config.serviceLabel == config.serviceLabel }
                         },
                         remove: { config in await model.setupRemoved(config) }),
-                        report: progress)
+                        building: building, report: progress)
                 })
         }
 
