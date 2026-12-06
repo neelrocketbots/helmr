@@ -50,6 +50,11 @@ private struct CandidateAccount: GitHubAccountAPI {
     var isolatedAnswer: Result<ForkApprovalPolicy?, IsolatedSetup.Failure> = .success(nil)
     /// When set, an isolated setup waits at it, then answers even if it was cancelled meanwhile.
     var isolatedGate: Gate?
+    /// Thrown by an isolated setup after its gate, when set.
+    var isolatedError: (any Error)?
+    /// When set, looking for engines waits at it.
+    var detectGate: Gate?
+    let detectCalls = DetectCounter()
 
     init() {
         defaults = scratch.make()
@@ -81,12 +86,17 @@ private struct CandidateAccount: GitHubAccountAPI {
             },
             onAdded: { [weak self] in self?.added.append($0) },
             onSignedIn: { [weak self] in self?.signedIn += 1 },
-            detectEngines: { [engines] in engines },
+            detectEngines: { [engines, detectGate, detectCalls] in
+                detectCalls.bump()
+                try? await detectGate?.pass()
+                return engines
+            },
             runIsolatedSetup: { @MainActor [weak self] config, progress in
                 guard let self else { return nil }
                 self.isolatedCalls.append(config)
                 progress(.buildingImage)
                 if let gate = self.isolatedGate { try? await gate.pass() }
+                if let error = self.isolatedError { throw error }
                 return try self.isolatedAnswer.get()
             },
             machineCPUs: 10, machineMemoryGB: 16), startAtChoose: startAtChoose)
@@ -563,6 +573,62 @@ private struct CandidateAccount: GitHubAccountAPI {
     await running
     #expect(model.stage == .choose)
     #expect(rig.added.isEmpty)
+}
+
+
+final class DetectCounter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value = 0
+    func bump() { lock.withLock { value += 1 } }
+    var count: Int { lock.withLock { value } }
+}
+
+struct OddError: Error {}
+
+@MainActor @Test(.timeLimit(.minutes(1))) func anyErrorAfterACancelShowsNoFailure() async {
+    let rig = SetupRig()
+    let gate = Gate()
+    rig.isolatedGate = gate
+    rig.isolatedError = OddError()
+    let model = rig.model()
+    await model.connect()
+    model.runnerType = .isolated
+    await model.continueToNext()
+    await model.continueToNext()
+    async let running: Void = model.addRunner()
+    await gate.reached()
+    model.cancel()
+    await running
+    #expect(model.stage == .choose)
+}
+
+@MainActor @Test(.timeLimit(.minutes(1))) func aSecondContinueWhileLookingForEnginesIsIgnored() async {
+    let rig = SetupRig()
+    let gate = Gate()
+    rig.detectGate = gate
+    let model = rig.model()
+    await model.connect()
+    model.runnerType = .isolated
+    async let first: Void = model.continueToNext()
+    await gate.reached()
+    #expect(model.isDetectingEngines)
+    #expect(!model.canContinue)
+    await model.continueToNext()
+    #expect(rig.detectCalls.count == 1)
+    gate.open()
+    await first
+    #expect(rig.detectCalls.count == 1)
+    #expect(model.page == .engine)
+    #expect(!model.isDetectingEngines)
+}
+
+@MainActor @Test func theEngineAndRepositoryAdvancedDisclosuresAreIndependent() {
+    let model = SetupRig().model()
+    model.engineAdvancedOpen = true
+    #expect(!model.advancedOpen)
+    model.engineAdvancedOpen = false
+    model.advancedOpen = true
+    #expect(!model.engineAdvancedOpen)
 }
 
 @MainActor @Test func aRepositoryWithAnUnreadableStoredRunnerIsNotOfferedAgain() async throws {

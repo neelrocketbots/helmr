@@ -124,6 +124,8 @@ public final class SetupModel {
     public var runnerName = ""
     public var labelsText = ""
     public var advancedOpen = false
+    /// The Engine page's "Advanced: CPUs and memory", separate from the Repository page's.
+    public var engineAdvancedOpen = false
     public private(set) var page: Page = .runnerType
     public var runnerType: RunnerType = .thisMac {
         didSet {
@@ -194,8 +196,8 @@ public final class SetupModel {
 
     public var canContinue: Bool {
         switch page {
-        case .runnerType: true
-        case .engine: chosenEngine != nil && cpus >= 1 && memoryGB >= 1
+        case .runnerType: !isDetectingEngines
+        case .engine: !isDetectingEngines && chosenEngine != nil && cpus >= 1 && memoryGB >= 1
         case .repository: false
         }
     }
@@ -362,7 +364,8 @@ public final class SetupModel {
 
     /// Continue on the Runner type and Engine pages.
     public func continueToNext() async {
-        guard stage == .choose, canContinue else { return }
+        // A second Continue while engines are being looked for must not start a second look.
+        guard stage == .choose, !isDetectingEngines, canContinue else { return }
         switch page {
         case .runnerType:
             guard runnerType == .isolated else {
@@ -452,7 +455,8 @@ public final class SetupModel {
             }
             stage = .failed(failure.explanation)
         } catch {
-            stage = .failed(error.localizedDescription)
+            // Whatever a cancelled setup throws on the way out is not news: the person asked to stop.
+            stage = task.isCancelled ? .choose : .failed(error.localizedDescription)
         }
         running = nil
         step = nil

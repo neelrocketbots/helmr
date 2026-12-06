@@ -16,9 +16,15 @@ public struct SetupView: View {
 
     public var body: some View {
         VStack(alignment: .leading, spacing: 14) {
+            if model.stage != .connect { StepBar(titles: model.stepTitles, current: model.stepIndex) }
             switch model.stage {
             case .connect: connect
-            case .choose: choose
+            case .choose:
+                switch model.page {
+                case .runnerType: runnerType
+                case .engine: engine
+                case .repository: choose
+                }
             case .working: working
             case .done: done
             case .failed(let message): failed(message)
@@ -85,12 +91,99 @@ public struct SetupView: View {
         }
     }
 
+    // MARK: Runner type
+
+    private var runnerType: some View {
+        Group {
+            title("Where should jobs run?")
+            RunnerTypeCard(
+                title: "On this Mac", symbol: "laptopcomputer",
+                text: "macOS jobs, as you, with your tools and Keychain. Private repositories only.",
+                isSelected: model.runnerType == .thisMac) { model.runnerType = .thisMac }
+            RunnerTypeCard(
+                title: "Isolated", symbol: "shippingbox",
+                text: "Linux jobs, each in a fresh container that is deleted afterwards. Public repositories too.",
+                isSelected: model.runnerType == .isolated) { model.runnerType = .isolated }
+            HStack {
+                Spacer()
+                Button("Continue") { Task { await model.continueToNext() } }
+                    .prominentAction()
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(!model.canContinue)
+            }
+        }
+    }
+
+    // MARK: Engine
+
+    private var engine: some View {
+        Group {
+            title("Which engine should run the containers?")
+            note(model.isolationNote)
+            VStack(spacing: 0) {
+                if model.isDetectingEngines {
+                    HStack { ProgressView().controlSize(.small); note("Looking for engines…") }.padding(10)
+                }
+                ForEach(model.engines) { status in
+                    engineRow(status)
+                }
+            }
+            .background(.quinary, in: RoundedRectangle(cornerRadius: 7))
+            if let missing = model.engines.first(where: { $0.availability == .notInstalled }) {
+                Link("How to install \(missing.kind.displayName)", destination: missing.kind.installURL)
+            }
+            note(model.limitsNote)
+            DisclosureGroup("Advanced: CPUs and memory", isExpanded: $model.engineAdvancedOpen) {
+                VStack(alignment: .leading, spacing: 6) {
+                    Stepper("CPUs: \(model.cpus)", value: $model.cpus, in: 1...max(1, model.maxCPUs))
+                    Stepper("Memory: \(model.memoryGB) GB", value: $model.memoryGB, in: 1...max(1, model.maxMemoryGB))
+                    note("Docker Desktop, OrbStack and Colima run containers in one virtual machine. A job gets no more than that machine has.")
+                }
+                .padding(.top, 6)
+            }
+            HStack {
+                Button("Back") { model.goBack() }
+                Spacer()
+                Button("Continue") { Task { await model.continueToNext() } }
+                    .prominentAction()
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(!model.canContinue)
+            }
+        }
+    }
+
+    private func engineRow(_ status: EngineStatus) -> some View {
+        let isSelected = model.engineID == status.kind
+        return Button {
+            if status.choosable { model.engineID = status.kind }
+        } label: {
+            HStack {
+                Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                    .foregroundStyle(isSelected ? AnyShapeStyle(Brand.accentText) : AnyShapeStyle(.tertiary))
+                    .accessibilityHidden(true)
+                Text(status.kind.displayName)
+                Spacer(minLength: 8)
+                Text(status.note).font(.caption).foregroundStyle(.secondary)
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .opacity(status.choosable ? 1 : 0.5)
+        .disabled(!status.choosable)
+        .accessibilityLabel("\(status.kind.displayName), \(status.note)")
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
+    }
+
     // MARK: Choose
 
     private var choose: some View {
         Group {
-            title("Which repository should this Mac run jobs for?")
-            note("Only private repositories you administer can be chosen.")
+            title(model.runnerType == .isolated ? "Which repository should run jobs in containers?"
+                  : "Which repository should this Mac run jobs for?")
+            note(model.runnerType == .isolated ? "Private and public repositories you administer can be chosen."
+                 : "Only private repositories you administer can be chosen.")
             TextField("Search repositories", text: $model.search)
                 .textFieldStyle(.roundedBorder)
             ScrollView {
@@ -117,6 +210,7 @@ public struct SetupView: View {
                 .padding(.top, 6)
             }
             HStack {
+                Button("Back") { model.goBack() }
                 if let login = model.login {
                     note("Signed in as \(login) · \(model.source == .githubCLI ? "GitHub CLI" : "token")")
                 }
@@ -159,7 +253,7 @@ public struct SetupView: View {
         Group {
             title("Setting up \(model.attempted?.repo ?? "the runner")…")
             VStack(alignment: .leading, spacing: 7) {
-                ForEach(SetupModel.checklist(current: model.step)) { row in
+                ForEach(model.currentChecklist) { row in
                     HStack(spacing: 8) {
                         switch row.state {
                         case .done: Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
@@ -196,6 +290,14 @@ public struct SetupView: View {
             }
             .padding(10)
             .background(.quaternary, in: RoundedRectangle(cornerRadius: 7))
+            if let warning = model.forkWarning {
+                Label(warning, systemImage: "exclamationmark.triangle.fill")
+                    .foregroundStyle(.orange)
+                    .fixedSize(horizontal: false, vertical: true)
+                if let repo = model.added {
+                    Link("Open Actions settings on GitHub", destination: repo.repoURL.appendingPathComponent("settings/actions"))
+                }
+            }
             note("Helmr will keep this runner registered and tell you if it ever needs you.")
             HStack {
                 Button("Add Another") { model.addAnother() }
@@ -236,5 +338,63 @@ public struct SetupView: View {
                     .keyboardShortcut(.defaultAction)
             }
         }
+    }
+}
+
+/// The setup's steps, the current one in the accent colour.
+struct StepBar: View {
+    let titles: [String]
+    let current: Int
+
+    var body: some View {
+        HStack(spacing: 6) {
+            ForEach(Array(titles.enumerated()), id: \.offset) { index, title in
+                if index > 0 {
+                    Image(systemName: "chevron.right").font(.caption2).foregroundStyle(.tertiary)
+                        .accessibilityHidden(true)
+                }
+                Text(title)
+                    .font(.caption.weight(index == current ? .semibold : .regular))
+                    .foregroundStyle(index == current ? AnyShapeStyle(Brand.accentText)
+                                     : index < current ? AnyShapeStyle(.secondary) : AnyShapeStyle(.tertiary))
+            }
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Step \(current + 1) of \(titles.count): \(titles[min(current, titles.count - 1)])")
+    }
+}
+
+/// One choice on the Runner type page.
+struct RunnerTypeCard: View {
+    let title: String
+    let symbol: String
+    let text: String
+    let isSelected: Bool
+    let choose: () -> Void
+
+    var body: some View {
+        Button(action: choose) {
+            HStack(alignment: .top, spacing: 10) {
+                Image(systemName: symbol).font(.title2).frame(width: 28)
+                    .foregroundStyle(isSelected ? AnyShapeStyle(Brand.accentText) : AnyShapeStyle(.secondary))
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title).fontWeight(.semibold)
+                    Text(text).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer(minLength: 0)
+                Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                    .foregroundStyle(isSelected ? AnyShapeStyle(Brand.accentText) : AnyShapeStyle(.tertiary))
+                    .accessibilityHidden(true)
+            }
+            .padding(10)
+            .contentShape(Rectangle())
+            .background(.quinary, in: RoundedRectangle(cornerRadius: 7))
+            .overlay(RoundedRectangle(cornerRadius: 7)
+                .strokeBorder(isSelected ? AnyShapeStyle(Brand.accent) : AnyShapeStyle(.clear), lineWidth: 1.5))
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("\(title). \(text)")
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 }
