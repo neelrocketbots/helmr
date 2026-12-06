@@ -15,7 +15,7 @@ import HelmrCore
         .signInAgain: "Sign In to GitHub Again", .retry: "Try Again", .start: "Start Runner",
         .resume: "Resume", .keepAwakeOnBattery: "Keep Awake on Battery Too",
         .explainPublicBlock: "Why Helmr Does This", .checkAgain: "Check Again",
-        .showHistory: "See What Happened", .startEngine(.orbStack): "Start OrbStack",
+        .showHistory: "See What Happened", .startEngine(.dockerDesktop): "Start Docker Desktop",
         .startEngine(.appleContainer): "Start Apple container", .installEngine(.colima): "How to Install",
         .openForkSettings: "Open Settings on GitHub",
     ]

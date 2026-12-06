@@ -30,11 +30,11 @@ private func engine(_ kind: EngineKind = .colima, context: String = "colima", co
 
 @Test func runsInTheNamedContextWithTheConfigurationByNameOnly() async throws {
     let launcher = FakeLauncher()
-    _ = try await engine(.orbStack, context: "orbstack", launcher: launcher).run(spec)
+    _ = try await engine(.dockerDesktop, context: "desktop-linux", launcher: launcher).run(spec)
     let launch = try #require(launcher.launches.first)
     #expect(launch.executable == "/opt/homebrew/bin/docker")
     #expect(launch.arguments == [
-        "--context", "orbstack", "run", "--name", "helmr-acme-widget-1a2b3c4d",
+        "--context", "desktop-linux", "run", "--name", "helmr-acme-widget-1a2b3c4d",
         "--label", "app.helmr.runner=actions.runner.acme-widget.Mac-widget", "--label", "app.helmr.runner-id=23",
         "--cpus", "2", "--memory", "6g", "--init", "--sig-proxy=false", "--pull", "never", "--env", "HELMR_JITCONFIG",
         "helmr-runner:2.338.2-0123456789ab",
@@ -120,17 +120,16 @@ private func engine(_ kind: EngineKind = .colima, context: String = "colima", co
     let commands = FakeCommands()
     commands.respond = { call in CommandResult(exitCode: call.arguments.contains("info") ? 1 : 0) }
     await #expect(throws: EngineError.notRunning("it did not start within two minutes")) {
-        try await engine(.orbStack, context: "orbstack", commands: commands, apps: ["/Applications/OrbStack.app"]).start()
+        try await engine(.dockerDesktop, context: "desktop-linux", commands: commands, apps: ["/Applications/Docker.app"]).start()
     }
 }
 
 @Test func installedMeansTheAppOrColimaAndTheDockerCLI() {
     #expect(engine(.dockerDesktop, apps: ["/Applications/Docker.app"]).isInstalled())
     #expect(!engine(.dockerDesktop, apps: []).isInstalled())
-    #expect(engine(.orbStack, apps: ["/Applications/OrbStack.app"]).isInstalled())
     #expect(engine(.colima).isInstalled())
     #expect(!engine(.colima, colima: nil).isInstalled())
-    let noCLI = DockerEngine(kind: .orbStack, context: "orbstack", docker: nil, colima: nil, commands: FakeCommands(),
+    let noCLI = DockerEngine(kind: .dockerDesktop, context: "desktop-linux", docker: nil, colima: nil, commands: FakeCommands(),
                              launcher: FakeLauncher(), fileExists: { _ in true })
     #expect(!noCLI.isInstalled())
 }
@@ -144,11 +143,10 @@ private func engine(_ kind: EngineKind = .colima, context: String = "colima", co
 }
 
 @Test func theDockerCLIIsFoundWhereEachEngineInstallsIt() {
-    let home = URL(fileURLWithPath: "/Users/someone")
-    #expect(DockerCLI.locate(home: home, isExecutable: { $0 == "/Users/someone/.orbstack/bin/docker" })?.path
-        == "/Users/someone/.orbstack/bin/docker")
-    #expect(DockerCLI.locate(home: home, isExecutable: { _ in true })?.path == "/opt/homebrew/bin/docker")
-    #expect(DockerCLI.locate(home: home, isExecutable: { _ in false }) == nil)
+    let desktop = "/Applications/Docker.app/Contents/Resources/bin/docker"
+    #expect(DockerCLI.locate(isExecutable: { $0 == desktop })?.path == desktop)
+    #expect(DockerCLI.locate(isExecutable: { _ in true })?.path == "/opt/homebrew/bin/docker")
+    #expect(DockerCLI.locate(isExecutable: { _ in false }) == nil)
     #expect(DockerCLI.locateColima(isExecutable: { $0 == "/usr/local/bin/colima" })?.path == "/usr/local/bin/colima")
 }
 
@@ -174,10 +172,10 @@ private func engine(_ kind: EngineKind = .colima, context: String = "colima", co
 
 @Test func followsALogInTheNamedContext() async throws {
     let launcher = FakeLauncher()
-    _ = try await engine(.orbStack, context: "orbstack", launcher: launcher).follow("c1")
+    _ = try await engine(.dockerDesktop, context: "desktop-linux", launcher: launcher).follow("c1")
     let launch = try #require(launcher.launches.first)
     #expect(launch.executable == "/opt/homebrew/bin/docker")
-    #expect(launch.arguments == ["--context", "orbstack", "logs", "--follow", "c1"])
+    #expect(launch.arguments == ["--context", "desktop-linux", "logs", "--follow", "c1"])
 }
 
 @Test func listsOnlyTheTagsOfTheRunnerRepositoryInTheContext() async throws {
@@ -189,9 +187,9 @@ private func engine(_ kind: EngineKind = .colima, context: String = "colima", co
         ubuntu:24.04
 
         """)
-    let tags = try await engine(.orbStack, context: "orbstack", commands: commands).images(repository: "helmr-runner")
+    let tags = try await engine(.dockerDesktop, context: "desktop-linux", commands: commands).images(repository: "helmr-runner")
     #expect(commands.calls.map(\.arguments) == [
-        ["--context", "orbstack", "image", "ls", "helmr-runner", "--format", "{{.Repository}}:{{.Tag}}"],
+        ["--context", "desktop-linux", "image", "ls", "helmr-runner", "--format", "{{.Repository}}:{{.Tag}}"],
     ])
     #expect(tags == ["helmr-runner:2.338.2-0123456789ab", "helmr-runner:2.300.0-0123456789ab"])
 }

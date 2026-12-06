@@ -140,8 +140,7 @@ func rendersTheReadmeScreenshots() async throws {
     let engine = rig.setupModel(engines: [
         EngineStatus(kind: .appleContainer, availability: .ready),
         EngineStatus(kind: .dockerDesktop, availability: .notInstalled, dockerContext: "desktop-linux"),
-        EngineStatus(kind: .orbStack, availability: .notRunning, dockerContext: "orbstack"),
-        EngineStatus(kind: .colima, availability: .ready, dockerContext: "colima"),
+        EngineStatus(kind: .colima, availability: .notRunning, dockerContext: "colima"),
     ])
     await engine.connect()
     engine.runnerType = .isolated

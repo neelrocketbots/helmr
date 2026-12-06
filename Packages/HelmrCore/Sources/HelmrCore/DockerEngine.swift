@@ -1,6 +1,6 @@
 import Foundation
 
-/// Docker Desktop, OrbStack and Colima, through the `docker` CLI and one named Docker context.
+/// Docker Desktop and Colima, through the `docker` CLI and one named Docker context.
 /// They differ only in how they are started and in the context's name. Every container runs in
 /// the engine's one Linux virtual machine.
 public struct DockerEngine: ContainerEngine {
@@ -122,7 +122,6 @@ public struct DockerEngine: ContainerEngine {
         guard docker != nil else { return false }
         return switch kind {
         case .dockerDesktop: fileExists("/Applications/Docker.app")
-        case .orbStack: fileExists("/Applications/OrbStack.app")
         case .colima: colima != nil
         case .appleContainer: false
         }
@@ -152,9 +151,8 @@ public struct DockerEngine: ContainerEngine {
             guard result.exitCode == 0 else {
                 throw EngineError.notRunning(Phrase.clip(result.stderr.trimmingCharacters(in: .whitespacesAndNewlines), limit: 200))
             }
-        case .dockerDesktop, .orbStack:
-            let app = kind == .dockerDesktop ? "Docker" : "OrbStack"
-            _ = try await commands.run(URL(fileURLWithPath: "/usr/bin/open"), ["-g", "-a", app],
+        case .dockerDesktop:
+            _ = try await commands.run(URL(fileURLWithPath: "/usr/bin/open"), ["-g", "-a", "Docker"],
                                        environment: [:], cwd: nil, timeout: 30)
             // The app answers some seconds after it opens.
             for _ in 0..<60 {
@@ -266,13 +264,11 @@ public struct DockerEngine: ContainerEngine {
 
 /// Where the `docker` and `colima` command-line programs are.
 public enum DockerCLI {
-    /// The first `docker` found: Homebrew's, then the ones Docker Desktop and OrbStack install.
-    public static func locate(home: URL, isExecutable: (String) -> Bool = { FileManager.default.isExecutableFile(atPath: $0) }) -> URL? {
+    /// The first `docker` found: Homebrew's, then the one Docker Desktop installs.
+    public static func locate(isExecutable: (String) -> Bool = { FileManager.default.isExecutableFile(atPath: $0) }) -> URL? {
         [
             "/opt/homebrew/bin/docker", "/usr/local/bin/docker",
             "/Applications/Docker.app/Contents/Resources/bin/docker",
-            home.appendingPathComponent(".orbstack/bin/docker").path,
-            "/Applications/OrbStack.app/Contents/MacOS/xbin/docker",
         ].first(where: isExecutable).map { URL(fileURLWithPath: $0) }
     }
 

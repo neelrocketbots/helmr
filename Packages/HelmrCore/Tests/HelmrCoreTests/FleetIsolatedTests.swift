@@ -17,13 +17,13 @@ private func until(_ condition: () async -> Bool) async {
     let paths = HelmrPaths(home: home)
     let history = HistoryStore(fileURL: paths.historyFile)
     let site = RunnerConfig(owner: "acme", repo: "site", runnerName: "Mac-site", labels: ["site"],
-                            kind: .isolated(IsolatedSettings(engine: .orbStack)))
+                            kind: .isolated(IsolatedSettings(engine: .dockerDesktop)))
     let widget = RunnerConfig(owner: "acme", repo: "widget", runnerName: "Mac-widget", labels: ["widget"])
     let siteHub = FakeGitHub()
     siteHub.runnerResult = .success(nil)
     siteHub.currentJobResult = JobLink(name: "build", url: URL(string: "https://github.com/acme/site/actions/runs/1/job/2")!,
                                        runNumber: 1, branch: "main")
-    let engine = FakeContainerEngine(kind: .orbStack)
+    let engine = FakeContainerEngine(kind: .dockerDesktop)
     let service = FakeService()
     let fleet = Fleet(FleetEnvironment(
         paths: paths, service: service, registrar: FakeRegistrar(), history: history,
@@ -65,10 +65,10 @@ private func until(_ condition: () async -> Bool) async {
     defer { try? FileManager.default.removeItem(at: home) }
     let paths = HelmrPaths(home: home)
     let site = RunnerConfig(owner: "acme", repo: "site", runnerName: "Mac-site", labels: ["site"],
-                            kind: .isolated(IsolatedSettings(engine: .orbStack)))
+                            kind: .isolated(IsolatedSettings(engine: .dockerDesktop)))
     let siteHub = FakeGitHub()
     siteHub.runnerResult = .success(nil)
-    let engine = FakeContainerEngine(kind: .orbStack)
+    let engine = FakeContainerEngine(kind: .dockerDesktop)
     let fleet = Fleet(FleetEnvironment(
         paths: paths, service: FakeService(), registrar: FakeRegistrar(), history: HistoryStore(fileURL: paths.historyFile),
         makeGitHub: { _ in siteHub }, watchEvents: true, // the console's lines lead to a check
@@ -97,11 +97,11 @@ private func until(_ condition: () async -> Bool) async {
     defer { try? FileManager.default.removeItem(at: home) }
     let paths = HelmrPaths(home: home)
     let site = RunnerConfig(owner: "acme", repo: "site", runnerName: "Mac-site", labels: ["site"],
-                            kind: .isolated(IsolatedSettings(engine: .orbStack)))
+                            kind: .isolated(IsolatedSettings(engine: .dockerDesktop)))
     let widget = RunnerConfig(owner: "acme", repo: "widget", runnerName: "Mac-widget", labels: ["widget"])
     let hub = FakeGitHub()
     hub.runnerResult = .success(nil)
-    let engine = FakeContainerEngine(kind: .orbStack)
+    let engine = FakeContainerEngine(kind: .dockerDesktop)
     let fleet = Fleet(FleetEnvironment(
         paths: paths, service: FakeService(), registrar: FakeRegistrar(), history: HistoryStore(fileURL: paths.historyFile),
         makeGitHub: { $0.slug == site.slug ? hub : FakeGitHub() }, watchEvents: false,
@@ -126,10 +126,10 @@ private struct ShadowRig {
     let home = FileManager.default.temporaryDirectory.appendingPathComponent("helmr-fleet-shadow-\(UUID().uuidString)")
     let paths: HelmrPaths
     let boxed = RunnerConfig(owner: "acme", repo: "boxed", runnerName: "Mac-boxed", labels: ["boxed"],
-                             kind: .isolated(IsolatedSettings(engine: .orbStack)))
+                             kind: .isolated(IsolatedSettings(engine: .dockerDesktop)))
     let host = RunnerConfig(owner: "acme", repo: "boxed", runnerName: "Mac-boxed", labels: ["boxed"])
     let hub = FakeGitHub()
-    let engine = FakeContainerEngine(kind: .orbStack)
+    let engine = FakeContainerEngine(kind: .dockerDesktop)
     let service = FakeService()
     let fleet: Fleet
 

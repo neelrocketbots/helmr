@@ -118,9 +118,9 @@ public enum GalleryData {
             "site", .needsAttention("Three containers in a row stopped before connecting to GitHub. Not configured."),
             attention: .containerFailing,
             details: RunnerDetails(remote: .missing, logLine: "Not configured.",
-                                   isolated: IsolatedDetails(engine: .orbStack, dockerContext: "orbstack",
+                                   isolated: IsolatedDetails(engine: .dockerDesktop, dockerContext: "desktop-linux",
                                                              containerExitCode: 1)),
-            isolated: IsolatedDetails(engine: .orbStack, dockerContext: "orbstack"))),
+            isolated: IsolatedDetails(engine: .dockerDesktop, dockerContext: "desktop-linux"))),
     ]
 
     static let isolatedSite = IsolatedDetails(

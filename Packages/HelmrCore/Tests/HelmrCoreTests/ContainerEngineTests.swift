@@ -63,7 +63,7 @@ private func collect(_ attachment: any ContainerAttachment) async -> [String] {
 }
 
 @Test func engineErrorsNameTheEngine() {
-    #expect(EngineError.notInstalled.explanation(.orbStack) == "OrbStack is not installed on this Mac.")
+    #expect(EngineError.notInstalled.explanation(.dockerDesktop) == "Docker Desktop is not installed on this Mac.")
     #expect(EngineError.notRunning("").explanation(.colima) == "Colima is not running.")
     #expect(EngineError.notRunning("socket refused").explanation(.dockerDesktop) == "Docker Desktop is not running: socket refused")
     #expect(EngineError.command("no space left").explanation(.appleContainer) == "Apple container refused: no space left")

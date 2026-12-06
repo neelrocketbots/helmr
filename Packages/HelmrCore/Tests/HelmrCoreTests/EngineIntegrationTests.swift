@@ -186,11 +186,10 @@ extension EngineIntegrationTests {
     /// The current Docker context, whichever engine serves it.
     @Test(.enabled(if: ProcessInfo.processInfo.environment["HELMR_DOCKER_TESTS"] == "1"))
     func dockerCurrentContext() async throws {
-        let home = FileManager.default.homeDirectoryForCurrentUser
-        let docker = try #require(DockerCLI.locate(home: home), "no docker CLI found")
+        let docker = try #require(DockerCLI.locate(), "no docker CLI found")
         let current = try await ProcessCommandRunner().run(docker, ["context", "show"], environment: [:], cwd: nil, timeout: 15)
         let context = current.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
-        let kind: EngineKind = context.hasPrefix("colima") ? .colima : context == "orbstack" ? .orbStack : .dockerDesktop
+        let kind: EngineKind = context.hasPrefix("colima") ? .colima : .dockerDesktop
         try await EngineIntegration.exercise(DockerEngine(
             kind: kind, context: context, docker: docker, colima: DockerCLI.locateColima(),
             commands: ProcessCommandRunner(), launcher: ProcessLauncher()))

@@ -168,12 +168,12 @@ private final class Heard: @unchecked Sendable {
     let builds = ImageBuilds(contextRoot: URL(fileURLWithPath: "/unused"))
     #expect(await builds.use("old", runner: "a", engineKey: "colima").isEmpty)
     #expect(await builds.use("old", runner: "b", engineKey: "colima").isEmpty)
-    #expect(await builds.use("old", runner: "c", engineKey: "orbstack").isEmpty)
+    #expect(await builds.use("old", runner: "c", engineKey: "docker-desktop:desktop-linux").isEmpty)
     #expect(await builds.use("new", runner: "a", engineKey: "colima").isEmpty) // b still uses old
     #expect(await builds.use("new", runner: "b", engineKey: "colima") == ["old"])
     #expect(await builds.forget(runner: "a", engineKey: "colima").isEmpty)
     #expect(await builds.forget(runner: "b", engineKey: "colima") == ["new"])
-    #expect(await builds.forget(runner: "c", engineKey: "orbstack") == ["old"])
+    #expect(await builds.forget(runner: "c", engineKey: "docker-desktop:desktop-linux") == ["old"])
     #expect(ImageBuilds.engineKey(IsolatedSettings(engine: .colima, dockerContext: "colima-work")) == "colima:colima-work")
     #expect(ImageBuilds.engineKey(IsolatedSettings(engine: .appleContainer)) == "apple-container")
 }

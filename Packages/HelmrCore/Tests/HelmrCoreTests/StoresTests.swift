@@ -269,6 +269,28 @@ private func storedEntries(_ defaults: UserDefaults, _ key: String) throws -> [[
     #expect(store.unreadableRunnerCount == 3)
 }
 
+/// Development builds could store an isolated runner on OrbStack, which Helmr no longer offers.
+/// That entry alone is unreadable: the runners beside it load, and it stays stored as it was.
+@Test func anIsolatedRunnerOnOrbStackLeavesTheOthersReadable() throws {
+    let (defaults, scratch) = freshDefaults()
+    defer { scratch.discard() }
+    var onColima = boxed
+    onColima.repo = "colima"
+    onColima.kind = .isolated(IsolatedSettings(engine: .colima))
+    let readable = String(decoding: try JSONEncoder().encode(onColima), as: UTF8.self)
+    let orb = #"{"owner":"acme","repo":"orb","runnerName":"Mac-orb","labels":[],"kind":"isolated","#
+        + #""isolated":{"engine":"orbstack","dockerContext":"orbstack","cpus":4,"memoryGB":8}}"#
+    defaults.set(Data("[\(orb),\(readable)]".utf8), forKey: "isolatedRunners")
+    let store = SettingsStore(defaults: defaults)
+
+    #expect(store.runners == [onColima])
+    #expect(store.unreadableRunnerCount == 1)
+    #expect(store.unreadableRunnerSlugs == ["acme-orb"])
+    store.add(widget)
+    store.remove(onColima)
+    #expect(try storedEntries(defaults, "isolatedRunners").map { $0["repo"] as? String } == ["orb"])
+}
+
 // MARK: What Helmr 0.7.0 reads, and one runner per repository
 
 /// Helmr 0.7.0's `RunnerConfig`: its synthesized decoder, which ignores unknown keys.
@@ -300,7 +322,7 @@ private func readByV070(_ defaults: UserDefaults) throws -> [String] {
     #expect(try readByV070(defaults) == ["widget", "gadget"])
     store.add(boxed)
     var bigger = boxed
-    bigger.kind = .isolated(IsolatedSettings(engine: .orbStack, cpus: 2, memoryGB: 4))
+    bigger.kind = .isolated(IsolatedSettings(engine: .dockerDesktop, cpus: 2, memoryGB: 4))
     store.add(bigger)
     store.setPaused(true, bigger)
     store.setRemovalUnfinished(true, bigger)

@@ -102,9 +102,9 @@ final class NetworkProbe: @unchecked Sendable {
     var opened: [URL] = []
     var revealed: [[URL]] = []
     private(set) var fleet: Fleet
-    let engine = FakeContainerEngine(kind: .orbStack)
+    let engine = FakeContainerEngine(kind: .dockerDesktop)
     let site = RunnerConfig(owner: "acme", repo: "site", runnerName: "Mac-site", labels: ["site"],
-                            kind: .isolated(IsolatedSettings(engine: .orbStack)))
+                            kind: .isolated(IsolatedSettings(engine: .dockerDesktop)))
     let widget = RunnerConfig(owner: "acme", repo: "widget", runnerName: "Mac-widget", labels: ["widget"])
     let gadget = RunnerConfig(owner: "acme", repo: "gadget", runnerName: "Mac-widget", labels: ["gadget"])
 

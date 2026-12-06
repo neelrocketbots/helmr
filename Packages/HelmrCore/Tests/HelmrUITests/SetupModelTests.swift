@@ -41,9 +41,8 @@ private struct CandidateAccount: GitHubAccountAPI {
     var signedIn = 0
     let candidates = TokenLog()
     var engines = [
-        EngineStatus(kind: .appleContainer, availability: .needsNewerMacOS),
+        EngineStatus(kind: .appleContainer, availability: .notRunning),
         EngineStatus(kind: .dockerDesktop, availability: .notInstalled, dockerContext: "desktop-linux"),
-        EngineStatus(kind: .orbStack, availability: .notRunning, dockerContext: "orbstack"),
         EngineStatus(kind: .colima, availability: .ready, dockerContext: "colima-work"),
     ]
     var isolatedCalls: [RunnerConfig] = []
@@ -503,12 +502,12 @@ private struct CandidateAccount: GitHubAccountAPI {
     #expect(model.repositories.map(\.note) == ["private", "private", "public"])
     await model.continueToNext()
     #expect(model.page == .engine && model.stepIndex == 1)
-    #expect(model.engines.map(\.choosable) == [false, false, true, true])
+    #expect(model.engines.map(\.choosable) == [true, false, true])
     #expect(model.engineID == .colima) // the one already running
     #expect(model.limitsNote == "Each job gets up to 4 CPUs and 8 GB of memory.")
     model.engineID = .dockerDesktop // not installed: cannot be chosen
     #expect(!model.canContinue)
-    model.engineID = .orbStack
+    model.engineID = .appleContainer // not running: Helmr starts it
     #expect(model.canContinue)
     model.engineID = .colima
     model.cpus = 2
@@ -736,5 +735,5 @@ struct OddError: Error {}
 
 @MainActor @Test func theIsolationNoteSaysWhichEnginesShareAVirtualMachine() {
     let model = SetupRig().model()
-    #expect(model.isolationNote.hasSuffix("On Docker Desktop, OrbStack and Colima the containers share the engine’s virtual machine; on Apple container each one is its own."))
+    #expect(model.isolationNote.hasSuffix("On Docker Desktop and Colima the containers share the engine’s virtual machine; on Apple container each one is its own."))
 }

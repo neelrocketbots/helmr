@@ -202,7 +202,7 @@ final class World {
             }
             return try JSONDecoder().decode([Inspect].self, from: Data(result.stdout.utf8)).first?.configuration.image.reference ?? ""
         default:
-            let docker = try #require(DockerCLI.locate(home: FileManager.default.homeDirectoryForCurrentUser))
+            let docker = try #require(DockerCLI.locate())
             let result = try await commands.run(docker, ["--context", config.isolated!.dockerContext!, "inspect",
                                                          "--format", "{{.Config.Image}}", id],
                                                 environment: [:], cwd: nil, timeout: 30)
@@ -406,7 +406,7 @@ final class Observer: @unchecked Sendable {
         try await EndToEnd.scenario("4 colima", engine: .colima, repositoryKey: "HELMR_E2E_REPO_DOCKER") { world in
             let engine = world.engine
             try #require(engine.isInstalled(), "Colima and the docker CLI must be installed")
-            let docker = try #require(DockerCLI.locate(home: FileManager.default.homeDirectoryForCurrentUser))
+            let docker = try #require(DockerCLI.locate())
             func currentContext() async throws -> String {
                 try await ProcessCommandRunner().run(docker, ["context", "show"], environment: [:], cwd: nil, timeout: 15)
                     .stdout.trimmingCharacters(in: .whitespacesAndNewlines)

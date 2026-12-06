@@ -38,7 +38,7 @@ Setup: choose where jobs run, the engine for an isolated runner, and a repositor
 one line into your workflow.
 
 <img src=".github/images/setup-runner-type-dark.png" alt="The setup window's first step, Where should jobs run? Two cards: On this Mac, for macOS jobs in private repositories, and Isolated, selected, for Linux jobs each in a fresh container, public repositories too." width="440">
-<img src=".github/images/setup-engine-dark.png" alt="The setup window's engine step. It explains what isolation covers, lists Apple container (ready, selected), Docker Desktop (not installed), OrbStack (not running, Helmr starts it) and Colima (ready), and says each job gets up to 4 CPUs and 8 GB of memory." width="440">
+<img src=".github/images/setup-engine-dark.png" alt="The setup window's engine step. It explains what isolation covers, lists Apple container (ready, selected), Docker Desktop (not installed) and Colima (not running, Helmr starts it), and says each job gets up to 4 CPUs and 8 GB of memory." width="440">
 <img src=".github/images/setup-choose-dark.png" alt="The setup window's repository step for a runner on this Mac. Private repositories acme/widget, acme/gadget and acme/docs-site can be chosen; the public acme/website is greyed out as needing an isolated runner. Back and Add Runner buttons are at the bottom." width="440">
 <img src=".github/images/setup-done-dark.png" alt="The setup window when it is done. It says the next widget job will run on this Mac and shows the line runs-on: [self-hosted, widget] with a Copy button." width="440">
 
@@ -78,11 +78,11 @@ Helmr notices each of these and repairs or explains it.
   `SessionCreate`, so jobs can use your login keychain.
 - **Optional keep-awake** while jobs are queued or running.
 - **Isolated runners.** Each job runs in a fresh Linux container on Apple container, Docker
-  Desktop, OrbStack or Colima, from an image Helmr builds on your Mac, and the container is
-  deleted when the job ends. A job cannot see your files, your Keychain or your other jobs. It
-  can reach your network and the internet. On Docker Desktop, OrbStack and Colima the
-  containers share the engine's virtual machine; on Apple container each one is its own. Linux
-  jobs only; up to 4 CPUs and 8 GB per job by default.
+  Desktop or Colima, from an image Helmr builds on your Mac, and the container is deleted when
+  the job ends. A job cannot see your files, your Keychain or your other jobs. It can reach your
+  network and the internet. On Docker Desktop and Colima the containers share the engine's
+  virtual machine; on Apple container each one is its own. Linux jobs only; up to 4 CPUs and
+  8 GB per job by default.
 - **Public repositories only in isolation.** A runner on your Mac refuses a public repository:
   a pull request from a fork could otherwise run any code on your Mac as you. An isolated runner
   may take one, and Helmr warns you when the repository does not require your approval for
@@ -95,9 +95,8 @@ Helmr notices each of these and repairs or explains it.
 - macOS 14 or later on Apple silicon.
 - Admin access to the repositories you want to run jobs for.
 - For isolated runners, one engine: [Apple container](https://github.com/apple/container)
-  (macOS 26 or later), [Docker Desktop](https://www.docker.com/products/docker-desktop/),
-  [OrbStack](https://orbstack.dev) or [Colima](https://github.com/abiosoft/colima). Helmr starts
-  it when a runner needs it.
+  (macOS 26 or later), [Docker Desktop](https://www.docker.com/products/docker-desktop/) or
+  [Colima](https://github.com/abiosoft/colima). Helmr starts it when a runner needs it.
 - Either the [GitHub CLI](https://cli.github.com), signed in with `gh auth login`, or a
   fine-grained personal access token with these permissions on those repositories:
   Administration (read and write), Actions (read) and Metadata (read).
