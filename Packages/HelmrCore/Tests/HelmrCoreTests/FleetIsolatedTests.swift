@@ -184,6 +184,7 @@ private struct ShadowRig {
     // GitHub could not be told.
     let offline = ShadowRig()
     defer { offline.discard() }
+    offline.hub.runnerAnswers = [.success(nil)] // asked whether it is busy: not listed
     offline.hub.runnerResult = .failure(.transport("offline"))
     #expect(await !offline.fleet.cleanUpUnsupervised(offline.boxed))
     #expect(offline.engine.all.isEmpty) // the container went; the next try asks GitHub again
@@ -200,4 +201,25 @@ private struct ShadowRig {
     #expect(await !rig.fleet.cleanUpUnsupervised(rig.boxed))
     #expect(rig.engine.all.count == 2)
     #expect(rig.hub.deleted.isEmpty)
+}
+
+@Test(.timeLimit(.minutes(1))) func anUnsupervisedIsolatedRunnerBusyWithAJobIsLeftForTheNextLaunch() async throws {
+    let rig = ShadowRig()
+    defer { rig.discard() }
+    rig.hub.runnerResult = .success(RemoteRunner(id: 31, name: "Mac-boxed", isOnline: true, busy: true))
+    #expect(await !rig.fleet.cleanUpUnsupervised(rig.boxed))
+    #expect(!rig.engine.calls.contains { $0.hasPrefix("stop ") || $0.hasPrefix("delete ") })
+    #expect(rig.engine.live.count == 1) // the job goes on
+    #expect(rig.hub.deleted.isEmpty)
+
+    // GitHub cannot say whether it is busy: nothing is stopped either.
+    rig.hub.runnerResult = .failure(.transport("offline"))
+    #expect(await !rig.fleet.cleanUpUnsupervised(rig.boxed))
+    #expect(rig.engine.live.count == 1)
+
+    // The job is done: the next try cleans up as before.
+    rig.hub.runnerResult = .success(RemoteRunner(id: 31, name: "Mac-boxed", isOnline: true, busy: false))
+    #expect(await rig.fleet.cleanUpUnsupervised(rig.boxed))
+    #expect(rig.engine.all.isEmpty)
+    #expect(rig.hub.deleted == [31])
 }

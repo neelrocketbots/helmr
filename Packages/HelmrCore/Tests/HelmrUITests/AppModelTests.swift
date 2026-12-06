@@ -672,3 +672,27 @@ import HelmrCore
     #expect(rig.settings.runners == [host])
     #expect(model.runners.map(\.status.config) == [host])
 }
+
+@MainActor @Test func aShadowedIsolatedRunnerBusyWithAJobIsKeptUntilItIsDone() async throws {
+    let rig = ModelRig()
+    let host = RunnerConfig(owner: "acme", repo: "site", runnerName: "Mac-site", labels: ["site"])
+    rig.settings.add(rig.site)
+    rig.defaults.set(try JSONEncoder().encode([host]), forKey: "runners")
+    rig.engine.adopt(ContainerInfo(id: "helmr-acme-site-busy", labels: [ContainerLabels.runner: rig.site.serviceLabel,
+                                                                       ContainerLabels.runnerID: "41"],
+                                   state: .running))
+    rig.github.runnerResult = .success(RemoteRunner(id: 41, name: "Mac-site", isOnline: true, busy: true))
+
+    let model = rig.model()
+    await model.load()
+    await model.cleanUpShadowedRunners()
+    #expect(rig.settings.shadowedIsolatedRunners == [rig.site])
+    #expect(rig.engine.live.count == 1)
+    #expect(rig.github.deleted.isEmpty)
+
+    rig.github.runnerResult = .success(RemoteRunner(id: 41, name: "Mac-site", isOnline: true, busy: false))
+    await model.cleanUpShadowedRunners()
+    #expect(rig.settings.shadowedIsolatedRunners.isEmpty)
+    #expect(rig.engine.all.isEmpty)
+    #expect(rig.github.deleted == [41])
+}

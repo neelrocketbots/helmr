@@ -513,12 +513,20 @@ public actor Fleet {
     /// Helmr 0.7.0 added) uses them, and its supervision is not touched.
     /// True only when GitHub was told (or listed a runner Helmr did not issue) and no container
     /// labelled with the runner is left. Refuses a runner the fleet supervises as isolated.
+    /// Nobody confirmed this removal, so it never stops a job: unless GitHub answers that no
+    /// runner with this name is busy, it touches nothing and returns false, for the next launch.
     public func cleanUpUnsupervised(_ config: RunnerConfig) async -> Bool {
         guard let settings = config.isolated, entries[config.serviceLabel]?.config.isolated == nil else { return false }
+        let github = environment.makeGitHub(config)
+        do {
+            if let listed = try await github.runner(named: config.runnerName), listed.busy { return false }
+        } catch {
+            return false
+        }
         let engine = environment.makeEngine(settings)
         // Never ticked, so it starts nothing; the console stays in memory, off the shared log folder.
         let supervisor = IsolatedSupervisor(
-            config: config, paths: environment.paths, github: environment.makeGitHub(config), engine: engine,
+            config: config, paths: environment.paths, github: github, engine: engine,
             images: environment.images, containerfile: environment.containerfile, feed: ConsoleFeed(),
             userStopped: true, watchQueue: false, now: environment.now)
         guard let outcome = try? await supervisor.remove(deleteFolder: false), outcome != .notTold,
