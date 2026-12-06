@@ -12,6 +12,9 @@ public final class ConsoleFeed: @unchecked Sendable {
     private let file: URL?
     private let previousFile: URL?
     private let now: @Sendable () -> Date
+    /// The current container's lines read so far, and how many of those its log, printed again, still owes.
+    private var linesRead = 0
+    private var skipping = 0
 
     /// `file` nil keeps the output in memory only.
     public init(file: URL? = nil, previousFile: URL? = nil, now: @escaping @Sendable () -> Date = { Date() }) {
@@ -31,6 +34,8 @@ public final class ConsoleFeed: @unchecked Sendable {
     public func begin() {
         lock.withLock {
             current = .empty
+            linesRead = 0
+            skipping = 0
             try? handle?.close()
             handle = nil
             guard let file else { return }
@@ -45,8 +50,19 @@ public final class ConsoleFeed: @unchecked Sendable {
         }
     }
 
+    /// The current container, followed again after its engine CLI ended: the engine prints its log
+    /// again from the start, so as many lines as were read already are skipped.
+    public func rejoin() {
+        lock.withLock { skipping = linesRead }
+    }
+
     public func append(_ line: String) {
         let handler = lock.withLock { () -> (@Sendable () -> Void)? in
+            if skipping > 0 {
+                skipping -= 1
+                return nil
+            }
+            linesRead += 1
             try? handle?.write(contentsOf: Data((line + "\n").utf8))
             var noticed = false
             if let problem = RunnerLogParser.problem(fromConsoleLine: line) {

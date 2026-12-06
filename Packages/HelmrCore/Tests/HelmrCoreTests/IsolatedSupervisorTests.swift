@@ -789,3 +789,73 @@ private func settled(_ rig: Rig, _ supervisor: IsolatedSupervisor) async -> Snap
     #expect(await until { await supervisor.tick().details.isolated?.containerID == "helmr-acme-site-1a2b3c4d" })
     #expect(rig.engine.images == [rig.image.tag]) // its container is gone, and the next one started from the new image
 }
+
+// MARK: Confirming an end
+
+@Test(.timeLimit(.minutes(1))) func aCLIThatEndsWhileItsContainerRunsIsFollowedAgain() async {
+    let rig = Rig()
+    let supervisor = rig.supervisor()
+    let id = "helmr-acme-site-1a2b3c4d"
+    _ = await rig.launched(supervisor)
+    await rig.connect()
+    _ = await supervisor.tick(forceRemote: true)
+    rig.engine.latest?.end(1) // the engine CLI dies; its container waits on
+    #expect(await until {
+        _ = await supervisor.tick()
+        return rig.engine.calls.contains("follow \(id)")
+    })
+    let waiting = await supervisor.tick()
+    #expect(waiting.state == .online)
+    #expect(waiting.details.isolated?.containerID == id)
+    #expect(!rig.engine.calls.contains("delete \(id)") && rig.github.deleted.isEmpty)
+    #expect(rig.engine.runs.count == 1 && rig.engine.live.count == 1)
+
+    // The log is printed again from the start; then the container takes a job.
+    rig.engine.latest?.emit("√ Connected to GitHub")
+    rig.engine.latest?.emit("2026-12-05 10:00:00Z: Listening for Jobs")
+    _ = rig.feed.poll()
+    await rig.runs("build")
+    #expect(rig.feed.poll().events == [.jobStarted("build")]) // read once
+    #expect(await supervisor.tick().state == .busy(job: "build"))
+
+    // It exits for real: the follow ends with 0, and the engine says 3.
+    rig.github.runnerResult = .success(nil)
+    rig.engine.exit(id, code: 3)
+    #expect(await until { await supervisor.tick().details.isolated?.containerExitCode == 3 })
+    #expect(rig.engine.calls.contains("delete \(id)"))
+    #expect(rig.engine.runs.count == 2)
+}
+
+@Test(.timeLimit(.minutes(1))) func anEndTheEngineCannotConfirmIsFinishedAsBefore() async {
+    let rig = Rig()
+    let supervisor = rig.supervisor()
+    let id = "helmr-acme-site-1a2b3c4d"
+    _ = await rig.launched(supervisor)
+    await rig.connect()
+    rig.engine.inspectError = .command("the engine did not answer")
+    rig.github.runnerResult = .success(nil)
+    rig.engine.exit(id, code: 0)
+    #expect(await until { await supervisor.tick().details.isolated?.containerExitCode == 0 })
+    #expect(rig.engine.calls.contains("delete \(id)")) // finished as before, with the CLI's code
+    #expect(!rig.engine.calls.contains("follow \(id)"))
+}
+
+@Test(.timeLimit(.minutes(1))) func aRunningContainerThatCannotBeFollowedAgainIsFoundAgainAsAfterARelaunch() async {
+    let rig = Rig()
+    let supervisor = rig.supervisor()
+    let id = "helmr-acme-site-1a2b3c4d"
+    _ = await rig.launched(supervisor)
+    await rig.connect()
+    _ = await supervisor.tick(forceRemote: true)
+    rig.engine.followError = .command("no such log")
+    rig.engine.latest?.end(1) // the CLI dies, and the waiting container cannot be followed
+    #expect(await until {
+        _ = await supervisor.tick()
+        return rig.engine.runs.count == 2
+    })
+    // GitHub calls it waiting: it is stopped with its registration, and a fresh one waits instead.
+    let calls = rig.engine.calls
+    #expect(calls.contains("follow \(id)") && calls.contains("stop \(id)"))
+    #expect(rig.github.deleted == [101])
+    #expect(rig.engine.live.count == 1)
+}

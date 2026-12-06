@@ -36,6 +36,8 @@ public actor IsolatedSupervisor: RunnerSupervising {
         var jobStartedAt: Date?
         /// Started before Helmr last launched, and found again.
         var adopted: Bool
+        /// The engine CLI Helmr reads the container through: the `run` that started it, or a `follow`.
+        var attachment: any ContainerAttachment
         var watcher: Task<Void, Never>
     }
 
@@ -75,8 +77,9 @@ public actor IsolatedSupervisor: RunnerSupervising {
     private var forkPolicy: ForkApprovalPolicy?
     private var reconciled = false
     private var running: Running?
-    /// Containers whose process ended, with the exit code, waiting for the next tick.
-    private var ended: [(id: String, code: Int32?)] = []
+    /// Containers whose engine CLI ended, with its exit code, waiting for the next tick. `confirmed`:
+    /// the engine said the container itself ended.
+    private var ended: [(id: String, code: Int32?, confirmed: Bool)] = []
     private var lastExitCode: Int32?
     private var failuresInARow = 0
     /// The runner ids Helmr asked GitHub for. Only these are deleted there. Kept on disk too,
@@ -279,15 +282,32 @@ public actor IsolatedSupervisor: RunnerSupervising {
     }
 
     /// Called by a container's watcher when its process ended.
-    private func containerEnded(_ id: String, code: Int32?) {
-        ended.append((id, code))
+    private func containerEnded(_ id: String, code: Int32?, confirmed: Bool) {
+        ended.append((id, code, confirmed))
         wake(0)
     }
 
     private func finishEndedContainers() async {
         while !ended.isEmpty {
-            let (id, code) = ended.removeFirst()
+            var (id, code, confirmed) = ended.removeFirst()
             guard let finished = running, finished.id == id else { continue }
+            if !confirmed {
+                // The CLI ended; the container may not have, and Docker's `logs` reports 0 whatever it exited with.
+                do {
+                    switch try await engine.inspect(id)?.state {
+                    case .running?:
+                        if await followAgain(finished) { continue }
+                        // Not followed: the next check finds it again, as after a relaunch.
+                        running = nil
+                        reconciled = false
+                        continue
+                    case .exited(let exit?)?: code = exit
+                    default: break
+                    }
+                } catch {
+                    passingProblem = "Helmr could not ask whether container \(id) ended: " + engineProblem(error)
+                }
+            }
             running = nil
             lastExitCode = code
             let connected = finished.adopted || feed.snapshot.sessionCreatedAt != nil || finished.jobStartedAt != nil
@@ -344,6 +364,24 @@ public actor IsolatedSupervisor: RunnerSupervising {
         await sweepImages()
     }
 
+    /// Follows the container again: its engine CLI ended, the container did not. false when the
+    /// engine would not follow it.
+    private func followAgain(_ current: Running) async -> Bool {
+        let attachment: any ContainerAttachment
+        do {
+            attachment = try await engine.follow(current.id)
+        } catch {
+            passingProblem = "Helmr cannot follow container \(current.id) and tries again: " + engineProblem(error)
+            return false
+        }
+        feed.rejoin()
+        var next = current
+        next.attachment = attachment
+        next.watcher = watch(current.id, attachment, inspecting: !engine.followEndsWhenContainerExits)
+        running = next
+        return true
+    }
+
     /// Follows a container that runs a job. false when the engine would not follow it.
     private func adopt(_ info: ContainerInfo, runnerID: Int) async -> Bool {
         let attachment: any ContainerAttachment
@@ -361,7 +399,8 @@ public actor IsolatedSupervisor: RunnerSupervising {
         }
         let startedAt = info.labels[ContainerLabels.startedAt].flatMap(Double.init).map(Date.init(timeIntervalSince1970:))
         running = Running(id: info.id, runnerID: runnerID, startedAt: startedAt ?? now(), jobStartedAt: now(),
-                          adopted: true, watcher: watch(info.id, attachment, inspecting: !engine.followEndsWhenContainerExits))
+                          adopted: true, attachment: attachment,
+                          watcher: watch(info.id, attachment, inspecting: !engine.followEndsWhenContainerExits))
         return true
     }
 
@@ -404,7 +443,7 @@ public actor IsolatedSupervisor: RunnerSupervising {
         do {
             let attachment = try await engine.run(spec)
             running = Running(id: name, runnerID: jit.runnerID, startedAt: current, jobStartedAt: nil, adopted: false,
-                              watcher: watch(name, attachment, inspecting: false))
+                              attachment: attachment, watcher: watch(name, attachment, inspecting: false))
             remote = .runner(RemoteRunner(id: jit.runnerID, name: config.runnerName, isOnline: false, busy: false))
             wake(Self.connectTimeout + 1)
         } catch {
@@ -460,7 +499,7 @@ public actor IsolatedSupervisor: RunnerSupervising {
                 code = await attachment.exitCode()
             }
             await reader.value
-            await self?.containerEnded(id, code: code)
+            await self?.containerEnded(id, code: code, confirmed: inspecting)
         }
     }
 

@@ -48,3 +48,22 @@ private final class Counter: @unchecked Sendable {
     func add() { lock.withLock { value += 1 } }
     var count: Int { lock.withLock { value } }
 }
+
+@Test func aContainerFollowedAgainIsNotReadTwice() {
+    let feed = ConsoleFeed()
+    feed.begin()
+    feed.append("2026-12-05 10:00:00Z: Listening for Jobs")
+    feed.append("2026-12-05 10:01:00Z: Running job: build")
+    _ = feed.poll()
+    feed.rejoin() // the engine prints the log again from the start
+    feed.append("2026-12-05 10:00:00Z: Listening for Jobs")
+    feed.append("2026-12-05 10:01:00Z: Running job: build")
+    feed.append("2026-12-05 10:03:00Z: Job build completed with result: Succeeded")
+    let (snapshot, events) = feed.poll()
+    #expect(events == [.jobCompleted("build", result: "Succeeded")])
+    #expect(snapshot.currentJob == nil)
+
+    feed.begin() // a new container skips nothing
+    feed.append("2026-12-05 11:00:00Z: Listening for Jobs")
+    #expect(feed.poll().events == [.listening])
+}

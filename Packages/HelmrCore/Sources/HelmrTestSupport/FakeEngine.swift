@@ -85,6 +85,8 @@ final class FakeContainerEngine: ContainerEngine, @unchecked Sendable {
     var imageListError: EngineError?
     /// When set, `follow` records the call and throws this.
     var followError: EngineError?
+    /// When set, `inspect` throws this.
+    var inspectError: EngineError?
     var capacityAnswer: (cpus: Int, memoryGB: Int)?
     /// When set, `buildImage` waits at it.
     var buildGate: Gate?
@@ -217,6 +219,7 @@ final class FakeContainerEngine: ContainerEngine, @unchecked Sendable {
 
     func inspect(_ id: String) async throws -> ContainerInfo? {
         guard running else { throw EngineError.notRunning("") }
+        if let inspectError { throw inspectError }
         return with { $0.containers[id] }
     }
 
