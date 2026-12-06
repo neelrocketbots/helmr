@@ -46,6 +46,10 @@ private struct CandidateAccount: GitHubAccountAPI {
         EngineStatus(kind: .colima, availability: .ready, dockerContext: "colima-work"),
     ]
     var isolatedCalls: [RunnerConfig] = []
+    /// Whether each isolated setup was asked to fit the limits to the engine.
+    var isolatedFits: [Bool] = []
+    /// What the engine gives containers: an isolated setup asked to fit the limits lowers them to it.
+    var engineCapacity: (cpus: Int, memoryGB: Int)?
     var isolatedAnswer: Result<ForkApprovalPolicy?, IsolatedSetup.Failure> = .success(nil)
     /// When set, an isolated setup waits at it, then answers even if it was cancelled meanwhile.
     var isolatedGate: Gate?
@@ -93,14 +97,21 @@ private struct CandidateAccount: GitHubAccountAPI {
                 if detectCalls.count > 1 { try? await detectGate?.pass() }
                 return engines
             },
-            runIsolatedSetup: { @MainActor [weak self] config, progress, building in
-                guard let self else { return nil }
+            runIsolatedSetup: { @MainActor [weak self] config, fitLimits, progress, building in
+                guard let self else { return IsolatedSetup.Outcome(config: config, forkPolicy: nil) }
                 self.isolatedCalls.append(config)
+                self.isolatedFits.append(fitLimits)
                 progress(.buildingImage)
                 for step in self.isolatedProgress { building(step) }
                 if let gate = self.isolatedGate { try? await gate.pass() }
                 if let error = self.isolatedError { throw error }
-                return try self.isolatedAnswer.get()
+                var fitted = config
+                if fitLimits, let capacity = self.engineCapacity, var settings = config.isolated {
+                    settings.cpus = min(settings.cpus, capacity.cpus)
+                    settings.memoryGB = min(settings.memoryGB, capacity.memoryGB)
+                    fitted.kind = .isolated(settings)
+                }
+                return IsolatedSetup.Outcome(config: fitted, forkPolicy: try self.isolatedAnswer.get())
             },
             machineCPUs: 10, machineMemoryGB: 16), startAtChoose: startAtChoose)
     }
@@ -736,4 +747,85 @@ struct OddError: Error {}
 @MainActor @Test func theIsolationNoteSaysWhichEnginesShareAVirtualMachine() {
     let model = SetupRig().model()
     #expect(model.isolationNote.hasSuffix("On Docker Desktop and Colima the containers share the engine’s virtual machine; on Apple container each one is its own."))
+}
+
+// MARK: Limits fitted to the engine
+
+@MainActor private func isolatedLimits(_ config: RunnerConfig?) -> [Int]? {
+    config?.isolated.map { [$0.cpus, $0.memoryGB] }
+}
+
+/// Colima's default profile gives 2 CPUs and 2 GiB. Limits the user left alone are lowered to
+/// that; the runner saved and the Advanced values shown say so.
+@MainActor @Test func defaultLimitsAreFittedToTheEngineAndShown() async {
+    let rig = SetupRig()
+    rig.engineCapacity = (cpus: 2, memoryGB: 2)
+    let model = rig.model()
+    await model.connect()
+    model.runnerType = .isolated
+    await model.continueToNext()
+    #expect(model.cpus == 4 && model.memoryGB == 8)
+    await model.continueToNext()
+    model.selectedID = "acme/site"
+    await model.addRunner()
+    #expect(model.stage == .done)
+    #expect(rig.isolatedFits == [true])
+    #expect(isolatedLimits(rig.added.first) == [2, 2])
+    #expect(isolatedLimits(model.added) == [2, 2])
+    #expect(model.cpus == 2 && model.memoryGB == 2)
+    #expect(model.limitsNote == "Each job gets up to 2 CPUs and 2 GB of memory.")
+
+    // Still the defaults, fitted: the next runner on the same engine is fitted again.
+    model.addAnother()
+    await model.continueToNext()
+    await model.continueToNext()
+    model.selectedID = "acme/widget"
+    await model.addRunner()
+    #expect(rig.isolatedFits == [true, true])
+}
+
+/// Limits the user chose are theirs: setup does not lower them, and fails if the engine is smaller.
+@MainActor @Test func limitsTheUserChoseAreNotFitted() async {
+    let rig = SetupRig()
+    rig.engineCapacity = (cpus: 2, memoryGB: 2)
+    let model = rig.model()
+    await model.connect()
+    model.runnerType = .isolated
+    await model.continueToNext()
+    model.memoryGB = 6
+    await model.continueToNext()
+    model.selectedID = "acme/site"
+    await model.addRunner()
+    #expect(rig.isolatedFits == [false])
+    #expect(isolatedLimits(rig.added.first) == [4, 6])
+
+    // Choosing another engine puts its defaults back, and those are fitted again.
+    model.addAnother()
+    await model.continueToNext()
+    model.engineID = .appleContainer
+    model.engineID = .colima
+    await model.continueToNext()
+    model.selectedID = "acme/widget"
+    await model.addRunner()
+    #expect(rig.isolatedFits == [false, true])
+}
+
+@MainActor @Test func anIsolatedCleanupThatDidNotFinishIsNotCalledClean() async {
+    let rig = SetupRig()
+    rig.isolatedAnswer = .failure(.cleanupIncomplete(original: "The first container did not connect."))
+    let model = rig.model()
+    await model.connect()
+    model.runnerType = .isolated
+    await model.continueToNext()
+    await model.continueToNext()
+    await model.addRunner()
+    #expect(model.cleanupIncomplete)
+    guard case .failed(let message) = model.stage else {
+        Issue.record("not failed: \(model.stage)")
+        return
+    }
+    #expect(message.hasPrefix("The first container did not connect. Helmr could not take the runner out again"))
+    rig.isolatedAnswer = .success(nil)
+    await model.tryAgain()
+    #expect(model.stage == .done && !model.cleanupIncomplete)
 }

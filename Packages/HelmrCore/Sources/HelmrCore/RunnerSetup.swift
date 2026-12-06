@@ -244,7 +244,7 @@ public struct RunnerSetup: Sendable {
     }
 
     /// Text that ends a sentence, so another can follow: a full stop is added when it has no mark.
-    private static func sentence(_ text: String) -> String {
+    static func sentence(_ text: String) -> String {
         let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let last = text.last, !".!?".contains(last) else { return text }
         return text + "."

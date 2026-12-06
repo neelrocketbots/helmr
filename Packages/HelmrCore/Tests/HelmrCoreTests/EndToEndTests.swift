@@ -248,9 +248,14 @@ final class World: @unchecked Sendable {
             remove: { config in // AppModel.setupRemoved
                 let settings = SettingsStore(defaults: defaults.make())
                 settings.setPaused(true, config)
-                _ = try? await fleet.remove(config.serviceLabel, deleteFolder: true)
+                do {
+                    _ = try await fleet.remove(config.serviceLabel, deleteFolder: true)
+                } catch {
+                    return false
+                }
                 settings.remove(config)
-            }), building: building, report: report)
+                return true
+            }), building: building, report: report).forkPolicy
     }
 
     func containers() async throws -> [ContainerInfo] { try await engine.containers(labelled: label) }

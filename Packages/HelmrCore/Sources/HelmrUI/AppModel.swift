@@ -166,17 +166,28 @@ public final class AppModel {
     /// Setup of an isolated runner puts it in the fleet before GitHub confirms it. It is saved at
     /// once too, so a Helmr that quits during that wait adopts or cleans the container at the next
     /// launch. `added` later saves it again, which changes nothing: settings key on the slug.
+    /// A runner an earlier setup could not take out again is still in the fleet, paused: it is
+    /// resumed, so the setup trying again does not wait on a runner that starts nothing.
     public func setupAdded(_ config: RunnerConfig) async {
+        let label = config.serviceLabel
         services.settings.add(config)
-        await services.fleet.add(config, paused: false, watchQueue: keepAwake)
-        await services.fleet.refresh(config.serviceLabel, forceRemote: true)
+        services.settings.setPaused(false, config)
+        if await services.fleet.statuses().contains(where: { $0.config.serviceLabel == label }) {
+            try? await services.fleet.resume(label)
+        } else {
+            await services.fleet.add(config, paused: false, watchQueue: keepAwake)
+        }
+        await services.fleet.refresh(label, forceRemote: true)
     }
 
     /// Setup failed or was cancelled: the runner leaves the fleet and the settings. If the fleet
     /// cannot remove it, it stays stored and paused, so the next launch adopts and cleans it and
     /// Remove can be pressed again; the failure is shown as for any removal.
-    public func setupRemoved(_ config: RunnerConfig) async {
+    /// Returns whether the runner is gone: false when it stays, and a container may still run.
+    @discardableResult
+    public func setupRemoved(_ config: RunnerConfig) async -> Bool {
         let id = config.serviceLabel
+        var finished = false
         services.settings.setPaused(true, config)
         await act(on: id) {
             do {
@@ -186,7 +197,9 @@ public final class AppModel {
                 throw error
             }
             services.settings.remove(config)
+            finished = true
         }
+        return finished
     }
 
     /// Supervision resumes after a restart only if Helmr opens at login. It is turned on once,

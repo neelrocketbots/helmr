@@ -615,7 +615,7 @@ import HelmrCore
     #expect(rig.settings.runners == [rig.site]) // a quit during the wait leaves it adoptable
     #expect(await rig.fleet.statuses().map(\.config) == [rig.site])
 
-    await model.setupRemoved(rig.site)
+    #expect(await model.setupRemoved(rig.site)) // finished
     #expect(rig.settings.runners.isEmpty)
     #expect(await rig.fleet.statuses().isEmpty)
 }
@@ -637,11 +637,30 @@ import HelmrCore
     await model.load()
     await model.setupAdded(rig.widget)
     rig.service.uninstallError = ServiceError.launchctl("Operation not permitted")
-    await model.setupRemoved(rig.widget)
+    #expect(await model.setupRemoved(rig.widget) == false) // setup must not say nothing was left
     #expect(model.actionError?.contains("Operation not permitted") == true)
     #expect(rig.settings.runners == [rig.widget]) // the next launch adopts and cleans it
     #expect(rig.settings.pausedRunners == [rig.widget.serviceLabel])
     #expect(await rig.fleet.statuses().count == 1)
+}
+
+/// Setup's Try Again after a cleanup that did not finish: the runner left paused in the fleet is
+/// resumed, not left paused while setup waits for it.
+@MainActor @Test func setupAddingARunnerLeftPausedResumesIt() async {
+    let rig = ModelRig()
+    let model = rig.model()
+    await model.load()
+    await model.setupAdded(rig.site)
+    await model.refresh()
+    await model.pause(rig.site.serviceLabel)
+    #expect(rig.settings.pausedRunners == [rig.site.serviceLabel])
+    #expect(await rig.fleet.statuses().first?.state == .stopped)
+
+    await model.setupAdded(rig.site)
+    #expect(rig.settings.pausedRunners.isEmpty)
+    #expect(rig.settings.runners == [rig.site])
+    #expect(await rig.fleet.statuses().count == 1)
+    #expect(await rig.fleet.statuses().first?.state != .stopped)
 }
 
 /// Helmr 0.7.0 added a host runner for a repository that has an isolated runner. The host one is

@@ -164,9 +164,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     }
                 },
                 detectEngines: { await engines.detectAll() },
-                runIsolatedSetup: { config, progress, building in
-                    guard let isolated = config.isolated else { return nil }
-                    return try await IsolatedSetup.run(config, services: IsolatedSetup.Services(
+                runIsolatedSetup: { config, fitLimits, progress, building in
+                    guard let isolated = config.isolated else { return IsolatedSetup.Outcome(config: config, forkPolicy: nil) }
+                    return try await IsolatedSetup.run(config, fitLimits: fitLimits, services: IsolatedSetup.Services(
                         github: GitHubClient(owner: config.owner, repo: config.repo, transport: transport),
                         engine: engines.engine(for: isolated), images: images,
                         containerfile: RunnerImage.bundledContainerfile(),

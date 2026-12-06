@@ -47,10 +47,11 @@ public struct RepoChoice: Identifiable, Equatable, Sendable {
     /// The engines on this Mac, for the Engine step.
     public var detectEngines: @Sendable () async -> [EngineStatus]
     /// Runs the setup of an isolated runner, reporting each step and the image build's progress.
-    /// Returns a public repository's fork approval policy.
-    public var runIsolatedSetup: @Sendable (RunnerConfig, @escaping @Sendable (IsolatedSetup.Step) -> Void,
+    /// The flag says the limits are the defaults, to be fitted to the engine (`IsolatedSetup.run`'s
+    /// `fitLimits`). Returns the runner as set up and a public repository's fork approval policy.
+    public var runIsolatedSetup: @Sendable (RunnerConfig, Bool, @escaping @Sendable (IsolatedSetup.Step) -> Void,
                                             @escaping @Sendable (BuildProgress) -> Void) async throws
-        -> ForkApprovalPolicy?
+        -> IsolatedSetup.Outcome
     /// This Mac's CPUs and memory in GB: the most a container can be given.
     public var machineCPUs: Int
     public var machineMemoryGB: Int
@@ -62,9 +63,11 @@ public struct RepoChoice: Identifiable, Equatable, Sendable {
                 onAdded: @escaping (RunnerConfig) async -> Void,
                 onSignedIn: @escaping () async -> Void = {},
                 detectEngines: @escaping @Sendable () async -> [EngineStatus] = { [] },
-                runIsolatedSetup: @escaping @Sendable (RunnerConfig, @escaping @Sendable (IsolatedSetup.Step) -> Void,
+                runIsolatedSetup: @escaping @Sendable (RunnerConfig, Bool, @escaping @Sendable (IsolatedSetup.Step) -> Void,
                                                        @escaping @Sendable (BuildProgress) -> Void)
-                    async throws -> ForkApprovalPolicy? = { _, _, _ in nil },
+                    async throws -> IsolatedSetup.Outcome = { config, _, _, _ in
+                        IsolatedSetup.Outcome(config: config, forkPolicy: nil)
+                    },
                 machineCPUs: Int = ProcessInfo.processInfo.activeProcessorCount,
                 machineMemoryGB: Int = Int(ProcessInfo.processInfo.physicalMemory / 1_073_741_824)) {
         self.detectEngines = detectEngines
@@ -145,12 +148,23 @@ public final class SetupModel {
             let limits = IsolatedSettings.defaults(engine: engine.kind, dockerContext: engine.dockerContext,
                                                    machineCPUs: services.machineCPUs,
                                                    machineMemoryGB: services.machineMemoryGB)
-            cpus = limits.cpus
-            memoryGB = limits.memoryGB
+            showLimits(limits.cpus, limits.memoryGB)
+            limitsChosen = false
         }
     }
-    public var cpus = IsolatedSettings.defaultCPUs
-    public var memoryGB = IsolatedSettings.defaultMemoryGB
+    public var cpus = IsolatedSettings.defaultCPUs {
+        didSet { if cpus != oldValue, !showingLimits { limitsChosen = true } }
+    }
+    public var memoryGB = IsolatedSettings.defaultMemoryGB {
+        didSet { if memoryGB != oldValue, !showingLimits { limitsChosen = true } }
+    }
+    /// The user changed the CPUs or memory since the engine was chosen. Until then the limits are
+    /// the defaults, and setup lowers them to what the engine gives containers.
+    public private(set) var limitsChosen = false
+    /// Helmr, not the user, is setting the limits.
+    private var showingLimits = false
+    /// Whether the last setup was asked to fit the limits. Try Again asks the same.
+    private var attemptedFits = false
     /// The isolated setup's step while the stage is `working`.
     public private(set) var isolatedStep: IsolatedSetup.Step?
     /// How far the isolated setup's image build has got, once it says.
@@ -167,7 +181,7 @@ public final class SetupModel {
 
     private let services: SetupServices
     private let startAtChoose: Bool
-    private var running: Task<Void, any Error>?
+    private var running: Task<RunnerConfig, any Error>?
 
     public init(services: SetupServices, startAtChoose: Bool) {
         self.services = services
@@ -175,6 +189,13 @@ public final class SetupModel {
         // The GitHub CLI is the default when it is installed. Without it the token field is the
         // only way in, whatever was used before.
         source = services.gh == nil ? .pastedToken : (services.settings.credentialSource ?? .githubCLI)
+    }
+
+    private func showLimits(_ newCPUs: Int, _ newMemoryGB: Int) {
+        showingLimits = true
+        cpus = newCPUs
+        memoryGB = newMemoryGB
+        showingLimits = false
     }
 
     // MARK: Derived
@@ -409,16 +430,17 @@ public final class SetupModel {
                                               cpus: cpus, memoryGB: memoryGB))
         }
         await run(RunnerConfig(owner: choice.owner, repo: choice.name, runnerName: runnerName, labels: labels,
-                               kind: kind))
+                               kind: kind),
+                  fitLimits: runnerType == .isolated && !limitsChosen)
     }
 
     /// After a failure, runs setup again for the same repository, runner name and labels.
     public func tryAgain() async {
         guard case .failed = stage, let attempted else { return }
-        await run(attempted)
+        await run(attempted, fitLimits: attemptedFits)
     }
 
-    private func run(_ config: RunnerConfig) async {
+    private func run(_ config: RunnerConfig, fitLimits: Bool = false) async {
         stage = .working
         step = nil
         isolatedStep = nil
@@ -426,6 +448,7 @@ public final class SetupModel {
         forkPolicy = nil
         added = nil
         attempted = config
+        attemptedFits = fitLimits
         cleanupIncomplete = false
         let runSetup = services.runSetup
         let runIsolatedSetup = services.runIsolatedSetup
@@ -434,18 +457,22 @@ public final class SetupModel {
                 try await runSetup(config) { step in
                     Task { @MainActor in self?.step = step }
                 }
-                return
+                return config
             }
-            let policy = try await runIsolatedSetup(config, { step in
+            let outcome = try await runIsolatedSetup(config, fitLimits, { step in
                 Task { @MainActor in self?.isolatedStep = step }
             }, { progress in
                 Task { @MainActor in self?.buildReached(progress) }
             })
-            await MainActor.run { self?.forkPolicy = policy }
+            await MainActor.run { self?.forkPolicy = outcome.forkPolicy }
+            return outcome.config
         }
         running = task
         do {
-            try await task.value
+            // An isolated runner's limits may have been lowered to the engine's: the runner is
+            // kept with them, and the Advanced values show them.
+            let config = try await task.value
+            if let settings = config.isolated, fitLimits { showLimits(settings.cpus, settings.memoryGB) }
             await services.onAdded(config)
             added = config
             if let index = repositories.firstIndex(where: { $0.owner == config.owner && $0.name == config.repo }) {
@@ -455,6 +482,7 @@ public final class SetupModel {
         } catch is CancellationError {
             stage = .choose
         } catch let failure as IsolatedSetup.Failure {
+            if case .cleanupIncomplete = failure { cleanupIncomplete = true }
             // A cancelled setup may fail on the way out; the person asked to stop, so say nothing.
             stage = task.isCancelled ? .choose : .failed(failure.explanation)
         } catch let failure as RunnerSetup.Failure {
