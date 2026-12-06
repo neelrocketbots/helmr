@@ -606,3 +606,24 @@ import HelmrCore
     #expect(rig.settings.unfinishedRemovals.isEmpty)
     #expect(model.actionError == nil)
 }
+
+@MainActor @Test func setupSavesTheRunnerAtOnceAndForgetsItWhenSetupIsUndone() async {
+    let rig = ModelRig()
+    let model = rig.model()
+    await model.load()
+    await model.setupAdded(rig.widget)
+    #expect(rig.settings.runners == [rig.widget]) // a quit during the wait leaves it adoptable
+
+    await model.setupRemoved(rig.widget)
+    #expect(rig.settings.runners.isEmpty)
+}
+
+@MainActor @Test func theNormalAddAfterSetupLeavesExactlyOneEntry() async {
+    let rig = ModelRig()
+    let model = rig.model()
+    await model.load()
+    await model.setupAdded(rig.widget)
+    await model.added(rig.widget)
+    #expect(rig.settings.runners == [rig.widget])
+    #expect(model.runners.map(\.name) == ["widget"])
+}

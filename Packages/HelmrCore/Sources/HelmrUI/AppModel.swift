@@ -152,6 +152,21 @@ public final class AppModel {
         openAtLoginOnce()
     }
 
+    /// Setup of an isolated runner puts it in the fleet before GitHub confirms it. It is saved at
+    /// once too, so a Helmr that quits during that wait adopts or cleans the container at the next
+    /// launch. `added` later saves it again, which changes nothing: settings key on the slug.
+    public func setupAdded(_ config: RunnerConfig) async {
+        services.settings.add(config)
+        await services.fleet.add(config, paused: false, watchQueue: keepAwake)
+        await services.fleet.refresh(config.serviceLabel, forceRemote: true)
+    }
+
+    /// Setup failed or was cancelled: the runner leaves the fleet and the settings.
+    public func setupRemoved(_ config: RunnerConfig) async {
+        _ = try? await services.fleet.remove(config.serviceLabel, deleteFolder: true)
+        services.settings.remove(config)
+    }
+
     /// Supervision resumes after a restart only if Helmr opens at login. It is turned on once,
     /// after the first runner; the Settings switch turns it off for good.
     /// Counts as done only once the login item is on: one that macOS refused is tried again

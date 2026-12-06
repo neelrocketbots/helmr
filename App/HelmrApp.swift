@@ -29,6 +29,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var account: GitHubAccountClient!
     private var credentials: CredentialSwitch!
     private var settings: SettingsStore!
+    private var fleet: Fleet!
     private let accountInfo = AccountInfo()
     private let updates = UpdatesModel()
     private var updater: AppUpdater?
@@ -57,6 +58,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         #endif
 
         if smoke {
+            // The isolated runners' image recipe is a package resource: it must be in the app.
+            guard RunnerImage.bundledContainerfile() != nil else {
+                FileHandle.standardError.write(Data("Helmr: the Containerfile is missing from the app bundle\n".utf8))
+                exit(1)
+            }
             // A launch check: no window, no permission prompt, no fleet activity.
             DispatchQueue.main.asyncAfter(deadline: .now() + 2) { NSApp.terminate(nil) }
             return
@@ -78,6 +84,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    func applicationWillTerminate(_ notification: Notification) {
+        // The containers keep running; only the engine CLI processes end.
+        fleet?.detachContainers()
+    }
+
     private func build() {
         let paths = HelmrPaths()
         let commands = ProcessCommandRunner()
@@ -92,9 +103,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let service = LaunchAgentService(paths: paths, commands: commands)
         let registrar = Registrar(paths: paths, commands: commands)
         let history = HistoryStore(fileURL: paths.historyFile)
+        // One image builder for the app's life: setup and the fleet's isolated runners share it,
+        // so an image is built once.
+        let images = ImageBuilds(contextRoot: paths.imageContextDir)
+        let engines = EngineDetector(commands: commands)
         let fleet = Fleet(FleetEnvironment(
             paths: paths, service: service, registrar: registrar, history: history,
-            makeGitHub: { GitHubClient(owner: $0.owner, repo: $0.repo, transport: transport) }))
+            makeGitHub: { GitHubClient(owner: $0.owner, repo: $0.repo, transport: transport) },
+            makeEngine: { engines.engine(for: $0) }, images: images))
+        self.fleet = fleet
         let notifier = UserNotifier()
         // Neither launch check nor gallery may ask for a permission or touch the login item.
         let inert = smoke || gallery
@@ -140,6 +157,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                         await model.credentialChanged()
                         await self?.refreshAccount()
                     }
+                },
+                detectEngines: { await engines.detectAll() },
+                runIsolatedSetup: { config, progress in
+                    guard let isolated = config.isolated else { return nil }
+                    return try await IsolatedSetup.run(config, services: IsolatedSetup.Services(
+                        github: GitHubClient(owner: config.owner, repo: config.repo, transport: transport),
+                        engine: engines.engine(for: isolated), images: images,
+                        containerfile: RunnerImage.bundledContainerfile(),
+                        // The fleet's supervisor starts the first container, and the runner is
+                        // saved at once, so a quit during setup's wait leaves nothing orphaned.
+                        add: { @MainActor config in await model.setupAdded(config) },
+                        status: { config in
+                            await fleet.refresh(config.serviceLabel)
+                            return await fleet.statuses().first { $0.config.serviceLabel == config.serviceLabel }
+                        },
+                        remove: { config in await model.setupRemoved(config) }),
+                        report: progress)
                 })
         }
 

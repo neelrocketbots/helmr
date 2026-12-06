@@ -14,6 +14,11 @@ It is untracked. Without it, add `CODE_SIGN_IDENTITY=-` to the `xcodebuild` comm
     # Keychain test (writes and deletes one throwaway item in the login keychain)
     HELMR_KEYCHAIN_TESTS=1 swift test --package-path Packages/HelmrCore --filter keychainTokenStore
 
+    # isolated runner engines (build a tiny image, start and stop throwaway containers);
+    # each needs its engine installed: Apple container, or the current Docker context
+    HELMR_CONTAINER_TESTS=1 swift test --package-path Packages/HelmrCore --filter EngineIntegrationTests
+    HELMR_DOCKER_TESTS=1 swift test --package-path Packages/HelmrCore --filter EngineIntegrationTests
+
     # app
     xcodegen generate
     xcodebuild -project Helmr.xcodeproj -scheme Helmr -configuration Debug -derivedDataPath build build
