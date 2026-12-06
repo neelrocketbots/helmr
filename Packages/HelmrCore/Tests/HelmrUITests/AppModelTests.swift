@@ -392,6 +392,16 @@ import HelmrCore
     #expect(rig.revealed == [[rig.paths.diagDir(rig.widget)], [rig.paths.logDir(rig.widget)]])
 }
 
+@MainActor @Test func theContainerLogLinkRevealsTheContainersLogFile() async throws {
+    let rig = ModelRig()
+    let model = rig.model()
+    await model.added(rig.widget)
+    let runner = try #require(model.runners.first)
+
+    model.revealContainerLog(runner)
+    #expect(rig.revealed == [[rig.paths.containerLog(rig.widget)]])
+}
+
 @MainActor @Test func aFailedRemoveKeepsTheRunnerPaused() async {
     let rig = ModelRig()
     rig.registrar.configured = true

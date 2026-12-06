@@ -24,7 +24,11 @@ private func kind(_ state: RunnerState) -> String {
 @MainActor @Test func theGalleryCoversEveryStateAndLongText() {
     let kinds = Set(GalleryData.scenes.map { kind($0.runner.status.state) })
     #expect(kinds == ["online", "busy", "connecting", "offline", "registrationLost", "updating", "stopped",
-                      "needsAttention", "unknown", "blockedPublicRepo"])
+                      "needsAttention", "unknown", "blockedPublicRepo", "preparing"])
+    // Every fix an isolated runner offers has a scene.
+    let fixes = GalleryData.scenes.compactMap(\.runner.answer.fix)
+    #expect(fixes.contains(.startEngine(.colima)) && fixes.contains(.openForkSettings)
+            && fixes.contains(.installEngine(.colima)))
     #expect(GalleryData.scenes.contains { $0.runner.name.count >= 80 })
     #expect(GalleryData.scenes.contains { ($0.runner.answer.reason ?? "").count >= 200 })
     #expect(GalleryData.scenes.contains { !$0.runner.history.isEmpty })

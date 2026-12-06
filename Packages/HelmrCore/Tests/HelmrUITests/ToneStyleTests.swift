@@ -41,3 +41,10 @@ import HelmrCore
     #expect(runner(.stopped, headline: "No, paused").rowSubtitle(now: now) == "No, paused")
     #expect(runner(.registrationLost, headline: "Not yet, fixing it").rowSubtitle(now: now) == "Not yet, fixing it")
 }
+
+#if DEBUG
+@MainActor @Test func anIsolatedRunnersRowSaysSo() {
+    let runner = GalleryData.runner("site", .online, isolated: GalleryData.isolatedSite)
+    #expect(runner.rowSubtitle(now: GalleryData.now) == "Yes · idle · isolated")
+}
+#endif

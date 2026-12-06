@@ -55,9 +55,14 @@ public struct IsolatedDetails: Sendable, Equatable {
     public var containerExitCode: Int32?
     /// For a public repository, which fork pull requests need approval. nil for a private one.
     public var forkApproval: ForkApprovalPolicy?
+    /// A problem that clears by itself (a failed image rebuild, a stop that did not finish, a clean-up
+    /// that failed). Shown in Details; it does not need the user.
+    public var passingProblem: String?
 
     public init(engine: EngineKind, dockerContext: String? = nil, imageTag: String? = nil, containerID: String? = nil,
-                containerExitCode: Int32? = nil, forkApproval: ForkApprovalPolicy? = nil) {
+                containerExitCode: Int32? = nil, forkApproval: ForkApprovalPolicy? = nil,
+                passingProblem: String? = nil) {
+        self.passingProblem = passingProblem
         self.engine = engine
         self.dockerContext = dockerContext
         self.imageTag = imageTag

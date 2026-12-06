@@ -171,6 +171,7 @@ public struct SetupView: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel("\(status.kind.displayName), \(status.note)")
+        .accessibilityHint(status.choosable ? "" : "Not available")
         .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 

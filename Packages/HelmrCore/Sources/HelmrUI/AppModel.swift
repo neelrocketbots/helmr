@@ -395,6 +395,10 @@ public final class AppModel {
     public func revealRunnerLog(_ runner: Runner) {
         services.reveal([services.paths.diagDir(runner.status.config)])
     }
+    /// An isolated runner keeps its container's output in `container.log`, not in `_diag`.
+    public func revealContainerLog(_ runner: Runner) {
+        services.reveal([services.paths.containerLog(runner.status.config)])
+    }
     public func revealServiceLog(_ runner: Runner) {
         services.reveal([services.paths.logDir(runner.status.config)])
     }

@@ -50,7 +50,7 @@ public extension AppModel.Runner {
             guard let startedAt = status.jobStartedAt else { return "Running a job" }
             return "Running a job · \(Phrase.running(since: startedAt, now: now))"
         case .online:
-            return "\(answer.headline) · idle"
+            return status.config.isolated == nil ? "\(answer.headline) · idle" : "\(answer.headline) · idle · isolated"
         default:
             return answer.headline
         }

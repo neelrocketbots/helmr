@@ -179,7 +179,7 @@ public struct SettingsView: View {
             Spacer()
             Button("Quit Helmr", action: onQuit)
         }
-        Text("Quitting Helmr leaves your runners running. Helmr wraps GitHub’s official Actions runner (MIT licence) and does not modify it.")
+        Text("Quitting Helmr leaves your runners running, and a job in an isolated runner’s container finishes; no new container starts until Helmr is back. Helmr wraps GitHub’s official Actions runner (MIT licence) and does not modify it.")
             .font(.caption).foregroundStyle(.secondary)
             .fixedSize(horizontal: false, vertical: true)
     }

@@ -65,6 +65,9 @@ public struct RunnerPageContent: View {
                     row("Runner") {
                         LinkText(text: runner.status.config.runnerName) { actions.openRunnerSettings(runner) }
                     }
+                    if let isolated = runner.status.config.isolated {
+                        row("Runs in") { Text("Isolated · \(isolated.engine.displayName)") }
+                    }
                 }
                 .padding(.top, 10)
                 if !runner.history.isEmpty { recent }
@@ -233,10 +236,15 @@ public struct RunnerPageContent: View {
                         Text("Logs").foregroundStyle(.secondary)
                             .frame(width: Self.labelColumn, alignment: .leading)
                         HStack(spacing: 12) {
-                            LinkText(text: "Runner log", symbol: "folder", hint: "Shows in Finder",
-                                     tooltip: "Show in Finder") { actions.revealRunnerLog(runner) }
-                            LinkText(text: "Service log", symbol: "folder", hint: "Shows in Finder",
-                                     tooltip: "Show in Finder") { actions.revealServiceLog(runner) }
+                            if runner.status.config.isolated != nil {
+                                LinkText(text: "Container log", symbol: "folder", hint: "Shows in Finder",
+                                         tooltip: "Show in Finder") { actions.revealContainerLog(runner) }
+                            } else {
+                                LinkText(text: "Runner log", symbol: "folder", hint: "Shows in Finder",
+                                         tooltip: "Show in Finder") { actions.revealRunnerLog(runner) }
+                                LinkText(text: "Service log", symbol: "folder", hint: "Shows in Finder",
+                                         tooltip: "Show in Finder") { actions.revealServiceLog(runner) }
+                            }
                         }
                     }
                 }

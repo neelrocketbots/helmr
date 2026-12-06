@@ -726,7 +726,8 @@ public actor IsolatedSupervisor: RunnerSupervising {
             listenerPolling: log.isPolling(at: current),
             isolated: IsolatedDetails(engine: settings.engine, dockerContext: settings.dockerContext,
                                       imageTag: ready?.image.tag, containerID: running?.id,
-                                      containerExitCode: lastExitCode, forkApproval: forkPolicy))
+                                      containerExitCode: lastExitCode, forkApproval: forkPolicy,
+                                      passingProblem: passingProblem))
         var kind: AttentionKind?
         if case .needsAttention = state { kind = attention?.kind }
         let snapshot = Snapshot(state: state, events: events, queuedMatchingJobs: queuedMatching, checkedAt: current,

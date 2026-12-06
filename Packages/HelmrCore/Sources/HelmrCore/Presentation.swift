@@ -98,6 +98,9 @@ public enum DetailRows {
         if let logLine = status.details.logLine {
             rows.append(DetailRow(label: "Log", value: logLine))
         }
+        if let problem = isolated.passingProblem {
+            rows.append(DetailRow(label: "Problem", value: Phrase.clip(problem, limit: 240)))
+        }
         if let tag = isolated.imageTag {
             rows.append(DetailRow(label: "Image", value: tag))
         }

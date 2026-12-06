@@ -76,3 +76,26 @@ private func answer(_ state: RunnerState, attention: AttentionKind? = nil, isola
     #expect(Fleet.historyEntry(for: .jobStoppedAtTimeLimit, at: now)
         == HistoryEntry(date: now, kind: .problem, text: "Stopped a job that ran past 6 hours"))
 }
+
+@Test func theForkWarningOutranksTheBatteryWarning() {
+    let weak = IsolatedDetails(engine: .appleContainer, forkApproval: .firstTimeContributors)
+    let both = answer(.online, isolated: weak, ac: false)
+    #expect(both.reason?.contains("outside contributors") == true && both.fix == .openForkSettings)
+    // With approval for everyone the battery warning is what remains.
+    let battery = answer(.online, isolated: IsolatedDetails(engine: .appleContainer, forkApproval: .allExternalContributors), ac: false)
+    #expect(battery.fix == .keepAwakeOnBattery)
+}
+
+@Test func aPassingProblemShowsInTheDetailsWithoutBecomingAttention() {
+    let problem = "Helmr could not delete the unused runner image helmr-runner:old: engine busy"
+    let status = RunnerStatus(
+        config: site, state: .online, checkedAt: now,
+        details: RunnerDetails(remote: .missing, remoteCheckedAt: now,
+                               isolated: IsolatedDetails(engine: .colima, imageTag: "helmr-runner:new",
+                                                         containerID: "c1", passingProblem: problem)))
+    let rows = DetailRows.rows(for: status, now: now, formatTime: { _ in "14:43" })
+    #expect(rows.first { $0.label == "Problem" }?.value == problem)
+    let clean = RunnerStatus(config: site, state: .online, checkedAt: now,
+                             details: RunnerDetails(isolated: IsolatedDetails(engine: .colima)))
+    #expect(!DetailRows.rows(for: clean, now: now, formatTime: { _ in "" }).contains { $0.label == "Problem" })
+}
