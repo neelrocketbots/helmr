@@ -10,7 +10,7 @@
 // `cwebp -exact -alpha_q 100`, so the transparent corners survive. Needs cwebp (brew install webp).
 import AppKit
 
-let cardShots = ["panel", "runner-running", "runner-needs-you", "setup-choose", "setup-done"]
+let cardShots = ["panel", "runner-running", "runner-needs-you", "runner-isolated", "setup-runner-type", "setup-engine", "setup-done"]
 let windowShots = ["settings"]
 let cornerRadius = 22.0  // 2x pixels: the card's 10 pt radius plus the pixel kept around its outline
 

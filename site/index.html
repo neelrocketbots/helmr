@@ -3,24 +3,24 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Helmr: a GitHub Actions runner on your Mac that keeps working</title>
-<meta name="description" content="Helmr is a free macOS menu bar app that turns your Mac into a GitHub Actions self-hosted runner for your private repositories, and keeps it working. No Terminal.">
+<title>Helmr: GitHub Actions runners on your Mac that keep working</title>
+<meta name="description" content="Helmr is a free macOS menu bar app that sets up GitHub Actions self-hosted runners on your Mac and keeps them working: on your Mac for private repositories, or in a fresh Linux container for every job. No Terminal.">
 <link rel="canonical" href="https://neelrocketbots.github.io/helmr/">
 <meta name="color-scheme" content="dark">
 <meta name="theme-color" content="#121316">
 
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="Helmr">
-<meta property="og:title" content="Helmr: a GitHub Actions runner on your Mac that keeps working">
-<meta property="og:description" content="A macOS menu bar app that sets up a self-hosted runner for your private repositories, repairs it when GitHub drops it, and tells you whether your next job will run.">
+<meta property="og:title" content="Helmr: GitHub Actions runners on your Mac that keep working">
+<meta property="og:description" content="A macOS menu bar app that sets up self-hosted runners on your Mac or in a fresh container for every job, repairs them, and tells you whether your next job will run.">
 <meta property="og:url" content="https://neelrocketbots.github.io/helmr/">
 <meta property="og:image" content="https://neelrocketbots.github.io/helmr/og.png">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
 <meta property="og:image:alt" content="Helmr's icon, a ship's wheel on blue, next to its menu bar panel answering “Yes, on all 3 runners”.">
 <meta name="twitter:card" content="summary_large_image">
-<meta name="twitter:title" content="Helmr: a GitHub Actions runner on your Mac that keeps working">
-<meta name="twitter:description" content="A macOS menu bar app that sets up a self-hosted runner for your private repositories, repairs it when GitHub drops it, and tells you whether your next job will run.">
+<meta name="twitter:title" content="Helmr: GitHub Actions runners on your Mac that keep working">
+<meta name="twitter:description" content="A macOS menu bar app that sets up self-hosted runners on your Mac or in a fresh container for every job, repairs them, and tells you whether your next job will run.">
 <meta name="twitter:image" content="https://neelrocketbots.github.io/helmr/og.png">
 <meta name="twitter:image:alt" content="Helmr's icon, a ship's wheel on blue, next to its menu bar panel answering “Yes, on all 3 runners”.">
 
@@ -45,6 +45,7 @@ FORM: macOS desktop at night, brief-pinned (native, quiet Mac app page); no seed
       <li><a href="#why">Why</a></li>
       <li><a href="#setup">Setup</a></li>
       <li><a href="#panel">The panel</a></li>
+      <li><a href="#isolated">Isolated</a></li>
       <li><a href="#install">Install</a></li>
       <li><a href="https://github.com/neelrocketbots/helmr">GitHub</a></li>
     </ul>
@@ -84,8 +85,8 @@ FORM: macOS desktop at night, brief-pinned (native, quiet Mac app page); no seed
           <img src="images/icon.png" width="76" height="76" alt="">
           <span>Helmr</span>
         </div>
-        <h1>A GitHub Actions runner on your Mac that keeps working.</h1>
-        <p class="lead">Helmr sets up GitHub’s official runner for your private repositories without Terminal, repairs it when GitHub drops it, and answers one question from the menu bar: <strong>will my next job run?</strong></p>
+        <h1>GitHub Actions runners on your Mac that keep working.</h1>
+        <p class="lead">Helmr sets up GitHub’s official runner without Terminal, on your Mac for private repositories or isolated in a fresh Linux container for public ones, and answers one question from the menu bar: <strong>will my next job run?</strong></p>
         <div class="actions">
           <a class="button" href="https://github.com/neelrocketbots/helmr/releases/latest">
             <svg viewBox="0 0 20 20" width="18" height="18" aria-hidden="true"><path d="M10 3v10m-4-4 4 4 4-4M4 16.5h12" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
@@ -156,16 +157,17 @@ FORM: macOS desktop at night, brief-pinned (native, quiet Mac app page); no seed
         <h2 id="setup-title">Set up without Terminal.</h2>
         <ol class="steps">
           <li><strong>Connect GitHub</strong> with the GitHub CLI you already use, or a fine-grained token.</li>
+          <li><strong>Choose where jobs run:</strong> on this Mac, or isolated, in a fresh Linux container on the engine you have.</li>
           <li><strong>Choose a repository.</strong> Helmr downloads the runner, checks its SHA-256, registers it and starts it.</li>
           <li><strong>Put one line in your workflow.</strong>
             <pre class="code"><code><span class="code-key">runs-on:</span> [self-hosted, widget]</code></pre>
           </li>
         </ol>
-        <p class="note">One runner per repository, all running jobs at the same time. Public repositories are refused: a pull request from a fork could otherwise run any code on your Mac as you.</p>
+        <p class="note">One runner per repository, all running jobs at the same time. A runner on your Mac refuses public repositories: a pull request from a fork could otherwise run any code on your Mac as you. An isolated runner may take them.</p>
       </div>
       <div class="shots shots-setup">
-        <img src="images/setup-choose-dark.webp" width="441" height="410" loading="lazy" alt="The setup window's repository step. Private repositories acme/widget, acme/gadget and acme/docs-site can be chosen; the public acme/website is greyed out as not allowed. An Add Runner button is at the bottom.">
-        <img src="images/setup-done-dark.webp" width="441" height="226" loading="lazy" alt="The setup window when it is done. It says the next widget job will run on this Mac and shows the line runs-on: [self-hosted, widget] with a Copy button.">
+        <img src="images/setup-runner-type-dark.webp" width="441" height="295" loading="lazy" alt="The setup window's first step, Where should jobs run? Two cards: On this Mac, for macOS jobs in private repositories, and Isolated, selected, for Linux jobs each in a fresh container, public repositories too.">
+        <img src="images/setup-done-dark.webp" width="441" height="253" loading="lazy" alt="The setup window when it is done. It says the next widget job will run on this Mac and shows the line runs-on: [self-hosted, widget] with a Copy button.">
       </div>
     </div>
   </section>
@@ -187,10 +189,28 @@ FORM: macOS desktop at night, brief-pinned (native, quiet Mac app page); no seed
     </div>
   </section>
 
+  <section class="section" id="isolated" aria-labelledby="isolated-title">
+    <div class="wrap split split-reverse">
+      <div class="shots shots-isolated">
+        <img src="images/setup-engine-dark.webp" width="441" height="429" loading="lazy" alt="The setup window's engine step. It explains what isolation covers, lists Apple container (ready, selected), Docker Desktop (not installed), OrbStack (not running, Helmr starts it) and Colima (ready), and says each job gets up to 4 CPUs and 8 GB of memory.">
+        <img src="images/runner-isolated-dark.webp" width="321" height="458" loading="lazy" alt="An isolated runner's page. It says Yes, runs in Isolated, Colima, and its details list the engine, the waiting container, its last exit code, the runner image and the runner version.">
+      </div>
+      <div class="split-copy">
+        <h2 id="isolated-title">A fresh container for every job.</h2>
+        <dl class="features">
+          <div><dt>Your engine</dt><dd>Apple container, Docker Desktop, OrbStack or Colima. Helmr starts it when a runner needs it.</dd></div>
+          <div><dt>Deleted after each job</dt><dd>Each job gets a new Linux container from an image Helmr builds on your Mac, and the container goes when the job ends.</dd></div>
+          <div><dt>What it keeps out</dt><dd>A job cannot see your files, your Keychain or your other jobs. It can reach your network and the internet, and the containers share the engine’s virtual machine.</dd></div>
+          <div><dt>Public repositories</dt><dd>An isolated runner may take them. Helmr warns you when the repository runs pull requests from forks without your approval.</dd></div>
+        </dl>
+      </div>
+    </div>
+  </section>
+
   <section class="section" id="more" aria-labelledby="more-title">
     <div class="wrap split split-reverse">
       <div class="shots shots-settings">
-        <img src="images/settings-dark.webp" width="440" height="695" loading="lazy" alt="Helmr Settings in one pane. General: open Helmr at login, notify me when a runner needs me, keep this Mac awake for jobs, also on battery, and check for updates automatically. GitHub: the account and how Helmr is connected, with Sign In Again. About: version 0.5.0 with Check for Updates, Show Logs in Finder and Quit Helmr.">
+        <img src="images/settings-dark.webp" width="440" height="708" loading="lazy" alt="Helmr Settings in one pane. General: open Helmr at login, notify me when a runner needs me, keep this Mac awake for jobs, also on battery, and check for updates automatically. GitHub: the account and how Helmr is connected, with Sign In Again. About: the version with Check for Updates, Show Logs in Finder and Quit Helmr.">
       </div>
       <div class="split-copy">
         <h2 id="more-title">Quiet the rest of the time.</h2>
@@ -225,7 +245,8 @@ FORM: macOS desktop at night, brief-pinned (native, quiet Mac app page); no seed
         <h2>Requirements</h2>
         <ul class="reqs">
           <li>macOS 14 or later on Apple silicon.</li>
-          <li>Admin access to the private repositories you want to run jobs for.</li>
+          <li>Admin access to the repositories you want to run jobs for.</li>
+          <li>For isolated runners: Apple container (macOS 26 or later), Docker Desktop, OrbStack or Colima.</li>
           <li>The <a href="https://cli.github.com">GitHub CLI</a>, signed in with <code>gh auth login</code>, or a fine-grained personal access token with Administration (read and write), Actions (read) and Metadata (read) on those repositories.</li>
         </ul>
       </div>

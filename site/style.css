@@ -303,6 +303,10 @@ h2 {
 .shots-setup img { width: 100%; max-width: 441px; }
 .shots-setup img + img { width: 88%; max-width: 400px; margin-top: -4px; }
 
+.shots-isolated { display: grid; gap: 20px; justify-items: center; }
+.shots-isolated img { width: 100%; max-width: 441px; }
+.shots-isolated img + img { max-width: 321px; margin-top: -4px; }
+
 .shots-pair {
   display: flex; flex-wrap: wrap; justify-content: center; align-items: stretch; gap: 40px;
   margin-top: 56px;
@@ -383,7 +387,7 @@ h2 {
 
 @media (max-width: 860px) {
   :root { --gutter: 20px; }
-  .menubar-menus li:nth-child(-n+3) { display: none; }
+  .menubar-menus li:nth-child(-n+4) { display: none; }
   .hero { padding-bottom: 80px; }
   .hero-grid { grid-template-columns: minmax(0, 1fr); gap: 48px; }
   .hero-copy { padding-top: 48px; }
@@ -391,7 +395,7 @@ h2 {
   .section { padding: 80px 0; }
   .failures > li { grid-template-columns: minmax(0, 1fr); gap: 16px; }
   .split, .split-reverse, .install-grid { grid-template-columns: minmax(0, 1fr); }
-  .split-reverse .shots-settings { order: 2; }
+  .split-reverse .shots-settings, .split-reverse .shots-isolated { order: 2; }
 }
 
 @media (max-width: 520px) {
