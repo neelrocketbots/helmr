@@ -32,8 +32,12 @@ RUN curl -fsSL --retry 3 -o runner.tar.gz "$RUNNER_URL" \
  && chown -R runner:runner /home/runner
 
 # Takes the just-in-time configuration from HELMR_JITCONFIG, removes it from the environment the
-# job inherits, and runs the runner for one job.
-RUN printf '%s\n' '#!/bin/sh' 'set -eu' 'config="$HELMR_JITCONFIG"' 'unset HELMR_JITCONFIG' \
+# job inherits, and runs the runner for one job. The runner's output also goes to a file in the
+# container, which Helmr reads after a relaunch: Apple's container stops keeping a container's
+# output once the `container run` that started it is gone. The runner replaces the shell, so it
+# gets the stop signal and its exit code is the container's.
+RUN printf '%s\n' '#!/bin/bash' 'set -eu' 'config="$HELMR_JITCONFIG"' 'unset HELMR_JITCONFIG' \
+      'mkdir -p /home/runner/.helmr' 'exec > >(tee -a /home/runner/.helmr/console.log) 2>&1' \
       'cd /home/runner/actions-runner' 'exec ./run.sh --jitconfig "$config"' > /usr/local/bin/helmr-entrypoint \
  && chmod 0755 /usr/local/bin/helmr-entrypoint
 

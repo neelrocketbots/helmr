@@ -8,6 +8,8 @@ private final class BundleToken {}
 /// so a new runner release or a changed Containerfile is a new tag, and so a new build.
 public struct RunnerImage: Sendable, Equatable {
     public static let repository = "helmr-runner"
+    /// Inside the container: the runner's output, which the entrypoint also writes there.
+    public static let consoleFile = "/home/runner/.helmr/console.log"
 
     public var runnerVersion: String
     /// The first 12 hex digits of the Containerfile's SHA-256.

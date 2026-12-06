@@ -39,6 +39,21 @@ private let release = RunnerRelease(version: "2.338.2", assetURL: URL(string: "h
     #expect(!text.contains("--chmod") && !text.contains("<<"))
 }
 
+@Test func theEntrypointCopiesTheRunnersOutputToAConsoleFileInTheContainer() throws {
+    let text = try #require(RunnerImage.bundledContainerfile())
+    #expect(RunnerImage.consoleFile == "/home/runner/.helmr/console.log")
+    // Bash, for the process substitution: the runner stays the process that gets the stop signal.
+    let shebang = try #require(text.range(of: "'#!/bin/bash'"))
+    let unset = try #require(text.range(of: "'unset HELMR_JITCONFIG'"))
+    let tee = try #require(text.range(of: "'exec > >(tee -a \(RunnerImage.consoleFile)) 2>&1'"))
+    let runner = try #require(text.range(of: #"'exec ./run.sh --jitconfig "$config"'"#))
+    #expect(shebang.upperBound <= unset.lowerBound && unset.upperBound <= tee.lowerBound && tee.upperBound <= runner.lowerBound)
+    #expect(text.contains("'mkdir -p /home/runner/.helmr'"))
+    #expect(!text.contains("'#!/bin/sh'"))
+    // The credential reaches the runner as an argument from the environment, never as a value here.
+    #expect(text.contains(#"'config="$HELMR_JITCONFIG"'"#))
+}
+
 @Test func theContextHoldsOnlyTheContainerfile() throws {
     let folder = FileManager.default.temporaryDirectory.appendingPathComponent("helmr-context-\(UUID().uuidString)")
     defer { try? FileManager.default.removeItem(at: folder) }
