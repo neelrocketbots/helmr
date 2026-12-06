@@ -92,7 +92,7 @@ public struct AppleContainerEngine: ContainerEngine {
         do {
             snapshots = try JSONDecoder().decode([Snapshot].self, from: Data(json.utf8))
         } catch {
-            throw EngineError.command("unreadable container list: \(Phrase.clip(json, limit: 120))")
+            throw EngineError.command("unreadable container list \(UnreadableOutput.place(error))")
         }
         return snapshots.map { snapshot in
             let state: ContainerState
@@ -117,7 +117,7 @@ public struct AppleContainerEngine: ContainerEngine {
         do {
             images = try JSONDecoder().decode([Image].self, from: Data(json.utf8))
         } catch {
-            throw EngineError.command("unreadable image list: \(Phrase.clip(json, limit: 120))")
+            throw EngineError.command("unreadable image list \(UnreadableOutput.place(error))")
         }
         return images.compactMap { $0.configuration?.name.flatMap { ImageReference.tag($0, ofRepository: repository) } }
     }

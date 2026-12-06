@@ -58,6 +58,25 @@ public struct ContainerInfo: Sendable, Equatable {
     }
 }
 
+/// Where an engine's JSON could not be read, by coding path alone. Never a value from the
+/// output: a container's environment holds its just-in-time configuration.
+enum UnreadableOutput {
+    /// `(at [0].State.Status)`, or `(not JSON)`.
+    static func place(_ error: any Error) -> String {
+        let path: [any CodingKey]
+        switch error as? DecodingError {
+        case .keyNotFound(let key, let context)?: path = context.codingPath + [key]
+        case .dataCorrupted(let context)? where context.codingPath.isEmpty: return "(not JSON)"
+        case .typeMismatch(_, let context)?, .valueNotFound(_, let context)?, .dataCorrupted(let context)?:
+            path = context.codingPath
+        default: return "(not JSON)"
+        }
+        guard !path.isEmpty else { return "(at the top level)" }
+        let text = path.map { key in key.intValue.map { "[\($0)]" } ?? ".\(key.stringValue)" }.joined()
+        return "(at \(text.hasPrefix(".") ? String(text.dropFirst()) : text))"
+    }
+}
+
 public enum EngineError: Error, Equatable, Sendable {
     case notInstalled
     /// The engine is installed but not answering. Holds what its CLI said.

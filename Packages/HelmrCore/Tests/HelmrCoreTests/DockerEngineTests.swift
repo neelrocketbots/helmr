@@ -255,3 +255,16 @@ private let inspectedWithImages = #"""
     #expect(found.map(\.image) == ["alpine:3.20", "helmr-runner:2.338.2-796cd0a9769d", nil])
     #expect(try DockerEngine.parseInspect(inspected).map(\.image) == ["helmr-runner:2.338.2-0123456789ab", nil, nil])
 }
+
+/// `docker inspect` carries the container's environment, and with it a just-in-time
+/// configuration: output Helmr cannot read is never quoted, only where reading it failed.
+@Test func unreadableInspectOutputIsNeverQuoted() {
+    let secret = "SECRETJITCONFIG"
+    let inspected = #"[{"Name":"/helmr-a","Config":{"Env":["HELMR_JITCONFIG=\#(secret)"],"Labels":{}},"State":{}}]"#
+    #expect(throws: EngineError.command("unreadable docker inspect output (at [0].State.Status)")) {
+        try DockerEngine.parseInspect(inspected)
+    }
+    #expect(throws: EngineError.command("unreadable docker inspect output (not JSON)")) {
+        try DockerEngine.parseInspect("\(secret) is not JSON")
+    }
+}

@@ -267,3 +267,27 @@ private let listedWithImages = #"""
     #expect(found.map(\.image) == [nil, nil, "alpine:3.20"])
     #expect(found.map(\.state) == [.exited(nil), .running, .running])
 }
+
+/// `container list` carries each container's environment, and with it a just-in-time
+/// configuration: a list Helmr cannot read is never quoted, only where reading it failed.
+@Test func anUnreadableListNeverQuotesTheEnginesOutput() {
+    let secret = "SECRETJITCONFIG"
+    let listed = #"[{"configuration":{"id":"helmr-a","initProcess":{"environment":["HELMR_JITCONFIG=\#(secret)"]},"labels":{}},"status":42}]"#
+    for parse in [{ try AppleContainerEngine.parseContainers(listed) }, { try AppleContainerEngine.parseContainers("not json \(secret)") }] {
+        do {
+            _ = try parse()
+            Issue.record("parsed")
+        } catch let error as EngineError {
+            #expect(!error.explanation(.appleContainer).contains(secret))
+        } catch {
+            Issue.record("\(error)")
+        }
+    }
+    #expect(throws: EngineError.command("unreadable container list (at [0].status)")) {
+        try AppleContainerEngine.parseContainers(listed)
+    }
+    let images = #"[{"configuration":{"name":42,"secret":"\#(secret)"}}]"#
+    #expect(throws: EngineError.command("unreadable image list (at [0].configuration.name)")) {
+        try AppleContainerEngine.parseImages(images, repository: "helmr-runner")
+    }
+}

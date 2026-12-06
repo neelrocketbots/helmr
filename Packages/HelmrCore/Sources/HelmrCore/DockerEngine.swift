@@ -81,7 +81,7 @@ public struct DockerEngine: ContainerEngine {
         do {
             containers = try JSONDecoder().decode([Container].self, from: Data(json.utf8))
         } catch {
-            throw EngineError.command("unreadable docker inspect output: \(Phrase.clip(json, limit: 120))")
+            throw EngineError.command("unreadable docker inspect output \(UnreadableOutput.place(error))")
         }
         return containers.map { container in
             let state: ContainerState = switch container.State.Status {
