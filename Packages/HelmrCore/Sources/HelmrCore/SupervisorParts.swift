@@ -114,8 +114,9 @@ enum Bounded {
             }
             Task {
                 await task.value
-                clock.cancel()
+                // Finished first: a cancelled clock returns at once, and would report false.
                 race.finish(true)
+                clock.cancel()
             }
         }
     }
