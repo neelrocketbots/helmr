@@ -79,6 +79,9 @@ public actor ImageBuilds {
     private var waiting: [String: Int] = [:]
     /// Per engine: the tag each runner uses.
     private var used: [String: [String: String]] = [:]
+    /// Per engine: tags `ensure` is building or checking, or has made, that no runner uses yet,
+    /// with how many calls asked. Held, so no sweep deletes an image a runner is about to use.
+    private var pending: [String: [String: Int]] = [:]
 
     public init(contextRoot: URL) {
         self.contextRoot = contextRoot
@@ -113,25 +116,45 @@ public actor ImageBuilds {
             running[key] = task
         }
         waiting[key, default: 0] += 1
+        pending[engineKey, default: [:]][image.tag, default: 0] += 1
         defer {
             waiting[key, default: 1] -= 1
             if waiting[key] == 0 { waiting[key] = nil }
             if running[key] == task { running[key] = nil }
         }
-        try await task.value
+        do {
+            try await task.value
+        } catch {
+            // A tag `use` took meanwhile is no longer pending.
+            if let count = pending[engineKey]?[image.tag] {
+                pending[engineKey]?[image.tag] = count > 1 ? count - 1 : nil
+            }
+            throw error
+        }
+    }
+
+    /// Every tag on this engine that a runner uses, or that `ensure` is making or made for a runner
+    /// that has not used it yet. A sweep deletes no tag in it.
+    public func held(engineKey: String) -> Set<String> {
+        Set(used[engineKey, default: [:]].values).union(pending[engineKey, default: [:]].keys)
     }
 
     /// The runner now uses `tag`. Returns the tags on this engine that no runner uses any more.
     public func use(_ tag: String, runner: String, engineKey: String) -> [String] {
         let before = Set(used[engineKey, default: [:]].values)
         used[engineKey, default: [:]][runner] = tag
-        return before.subtracting(used[engineKey, default: [:]].values).sorted()
+        pending[engineKey]?[tag] = nil
+        return unheld(before, engineKey: engineKey)
     }
 
     /// The runner is gone. Returns the tags on this engine that no runner uses any more.
     public func forget(runner: String, engineKey: String) -> [String] {
         let before = Set(used[engineKey, default: [:]].values)
         used[engineKey]?[runner] = nil
-        return before.subtracting(used[engineKey, default: [:]].values).sorted()
+        return unheld(before, engineKey: engineKey)
+    }
+
+    private func unheld(_ tags: Set<String>, engineKey: String) -> [String] {
+        tags.subtracting(held(engineKey: engineKey)).sorted()
     }
 }

@@ -187,6 +187,12 @@ public struct DockerEngine: ContainerEngine {
         _ = try await checked(["image", "rm", tag])
     }
 
+    public func images(repository: String) async throws -> [String] {
+        try await checked(["image", "ls", repository, "--format", "{{.Repository}}:{{.Tag}}"])
+            .stdout.split(whereSeparator: \.isNewline)
+            .compactMap { ImageReference.tag(String($0), ofRepository: repository) }
+    }
+
     public func run(_ spec: ContainerSpec) async throws -> any ContainerAttachment {
         guard let docker else { throw EngineError.notInstalled }
         return try launcher.launch(docker, ["--context", context] + Self.runArguments(spec), environment: spec.environment)
@@ -218,8 +224,15 @@ public struct DockerEngine: ContainerEngine {
     }
 
     public func containers(labelled value: String) async throws -> [ContainerInfo] {
-        let names = try await checked(["ps", "--all", "--filter", "label=\(ContainerLabels.runner)=\(value)",
-                                       "--format", "{{.Names}}"])
+        try await containers(filter: "label=\(ContainerLabels.runner)=\(value)")
+    }
+
+    public func helmrContainers() async throws -> [ContainerInfo] {
+        try await containers(filter: "label=\(ContainerLabels.runner)")
+    }
+
+    private func containers(filter: String) async throws -> [ContainerInfo] {
+        let names = try await checked(["ps", "--all", "--filter", filter, "--format", "{{.Names}}"])
             .stdout.split(whereSeparator: \.isNewline).map(String.init)
         guard !names.isEmpty else { return [] }
         return try Self.parseInspect(try await checked(["inspect", "--type", "container"] + names).stdout)

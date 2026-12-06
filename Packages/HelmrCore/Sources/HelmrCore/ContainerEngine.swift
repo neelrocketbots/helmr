@@ -80,6 +80,8 @@ public enum ContainerLabels {
     public static let runnerID = "app.helmr.runner-id"
     /// When the container started, in whole seconds since 1970.
     public static let startedAt = "app.helmr.started"
+    /// The image tag the container started from, so a relaunched Helmr knows which images are in use.
+    public static let image = "app.helmr.image"
 }
 
 /// One engine CLI process attached to a container: its output, and when it ends.
@@ -110,6 +112,9 @@ public protocol ContainerEngine: Sendable {
     /// Builds `context/Containerfile` as `tag`, with these build arguments.
     func buildImage(tag: String, context: URL, arguments: [String: String]) async throws
     func deleteImage(_ tag: String) async throws
+    /// The images of `repository` on this engine, each as `repository:tag`. Never another
+    /// repository's, and never an untagged image.
+    func images(repository: String) async throws -> [String]
     /// Creates and starts a container in the foreground: the attachment's process is the engine
     /// CLI, its output the container's, and its exit status the container's.
     func run(_ spec: ContainerSpec) async throws -> any ContainerAttachment
@@ -121,6 +126,27 @@ public protocol ContainerEngine: Sendable {
     func delete(_ id: String) async throws
     /// Every container, running or not, with the label `app.helmr.runner=<value>`.
     func containers(labelled value: String) async throws -> [ContainerInfo]
+    /// Every container Helmr made, for any runner, running or not: those with the label
+    /// `app.helmr.runner`, whatever its value.
+    func helmrContainers() async throws -> [ContainerInfo]
+}
+
+/// Image references as engines print them.
+enum ImageReference {
+    /// `reference` when it is a tag of `repository` on the default registry, without the
+    /// `docker.io/library/` an engine may put in front. nil for any other reference.
+    static func tag(_ reference: String, ofRepository repository: String) -> String? {
+        var name = reference.trimmingCharacters(in: .whitespaces)
+        for prefix in ["docker.io/library/", "docker.io/"] where name.hasPrefix(prefix) {
+            name.removeFirst(prefix.count)
+            break
+        }
+        let head = "\(repository):"
+        guard name.hasPrefix(head) else { return nil }
+        let tag = name.dropFirst(head.count)
+        guard !tag.isEmpty, tag != "<none>", !tag.contains("@"), !tag.contains("/"), !tag.contains(":") else { return nil }
+        return name
+    }
 }
 
 /// Starts long-running child processes whose output is read line by line.

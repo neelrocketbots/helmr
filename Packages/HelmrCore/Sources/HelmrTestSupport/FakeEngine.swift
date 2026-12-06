@@ -81,6 +81,8 @@ final class FakeContainerEngine: ContainerEngine, @unchecked Sendable {
     var stopError: EngineError?
     var deleteError: EngineError?
     var listError: EngineError?
+    /// When set, `images(repository:)` throws this.
+    var imageListError: EngineError?
     /// When set, `follow` records the call and throws this.
     var followError: EngineError?
     var capacityAnswer: (cpus: Int, memoryGB: Int)?
@@ -173,6 +175,12 @@ final class FakeContainerEngine: ContainerEngine, @unchecked Sendable {
         with { _ = $0.images.remove(tag) }
     }
 
+    func images(repository: String) async throws -> [String] {
+        guard running else { throw EngineError.notRunning("") }
+        if let imageListError { throw imageListError }
+        return images.filter { $0.hasPrefix("\(repository):") }.sorted()
+    }
+
     /// Like the real engines' CLIs, a run the engine cannot serve still starts the CLI, which
     /// exits at once and makes no container: 1 when the engine is stopped, 125 when the image is
     /// missing. `runError` stands for a CLI that could not be started at all.
@@ -241,6 +249,12 @@ final class FakeContainerEngine: ContainerEngine, @unchecked Sendable {
         guard running else { throw EngineError.notRunning("") }
         if let listError { throw listError }
         return all.filter { $0.labels[ContainerLabels.runner] == value }
+    }
+
+    func helmrContainers() async throws -> [ContainerInfo] {
+        guard running else { throw EngineError.notRunning("") }
+        if let listError { throw listError }
+        return all.filter { $0.labels[ContainerLabels.runner] != nil }
     }
 }
 

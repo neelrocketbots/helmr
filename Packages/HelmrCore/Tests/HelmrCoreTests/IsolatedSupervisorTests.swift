@@ -56,6 +56,7 @@ private final class Rig: Sendable {
     }
 
     var image: RunnerImage { RunnerImage(runnerVersion: "2.338.2", containerfile: containerfile) }
+    var engineKey: String { ImageBuilds.engineKey(config.isolated!) }
 
     /// `pause` stands for the wait between two looks at an adopted container.
     func supervisor(paused: Bool = false, containerfile: String?? = nil,
@@ -120,7 +121,7 @@ private extension RunnerState {
     #expect(spec?.environment == ["HELMR_JITCONFIG": "JIT-1"])
     #expect(spec?.cpus == 2 && spec?.memoryGB == 4)
     #expect(spec?.labels == [ContainerLabels.runner: rig.config.serviceLabel, ContainerLabels.runnerID: "101",
-                             ContainerLabels.startedAt: "1800000000"])
+                             ContainerLabels.startedAt: "1800000000", ContainerLabels.image: rig.image.tag])
     #expect(snapshot.state == .connecting)
     #expect(snapshot.details.isolated?.imageTag == rig.image.tag)
     #expect(rig.wakes.all.contains(121)) // checks again once the connect time is up
@@ -718,4 +719,73 @@ private func settled(_ rig: Rig, _ supervisor: IsolatedSupervisor) async -> Snap
     let next = await supervisor.tick() // the next check asks again, and GitHub agrees
     #expect(next.details.isolated?.containerID == "helmr-acme-site-1a2b3c4d")
     #expect(rig.engine.live.count == 1 && rig.github.deleted.isEmpty)
+}
+
+// MARK: Image sweep
+
+@Test(.timeLimit(.minutes(1))) func aRunnerImageLeftFromAnEarlierSessionGoesAfterReconcile() async {
+    let rig = Rig()
+    let leftover = "helmr-runner:2.300.0-0123456789ab"
+    rig.engine.images = [leftover, "alpine:3.20", "helmr-runner-extra:1.0"]
+    let supervisor = rig.supervisor()
+    _ = await rig.launched(supervisor)
+    #expect(rig.engine.images == [rig.image.tag, "alpine:3.20", "helmr-runner-extra:1.0"]) // never another repository's
+    #expect(rig.engine.runs.first?.labels[ContainerLabels.image] == rig.image.tag)
+
+    // Listing fails: a passing problem, never attention, and the runner works on.
+    let failing = Rig()
+    failing.engine.imageListError = .command("the engine did not answer")
+    let snapshot = await failing.launched(failing.supervisor())
+    #expect(snapshot.attention == nil)
+    #expect(failing.engine.live.count == 1)
+}
+
+@Test(.timeLimit(.minutes(1))) func anImageAnotherRunnerHoldsOrAContainerStartedFromIsKept() async {
+    let a = Rig()
+    let b = Rig(repo: "Other", sharingEngineWith: a)
+    let heldByB = "helmr-runner:2.301.0-0123456789ab"
+    let stoppedFrom = "helmr-runner:2.302.0-0123456789ab"
+    let busyFrom = "helmr-runner:2.303.0-0123456789ab"
+    let leftover = "helmr-runner:2.300.0-0123456789ab"
+    a.engine.images = [heldByB, stoppedFrom, busyFrom, leftover]
+    _ = await a.images.use(heldByB, runner: b.config.serviceLabel, engineKey: a.engineKey)
+    let third = "actions.runner.acme-third.Mac-third"
+    a.engine.adopt(ContainerInfo(id: "third-stopped", labels: [ContainerLabels.runner: third, ContainerLabels.image: stoppedFrom],
+                                 state: .exited(0)))
+    a.engine.adopt(ContainerInfo(id: "third-busy", labels: [ContainerLabels.runner: third, ContainerLabels.image: busyFrom],
+                                 state: .running))
+    let supervisor = a.supervisor()
+    _ = await a.launched(supervisor)
+    #expect(a.engine.images == [a.image.tag, heldByB, stoppedFrom, busyFrom])
+
+    // A container Helmr made before it labelled images: what it started from is unknown, so nothing goes.
+    await a.connect()
+    a.engine.images.insert(leftover)
+    a.engine.adopt(ContainerInfo(id: "unlabelled", labels: [ContainerLabels.runner: third], state: .running))
+    a.github.runnerResult = .success(nil)
+    a.engine.exit("helmr-acme-site-1a2b3c4d", code: 0)
+    #expect(await until {
+        _ = await supervisor.tick()
+        return a.engine.runs.count == 2
+    })
+    #expect(a.engine.images.contains(leftover))
+}
+
+@Test(.timeLimit(.minutes(1))) func anAdoptedContainersImageIsHeldUntilItEnds() async {
+    let rig = Rig()
+    let old = "helmr-runner:2.300.0-0123456789ab"
+    rig.engine.images = [old]
+    rig.engine.adopt(ContainerInfo(id: "busy", labels: [ContainerLabels.runner: rig.config.serviceLabel,
+                                                        ContainerLabels.runnerID: "7", ContainerLabels.image: old],
+                                   state: .running))
+    rig.github.runnerResult = .success(RemoteRunner(id: 7, name: "Mac-site", isOnline: true, busy: true))
+    let supervisor = rig.supervisor()
+    _ = await rig.launched(supervisor)
+    #expect(rig.engine.images == [old, rig.image.tag])
+    #expect(await rig.images.held(engineKey: rig.engineKey) == [old, rig.image.tag])
+
+    rig.engine.exit("busy", code: 0)
+    rig.github.runnerResult = .success(nil)
+    #expect(await until { await supervisor.tick().details.isolated?.containerID == "helmr-acme-site-1a2b3c4d" })
+    #expect(rig.engine.images == [rig.image.tag]) // its container is gone, and the next one started from the new image
 }

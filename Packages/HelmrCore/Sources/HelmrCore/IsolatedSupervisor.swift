@@ -341,6 +341,7 @@ public actor IsolatedSupervisor: RunnerSupervising {
             if let runnerID { try? await github.deleteRunner(id: runnerID) }
         }
         reconciled = true
+        await sweepImages()
     }
 
     /// Follows a container that runs a job. false when the engine would not follow it.
@@ -354,6 +355,10 @@ public actor IsolatedSupervisor: RunnerSupervising {
             return false
         }
         feed.begin()
+        if let tag = info.labels[ContainerLabels.image] {
+            // Held for the runner until its next container starts, as a container it started is.
+            _ = await images.use(tag, runner: config.serviceLabel, engineKey: engineKey)
+        }
         let startedAt = info.labels[ContainerLabels.startedAt].flatMap(Double.init).map(Date.init(timeIntervalSince1970:))
         running = Running(id: info.id, runnerID: runnerID, startedAt: startedAt ?? now(), jobStartedAt: now(),
                           adopted: true, watcher: watch(info.id, attachment, inspecting: !engine.followEndsWhenContainerExits))
@@ -392,7 +397,8 @@ public actor IsolatedSupervisor: RunnerSupervising {
         let spec = ContainerSpec(
             name: name, image: image.tag,
             labels: [ContainerLabels.runner: config.serviceLabel, ContainerLabels.runnerID: String(jit.runnerID),
-                     ContainerLabels.startedAt: String(Int(current.timeIntervalSince1970))],
+                     ContainerLabels.startedAt: String(Int(current.timeIntervalSince1970)),
+                     ContainerLabels.image: image.tag],
             environment: ["HELMR_JITCONFIG": jit.encoded], cpus: settings.cpus, memoryGB: settings.memoryGB)
         feed.begin()
         do {
@@ -409,9 +415,8 @@ public actor IsolatedSupervisor: RunnerSupervising {
         }
         // The container before this one is deleted: its image goes unless a runner holds it,
         // started or prepared.
-        for unused in await images.use(image.tag, runner: config.serviceLabel, engineKey: engineKey) {
-            try? await engine.deleteImage(unused)
-        }
+        _ = await images.use(image.tag, runner: config.serviceLabel, engineKey: engineKey)
+        await sweepImages()
     }
 
     /// A 409 means GitHub still lists a runner with this name. When it is one Helmr issued and it
@@ -531,9 +536,8 @@ public actor IsolatedSupervisor: RunnerSupervising {
             preparingReason = nil
             passingProblem = nil
             // The image prepared before is deleted only if no runner holds it, prepared or started.
-            for unused in await images.use(image.tag, runner: preparedKey, engineKey: engineKey) {
-                try? await engine.deleteImage(unused)
-            }
+            _ = await images.use(image.tag, runner: preparedKey, engineKey: engineKey)
+            await sweepImages()
             wake(0)
         case .failed(let kind, let message):
             preparingReason = nil
@@ -548,6 +552,35 @@ public actor IsolatedSupervisor: RunnerSupervising {
                 releaseCheckedAt = nil // try again at the next check
             }
             wake(RemoteSchedule.activeInterval)
+        }
+    }
+
+    /// Deletes every `helmr-runner` image on this engine that no runner holds in `images` and that
+    /// no container Helmr made, for any runner, started from: images from before a relaunch, a
+    /// cancelled setup or an older Containerfile too. A failure is a passing problem.
+    private func sweepImages() async {
+        let tags: [String], containers: [ContainerInfo]
+        do {
+            tags = try await engine.images(repository: RunnerImage.repository)
+            guard !tags.isEmpty else { return }
+            containers = try await engine.helmrContainers()
+        } catch {
+            passingProblem = "Helmr could not look for runner images no runner uses: " + engineProblem(error)
+            return
+        }
+        var started: Set<String> = []
+        for container in containers {
+            // Made before Helmr labelled images: what it started from is unknown, so nothing goes.
+            guard let tag = container.labels[ContainerLabels.image] else { return }
+            started.insert(tag)
+        }
+        let held = await images.held(engineKey: engineKey)
+        for tag in tags where RunnerImage.runnerVersion(fromTag: tag) != nil && !held.contains(tag) && !started.contains(tag) {
+            do {
+                try await engine.deleteImage(tag)
+            } catch {
+                passingProblem = "Helmr could not delete the unused runner image \(tag): " + engineProblem(error)
+            }
         }
     }
 

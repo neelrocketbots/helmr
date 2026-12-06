@@ -99,3 +99,28 @@ private let release = RunnerRelease(version: "2.338.2", assetURL: URL(string: "h
     #expect(ImageBuilds.engineKey(IsolatedSettings(engine: .colima, dockerContext: "colima-work")) == "colima:colima-work")
     #expect(ImageBuilds.engineKey(IsolatedSettings(engine: .appleContainer)) == "apple-container")
 }
+
+@Test func anImageBeingPreparedIsHeldUntilARunnerUsesIt() async throws {
+    let engine = FakeContainerEngine()
+    let gate = Gate()
+    engine.buildGate = gate
+    let builds = ImageBuilds(contextRoot: FileManager.default.temporaryDirectory.appendingPathComponent("helmr-ib-\(UUID().uuidString)"))
+    let image = RunnerImage(runnerVersion: "2.338.2", containerfile: "FROM x\n")
+    #expect(await builds.use("old", runner: "a", engineKey: "k").isEmpty)
+    let build = Task { try await builds.ensure(image, containerfile: "FROM x\n", release: release, on: engine, engineKey: "k") }
+    await gate.reached()
+    #expect(await builds.held(engineKey: "k") == ["old", image.tag]) // while it builds
+    #expect(await builds.held(engineKey: "other").isEmpty)
+    gate.open()
+    try await build.value
+    #expect(await builds.held(engineKey: "k") == ["old", image.tag]) // built, and no runner has it yet
+    #expect(await builds.use(image.tag, runner: "a", engineKey: "k") == ["old"])
+    #expect(await builds.held(engineKey: "k") == [image.tag])
+    #expect(await builds.forget(runner: "a", engineKey: "k") == [image.tag])
+    #expect(await builds.held(engineKey: "k").isEmpty)
+
+    engine.buildError = .command("no space left on device")
+    let failed = RunnerImage(runnerVersion: "2.339.0", containerfile: "FROM x\n")
+    _ = try? await builds.ensure(failed, containerfile: "FROM x\n", release: release, on: engine, engineKey: "k")
+    #expect(await builds.held(engineKey: "k").isEmpty) // a failed build holds nothing
+}

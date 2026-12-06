@@ -90,6 +90,22 @@ public struct AppleContainerEngine: ContainerEngine {
         }
     }
 
+    /// The tags of `repository` in `container image list --format json` output. Each image names
+    /// itself in full there, as `docker.io/library/<repository>:<tag>`.
+    static func parseImages(_ json: String, repository: String) throws -> [String] {
+        struct Image: Decodable {
+            struct Configuration: Decodable { let name: String? }
+            let configuration: Configuration?
+        }
+        let images: [Image]
+        do {
+            images = try JSONDecoder().decode([Image].self, from: Data(json.utf8))
+        } catch {
+            throw EngineError.command("unreadable image list: \(Phrase.clip(json, limit: 120))")
+        }
+        return images.compactMap { $0.configuration?.name.flatMap { ImageReference.tag($0, ofRepository: repository) } }
+    }
+
     static func saysRunning(_ result: CommandResult) -> Bool {
         let text = (result.stdout + result.stderr).lowercased()
         return result.exitCode == 0 && text.contains("running") && !text.contains("not running")
@@ -143,6 +159,10 @@ public struct AppleContainerEngine: ContainerEngine {
         _ = try await call(["image", "delete", tag])
     }
 
+    public func images(repository: String) async throws -> [String] {
+        try Self.parseImages(try await call(["image", "list", "--format", "json"]).stdout, repository: repository)
+    }
+
     public func run(_ spec: ContainerSpec) async throws -> any ContainerAttachment {
         try launcher.launch(executable, Self.runArguments(spec), environment: spec.environment)
     }
@@ -172,5 +192,10 @@ public struct AppleContainerEngine: ContainerEngine {
     public func containers(labelled value: String) async throws -> [ContainerInfo] {
         let result = try await call(["list", "--all", "--format", "json"])
         return try Self.parseContainers(result.stdout).filter { $0.labels[ContainerLabels.runner] == value }
+    }
+
+    public func helmrContainers() async throws -> [ContainerInfo] {
+        let result = try await call(["list", "--all", "--format", "json"])
+        return try Self.parseContainers(result.stdout).filter { $0.labels[ContainerLabels.runner] != nil }
     }
 }

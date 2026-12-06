@@ -175,3 +175,33 @@ private func engine(_ kind: EngineKind = .colima, context: String = "colima", co
     #expect(launch.executable == "/opt/homebrew/bin/docker")
     #expect(launch.arguments == ["--context", "orbstack", "logs", "--follow", "c1"])
 }
+
+@Test func listsOnlyTheTagsOfTheRunnerRepositoryInTheContext() async throws {
+    let commands = FakeCommands()
+    commands.result = CommandResult(exitCode: 0, stdout: """
+        helmr-runner:2.338.2-0123456789ab
+        helmr-runner:<none>
+        helmr-runner:2.300.0-0123456789ab
+        ubuntu:24.04
+
+        """)
+    let tags = try await engine(.orbStack, context: "orbstack", commands: commands).images(repository: "helmr-runner")
+    #expect(commands.calls.map(\.arguments) == [
+        ["--context", "orbstack", "image", "ls", "helmr-runner", "--format", "{{.Repository}}:{{.Tag}}"],
+    ])
+    #expect(tags == ["helmr-runner:2.338.2-0123456789ab", "helmr-runner:2.300.0-0123456789ab"])
+}
+
+@Test func listsEveryContainerHelmrMadeInTheContext() async throws {
+    let commands = FakeCommands()
+    commands.respond = { call in
+        if call.arguments.contains("ps") { return CommandResult(exitCode: 0, stdout: "a\nb\n") }
+        return CommandResult(exitCode: 0, stdout: inspected)
+    }
+    let found = try await engine(commands: commands).helmrContainers()
+    #expect(commands.calls.map(\.arguments) == [
+        ["--context", "colima", "ps", "--all", "--filter", "label=app.helmr.runner", "--format", "{{.Names}}"],
+        ["--context", "colima", "inspect", "--type", "container", "a", "b"],
+    ])
+    #expect(found.count == 3)
+}

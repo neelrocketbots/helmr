@@ -125,3 +125,32 @@ private func engine(_ commands: FakeCommands = FakeCommands(), launcher: FakeLau
 @Test func followDoesNotEndByItselfSoTheSupervisorPollsInspect() {
     #expect(!engine().followEndsWhenContainerExits)
 }
+
+/// `container image list --format json` from container 1.7.1, cut to the fields Helmr reads, with
+/// one image Helmr built and two it did not.
+private let imageList = #"""
+[{"configuration":{"creationDate":"2026-04-16T23:53:24Z","descriptor":{"digest":"sha256:d9e8","mediaType":"application/vnd.oci.image.index.v1+json","size":9226},"name":"docker.io/library/alpine:3.20"},"id":"d9e8","variants":[]},
+ {"configuration":{"creationDate":"2026-12-05T10:00:00Z","descriptor":{"digest":"sha256:aa11","mediaType":"application/vnd.oci.image.index.v1+json","size":512},"name":"docker.io/library/helmr-runner:2.338.2-0123456789ab"},"id":"aa11","variants":[]},
+ {"configuration":{"name":"helmr-runner:2.300.0-0123456789ab"},"id":"bb22"},
+ {"configuration":{"name":"ghcr.io/someone/helmr-runner:1.0"},"id":"cc33"},
+ {"configuration":{"name":"docker.io/library/helmr-runner-extra:1.0"},"id":"dd44"},
+ {"configuration":{"name":"docker.io/library/ubuntu:24.04"},"id":"ee55"}]
+"""#
+
+@Test func listsOnlyTheTagsOfTheRunnerRepository() async throws {
+    let commands = FakeCommands()
+    commands.result = CommandResult(exitCode: 0, stdout: imageList)
+    let tags = try await engine(commands).images(repository: "helmr-runner")
+    #expect(commands.calls.map(\.arguments) == [["image", "list", "--format", "json"]])
+    #expect(tags == ["helmr-runner:2.338.2-0123456789ab", "helmr-runner:2.300.0-0123456789ab"])
+    #expect(try AppleContainerEngine.parseImages("[]", repository: "helmr-runner").isEmpty)
+    #expect(throws: EngineError.self) { try AppleContainerEngine.parseImages("not json", repository: "helmr-runner") }
+}
+
+@Test func listsEveryContainerHelmrMadeForAnyRunner() async throws {
+    let commands = FakeCommands()
+    commands.result = CommandResult(exitCode: 0, stdout: listed)
+    let found = try await engine(commands).helmrContainers()
+    #expect(commands.calls.map(\.arguments) == [["list", "--all", "--format", "json"]])
+    #expect(found.map(\.id) == ["helmr-acme-widget-1a2b3c4d", "helmr-acme-widget-99999999"])
+}
