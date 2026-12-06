@@ -60,15 +60,17 @@ enum EngineIntegration {
         FROM ubuntu:24.04
         ARG GREETING
         RUN echo "$GREETING" > /greeting
-        CMD ["/bin/sh", "-c", "cat /greeting; echo ready; sleep ${HELMR_IT_SLEEP:-600}; echo done"]
+        CMD ["/bin/bash", "-c", "if [ -n \\"${HELMR_IT_CONSOLE:-}\\" ]; then mkdir -p /home/runner/.helmr; exec > >(tee -a \(RunnerImage.consoleFile)) 2>&1; fi; cat /greeting; echo ready; sleep ${HELMR_IT_SLEEP:-600}; echo done"]
         """.write(to: context.appendingPathComponent("Containerfile"), atomically: true, encoding: .utf8)
 
         try await engine.buildImage(tag: tag, context: context, arguments: ["GREETING": "hello from the build"])
         #expect(try await engine.imageExists(tag))
 
-        func spec(_ name: String, sleep: Int) -> ContainerSpec {
+        /// `console`: the output also goes to the console file, as the runner image's entrypoint does it.
+        func spec(_ name: String, sleep: Int, console: Bool = false) -> ContainerSpec {
             ContainerSpec(name: "\(label)-\(name)", image: tag, labels: [ContainerLabels.runner: label],
-                          environment: ["HELMR_IT_SLEEP": String(sleep)], cpus: 1, memoryGB: 1)
+                          environment: ["HELMR_IT_SLEEP": String(sleep), "HELMR_IT_CONSOLE": console ? "1" : ""],
+                          cpus: 1, memoryGB: 1)
         }
 
         // 1. A container outlives its CLI process. On container 1.7.1 `follow` does not end when it exits: the test detaches it.
@@ -107,9 +109,26 @@ enum EngineIntegration {
             Issue.record("a stopped container must report that it exited")
         }
 
-        // 3. Everything goes again.
+        // 3. What a container prints after its CLI was killed, as when Helmr quits, still reaches a
+        // follow. Apple's container stops keeping the output then: its follow reads the console file.
+        let third = spec("third", sleep: 25, console: true)
+        let started = try await engine.run(third)
+        #expect(await within(180) { await waitForLine("ready", in: started) } == true)
+        started.detach()
+        _ = await started.exitCode()
+        let later = try await engine.follow(third.name)
+        #expect(await within(120) { await waitForLine("done", in: later) } == true,
+                "a line printed after the CLI was killed must reach the follow")
+        if await within(60, { await later.exitCode() }) == nil { later.detach() }
+        for _ in 0..<30 {
+            if case .exited = try await engine.inspect(third.name)?.state { break }
+            try await Task.sleep(for: .seconds(2))
+        }
+
+        // 4. Everything goes again.
         try await engine.delete(first.name)
         try await engine.delete(second.name)
+        try await engine.delete(third.name)
         #expect(try await engine.inspect(second.name) == nil)
         #expect(try await engine.containers(labelled: label).isEmpty)
         try await engine.deleteImage(tag)
