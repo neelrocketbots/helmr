@@ -557,6 +557,42 @@ private extension RunnerState {
     #expect(snapshot.state == .connecting)
 }
 
+@Test(.timeLimit(.minutes(1))) func theExportSaysTheImageIsFinishing() async throws {
+    let rig = Rig()
+    let gate = Gate()
+    rig.engine.buildGate = gate
+    rig.engine.buildProgress = [BuildProgress(step: 5, total: 7), BuildProgress.finishing(total: 7)]
+    let supervisor = rig.supervisor()
+    _ = await supervisor.tick()
+    await gate.reached()
+    var state = await supervisor.tick().state
+    let shown = await until {
+        state = await supervisor.tick().state
+        return state == .preparing("Finishing the runner image.")
+    }
+    #expect(shown, "\(state)")
+    gate.open()
+    #expect(await rig.launched(supervisor).state == .connecting)
+}
+
+@Test(.timeLimit(.minutes(1))) func aFailedAskAfterConnectingIsTriedAgainAtTheNextTick() async {
+    let rig = Rig()
+    let supervisor = rig.supervisor()
+    _ = await rig.launched(supervisor)
+    await rig.connect()
+    guard case .success(let online?) = rig.github.runnerResult else { Issue.record("not registered"); return }
+    rig.github.runnerAnswers = [.failure(.transport("The network connection was lost."))]
+    let before = rig.github.runnerCalls
+    let failed = await supervisor.tick()
+    #expect(rig.github.runnerCalls == before + 1)
+    #expect(failed.details.remote != .runner(online)) // still the answer from before it connected
+    let fresh = await supervisor.tick() // asked again, once
+    #expect(rig.github.runnerCalls == before + 2)
+    #expect(fresh.details.remote == .runner(online))
+    _ = await supervisor.tick()
+    #expect(rig.github.runnerCalls == before + 2)
+}
+
 @Test(.timeLimit(.minutes(1))) func aBuildThatEndsAfterRemoveLeavesNoImage() async throws {
     let rig = Rig()
     let gate = Gate()

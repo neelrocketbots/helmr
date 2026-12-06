@@ -616,6 +616,21 @@ private struct CandidateAccount: GitHubAccountAPI {
         == StepRow(title: "Build the runner image", state: .waiting))
 }
 
+@MainActor @Test func theBuildRowSaysWhenTheImageIsFinishingAndKeepsItsPlace() {
+    let finishing = SetupModel.isolatedChecklist(current: .buildingImage, building: .finishing(total: 7))[2]
+    #expect(finishing == StepRow(title: "Finishing the runner image…", state: .current, progress: 1))
+    // One row whatever it says, so the list does not rebuild it at each step.
+    let ids = [SetupModel.isolatedChecklist(current: .startingEngine)[2].id,
+               SetupModel.isolatedChecklist(current: .buildingImage)[2].id,
+               SetupModel.isolatedChecklist(current: .buildingImage, building: BuildProgress(step: 3, total: 7))[2].id,
+               finishing.id,
+               SetupModel.isolatedChecklist(current: .confirming)[2].id]
+    #expect(Set(ids).count == 1)
+    #expect(Set(SetupModel.isolatedChecklist(current: .buildingImage).map(\.id)).count == 5)
+    #expect(Set(SetupModel.checklist(current: .installing).map(\.id)).count == 5)
+    #expect(SetupModel.checklist(current: .installing)[1].id == SetupModel.checklist(current: .starting)[1].id)
+}
+
 
 final class DetectCounter: @unchecked Sendable {
     private let lock = NSLock()

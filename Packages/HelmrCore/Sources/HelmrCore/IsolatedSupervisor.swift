@@ -110,8 +110,8 @@ public actor IsolatedSupervisor: RunnerSupervising {
     private var checkReady = false
     private var preparing: Task<Void, Never>?
     private var preparingReason: String?
-    /// The highest step the current preparation's image build has reported.
-    private var buildStep = 0
+    /// The furthest the current preparation's image build has reported.
+    private var building: BuildProgress?
     private var releaseCheckedAt: Date?
     private var attention: (kind: AttentionKind, message: String)?
     /// A problem that clears by itself, such as GitHub out of reach.
@@ -270,11 +270,12 @@ public actor IsolatedSupervisor: RunnerSupervising {
 
     /// GitHub lists a new container's runner offline until it connects. Once the console shows it
     /// connected, GitHub is asked about it again, once, so Details does not keep the answer from
-    /// before. A tick that asked anyway counts.
+    /// before. A tick that asked anyway counts. When GitHub does not answer, the next tick asks
+    /// again, once per tick, until it does.
     private func askOnceConnected(alreadyAsked: Bool) async {
         guard let running, feed.snapshot.sessionCreatedAt != nil, askedAfterConnecting != running.runnerID else { return }
-        askedAfterConnecting = running.runnerID
-        if !alreadyAsked { _ = await refreshRunner() }
+        let answered = alreadyAsked ? remoteAnswered : await refreshRunner()
+        if answered { askedAfterConnecting = running.runnerID }
     }
 
     /// Asks GitHub about the runner alone. false when GitHub did not answer.
@@ -592,7 +593,7 @@ public actor IsolatedSupervisor: RunnerSupervising {
         guard ready == nil || releaseDue else { return }
         releaseCheckedAt = current
         if ready == nil { preparingReason = "Starting \(settings.engine.displayName)." }
-        buildStep = 0
+        building = nil
         let engine = engine, github = github, images = images, containerfile = containerfile
         let engineKey = engineKey
         preparing = Task { [weak self] in
@@ -611,17 +612,18 @@ public actor IsolatedSupervisor: RunnerSupervising {
         if ready == nil { preparingReason = reason }
     }
 
-    /// Steps arrive on tasks of their own, maybe out of order: only a higher one counts, and none
+    /// Steps arrive on tasks of their own, maybe out of order: only a further one counts, and none
     /// once the preparation ended.
     private func buildReached(_ progress: BuildProgress) {
-        guard preparing != nil, progress.step > buildStep else { return }
-        buildStep = progress.step
+        guard preparing != nil, progress.isPast(building) else { return }
+        building = progress
         preparingSays(Self.buildingReason(progress))
     }
 
     /// What the runner page says while the image builds.
     static func buildingReason(_ progress: BuildProgress?) -> String {
         guard let progress else { return "Building the runner image. The first build takes a few minutes." }
+        if progress.finishing { return "Finishing the runner image." }
         return "Building the runner image: \(progress.summary)."
     }
 

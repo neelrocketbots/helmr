@@ -476,7 +476,7 @@ public final class SetupModel {
     /// Steps arrive on tasks of their own, maybe out of order: only a higher one counts, and only
     /// while setup works.
     private func buildReached(_ progress: BuildProgress) {
-        guard stage == .working, progress.step > (buildProgress?.step ?? 0) else { return }
+        guard stage == .working, progress.isPast(buildProgress) else { return }
         buildProgress = progress
     }
 
@@ -506,12 +506,19 @@ public struct StepRow: Identifiable, Equatable {
     public var state: State
     /// How much of a step under way is done, from 0 to 1, when it says.
     public var progress: Double?
-    public var id: String { title }
+    /// The step the row stands for: its title changes as the step goes on, its place does not.
+    public var id: String
 
-    public init(title: String, state: State, progress: Double? = nil) {
+    public init(title: String, state: State, progress: Double? = nil, id: String? = nil) {
         self.title = title
         self.state = state
         self.progress = progress
+        self.id = id ?? title
+    }
+
+    /// Rows are alike when they read alike; `id` only keeps a row's place in the list.
+    public static func == (lhs: StepRow, rhs: StepRow) -> Bool {
+        lhs.title == rhs.title && lhs.state == rhs.state && lhs.progress == rhs.progress
     }
 }
 
@@ -541,15 +548,17 @@ public extension SetupModel {
     static func isolatedChecklist(current: IsolatedSetup.Step?, building: BuildProgress? = nil) -> [StepRow] {
         let position = current?.rawValue ?? 0
         return isolatedWording.map { item in
-            if item.step.rawValue < position { return StepRow(title: item.done, state: .done) }
+            let id = "isolated.\(item.step)"
+            if item.step.rawValue < position { return StepRow(title: item.done, state: .done, id: id) }
             if item.step.rawValue == position {
                 if item.step == .buildingImage, let building {
-                    return StepRow(title: "Building the runner image: \(building.summary)…", state: .current,
-                                   progress: building.fraction)
+                    let title = building.finishing ? "Finishing the runner image…"
+                        : "Building the runner image: \(building.summary)…"
+                    return StepRow(title: title, state: .current, progress: building.fraction, id: id)
                 }
-                return StepRow(title: item.current, state: .current)
+                return StepRow(title: item.current, state: .current, id: id)
             }
-            return StepRow(title: item.waiting, state: .waiting)
+            return StepRow(title: item.waiting, state: .waiting, id: id)
         }
     }
 
@@ -563,9 +572,10 @@ public extension SetupModel {
     static func checklist(current: RunnerSetup.Step?) -> [StepRow] {
         let position = current?.rawValue ?? 0
         return wording.map { item in
-            if item.step.rawValue < position { return StepRow(title: item.done, state: .done) }
-            if item.step.rawValue == position { return StepRow(title: item.current, state: .current) }
-            return StepRow(title: item.waiting, state: .waiting)
+            let id = "host.\(item.step)"
+            if item.step.rawValue < position { return StepRow(title: item.done, state: .done, id: id) }
+            if item.step.rawValue == position { return StepRow(title: item.current, state: .current, id: id) }
+            return StepRow(title: item.waiting, state: .waiting, id: id)
         }
     }
 }
