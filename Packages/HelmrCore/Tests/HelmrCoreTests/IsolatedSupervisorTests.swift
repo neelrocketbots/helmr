@@ -930,3 +930,35 @@ private func settled(_ rig: Rig, _ supervisor: IsolatedSupervisor) async -> Snap
     rig.engine.exit(id, code: 0)
     #expect(await until { await supervisor.tick().state == .stopped })
 }
+
+// MARK: A flapping engine
+
+@Test(.timeLimit(.minutes(1))) func anEngineThatKeepsStoppingBeforeAContainerConnectsNeedsTheUser() async {
+    let rig = Rig()
+    let supervisor = rig.supervisor()
+    let id = "helmr-acme-site-1a2b3c4d"
+    /// The engine stops before the waiting container connects; the runner starts it again.
+    func engineDies() async -> Snapshot {
+        rig.engine.running = false
+        rig.github.runnerResult = .success(nil)
+        rig.engine.exit(id, code: 137)
+        return await settled(rig, supervisor)
+    }
+    _ = await rig.launched(supervisor)
+    #expect(await engineDies().attention == nil)
+    #expect(await engineDies().attention == nil)
+
+    // A container connects: the count starts again.
+    await rig.connect()
+    _ = await supervisor.tick(forceRemote: true)
+    await rig.runs("build")
+    rig.github.runnerResult = .success(nil)
+    rig.engine.exit(id, code: 0)
+    _ = await settled(rig, supervisor)
+    #expect(await engineDies().attention == nil)
+    #expect(await engineDies().attention == nil)
+    let third = await engineDies()
+    #expect(third.attention == .engineNotRunning)
+    #expect(rig.engine.calls.filter { $0 == "start" }.count == 4) // not a fifth time
+    #expect(rig.engine.live.isEmpty)
+}

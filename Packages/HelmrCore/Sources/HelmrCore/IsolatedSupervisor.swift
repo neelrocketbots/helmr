@@ -83,6 +83,8 @@ public actor IsolatedSupervisor: RunnerSupervising {
     private var ended: [(id: String, code: Int32?, confirmed: Bool)] = []
     private var lastExitCode: Int32?
     private var failuresInARow = 0
+    /// Times in a row the engine stopped, or lost the image, before a container connected.
+    private var engineLossesInARow = 0
     /// The runner ids Helmr asked GitHub for. Only these are deleted there. Kept on disk too,
     /// oldest first, so a registration whose container went while Helmr was closed is still known.
     private var issued: Set<Int> = []
@@ -169,6 +171,7 @@ public actor IsolatedSupervisor: RunnerSupervising {
         guard !intent.removed else { return currentSnapshot() }
         attention = nil
         failuresInARow = 0
+        engineLossesInARow = 0
         checkReady = true
         schedule.askAtNextTick()
         return await run(forceRemote: true)
@@ -330,11 +333,19 @@ public actor IsolatedSupervisor: RunnerSupervising {
             if case .runner(let listed) = remote, listed.id == finished.runnerID { remote = .missing }
             if connected {
                 failuresInARow = 0
+                engineLossesInARow = 0
             } else if let tag = ready?.image.tag, !(await canStart(from: tag)) {
                 // The engine stopped, or lost the image: not the container's fault. The next check
-                // prepares again, which starts the engine or builds the image.
+                // prepares again, which starts the engine or builds the image. An engine that keeps
+                // stopping before any container connects needs the user.
                 ready = nil
                 failuresInARow = 0
+                engineLossesInARow += 1
+                if engineLossesInARow >= Self.failuresBeforeAttention {
+                    let name = settings.engine.displayName
+                    attention = (.engineNotRunning,
+                                 "\(name) stopped three times in a row before a container connected to GitHub. Check \(name), then Try Again.")
+                }
             } else {
                 failuresInARow += 1
                 if failuresInARow >= Self.failuresBeforeAttention {
@@ -721,6 +732,7 @@ public actor IsolatedSupervisor: RunnerSupervising {
         intent.userStopped = false
         attention = nil
         failuresInARow = 0
+        engineLossesInARow = 0
         schedule.askAtNextTick()
         wake(0)
     }
