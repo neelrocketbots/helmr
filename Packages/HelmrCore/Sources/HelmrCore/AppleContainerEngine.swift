@@ -54,8 +54,10 @@ public struct AppleContainerEngine: ContainerEngine {
 
     private struct Snapshot: Decodable {
         struct Configuration: Decodable {
+            struct Image: Decodable { let reference: String? }
             let id: String
             let labels: [String: String]?
+            let image: Image?
         }
         /// A plain string in some versions, an object with `state` in others.
         enum Status: Decodable {
@@ -88,7 +90,8 @@ public struct AppleContainerEngine: ContainerEngine {
             case .text(let text) where ["stopped", "exited"].contains(text.lowercased()): state = .exited(nil)
             case .text(let text): state = .other(text)
             }
-            return ContainerInfo(id: snapshot.configuration.id, labels: snapshot.configuration.labels ?? [:], state: state)
+            return ContainerInfo(id: snapshot.configuration.id, labels: snapshot.configuration.labels ?? [:], state: state,
+                                 image: snapshot.configuration.image?.reference.flatMap(ImageReference.short))
         }
     }
 

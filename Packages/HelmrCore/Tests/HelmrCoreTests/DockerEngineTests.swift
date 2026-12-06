@@ -232,3 +232,28 @@ private func engine(_ kind: EngineKind = .colima, context: String = "colima", co
     }
     await #expect(throws: EngineError.self) { try await docker.helmrContainers() }
 }
+
+/// `docker inspect --type container` for a stray container started from alpine and a runner's
+/// container: `Config.Image` is the reference it was started with, `Image` the image's ID.
+private let inspectedWithImages = #"""
+[{"Id":"c0ffee11","Created":"2026-12-05T10:08:40.1Z","Name":"/helmr-probe",
+  "State":{"Status":"exited","Running":false,"ExitCode":4},
+  "Image":"sha256:d9e853e87e55526f6b2917df91a2115c36dd7c696a35be12163d44e6e2a4b6bc",
+  "Config":{"Hostname":"c0ffee11","Image":"alpine:3.20","Labels":{"app.helmr.runner":"probe"}}},
+ {"Id":"4f1c0d9a","Created":"2026-12-06T07:26:32.5Z","Name":"/helmr-acme-widget-4714af98",
+  "State":{"Status":"running","Running":true,"ExitCode":0},
+  "Image":"sha256:5be0d1c3a2f4e6b7980a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60",
+  "Config":{"Hostname":"4f1c0d9a","Image":"docker.io/library/helmr-runner:2.338.2-796cd0a9769d",
+            "Labels":{"app.helmr.runner":"actions.runner.acme-widget.Mac-widget","app.helmr.runner-id":"59"}}},
+ {"Id":"9d9d","Name":"/by-id","State":{"Status":"exited","Running":false,"ExitCode":0},
+  "Image":"sha256:5be0d1c3a2f4e6b7980a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60",
+  "Config":{"Image":"sha256:5be0d1c3a2f4e6b7980a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60","Labels":{"app.helmr.runner":"probe"}}}]
+"""#
+
+@Test func readsTheImageEachDockerContainerWasStartedFrom() throws {
+    let found = try DockerEngine.parseInspect(inspectedWithImages)
+    #expect(found.map(\.id) == ["helmr-probe", "helmr-acme-widget-4714af98", "by-id"])
+    // Started by image ID: which tag that was is unknown.
+    #expect(found.map(\.image) == ["alpine:3.20", "helmr-runner:2.338.2-796cd0a9769d", nil])
+    #expect(try DockerEngine.parseInspect(inspected).map(\.image) == ["helmr-runner:2.338.2-0123456789ab", nil, nil])
+}

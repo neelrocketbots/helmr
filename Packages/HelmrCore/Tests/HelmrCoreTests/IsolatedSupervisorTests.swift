@@ -875,6 +875,25 @@ private func settled(_ rig: Rig, _ supervisor: IsolatedSupervisor) async -> Snap
     #expect(a.engine.images.contains(leftover))
 }
 
+/// A stopped probe with Helmr's runner label and no image label, started from alpine, once blocked
+/// every sweep. The engine says what each container started from; the label is only a fallback.
+@Test(.timeLimit(.minutes(1))) func theImageTheEngineReportsDecidesWhatAContainerKeeps() async {
+    let rig = Rig()
+    let leftover = "helmr-runner:2.300.0-0123456789ab"
+    let keptFrom = "helmr-runner:2.302.0-0123456789ab"
+    let labelledOnly = "helmr-runner:2.303.0-0123456789ab"
+    rig.engine.images = [leftover, keptFrom, labelledOnly, "alpine:3.20"]
+    rig.engine.adopt(ContainerInfo(id: "helmr-probe", labels: [ContainerLabels.runner: "probe"], state: .exited(4),
+                                   image: "alpine:3.20"))
+    let third = "actions.runner.acme-third.Mac-third"
+    rig.engine.adopt(ContainerInfo(id: "third-stopped", labels: [ContainerLabels.runner: third], state: .exited(0),
+                                   image: keptFrom))
+    rig.engine.adopt(ContainerInfo(id: "third-old", labels: [ContainerLabels.runner: third, ContainerLabels.image: labelledOnly],
+                                   state: .exited(0)))
+    _ = await rig.launched(rig.supervisor())
+    #expect(rig.engine.images == [rig.image.tag, keptFrom, labelledOnly, "alpine:3.20"])
+}
+
 @Test(.timeLimit(.minutes(1))) func anAdoptedContainersImageIsHeldUntilItEnds() async {
     let rig = Rig()
     let old = "helmr-runner:2.300.0-0123456789ab"

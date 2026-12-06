@@ -739,8 +739,8 @@ public actor IsolatedSupervisor: RunnerSupervising {
     }
 
     /// Deletes every `helmr-runner` image on this engine that no runner holds in `images` and that
-    /// no container Helmr made, for any runner, started from: images from before a relaunch, a
-    /// cancelled setup or an older Containerfile too. A failure is a passing problem.
+    /// no container with Helmr's runner label, for any runner, started from: images from before a
+    /// relaunch, a cancelled setup or an older Containerfile too. A failure is a passing problem.
     private func sweepImages() async {
         let tags: [String], containers: [ContainerInfo]
         do {
@@ -753,9 +753,10 @@ public actor IsolatedSupervisor: RunnerSupervising {
         }
         var started: Set<String> = []
         for container in containers {
-            // Made before Helmr labelled images: what it started from is unknown, so nothing goes.
-            guard let tag = container.labels[ContainerLabels.image] else { return }
-            started.insert(tag)
+            // The engine says what the container started from; Helmr's label says it when the
+            // engine does not. Unknown by both: anything may be in use, so nothing goes.
+            guard let image = container.image ?? container.labels[ContainerLabels.image] else { return }
+            started.insert(image)
         }
         let held = await images.held(engineKey: engineKey)
         for tag in tags where RunnerImage.runnerVersion(fromTag: tag) != nil && !held.contains(tag) && !started.contains(tag) {

@@ -70,7 +70,8 @@ public struct DockerEngine: ContainerEngine {
     /// The containers in `docker inspect --type container` output.
     static func parseInspect(_ json: String) throws -> [ContainerInfo] {
         struct Container: Decodable {
-            struct Config: Decodable { let Labels: [String: String]? }
+            /// `Image` is the reference the container was started with; the top-level `Image` is its ID.
+            struct Config: Decodable { let Labels: [String: String]?; let Image: String? }
             struct State: Decodable { let Status: String; let ExitCode: Int32? }
             let Name: String
             let Config: Config
@@ -89,7 +90,8 @@ public struct DockerEngine: ContainerEngine {
             default: .other(container.State.Status)
             }
             let name = container.Name.hasPrefix("/") ? String(container.Name.dropFirst()) : container.Name
-            return ContainerInfo(id: name, labels: container.Config.Labels ?? [:], state: state)
+            return ContainerInfo(id: name, labels: container.Config.Labels ?? [:], state: state,
+                                 image: container.Config.Image.flatMap(ImageReference.short))
         }
     }
 

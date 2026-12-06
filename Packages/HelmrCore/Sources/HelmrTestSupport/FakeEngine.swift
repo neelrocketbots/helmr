@@ -212,7 +212,7 @@ final class FakeContainerEngine: ContainerEngine, @unchecked Sendable {
         }
         with {
             $0.runs.append(spec)
-            $0.containers[spec.name] = ContainerInfo(id: spec.name, labels: spec.labels, state: .running)
+            $0.containers[spec.name] = ContainerInfo(id: spec.name, labels: spec.labels, state: .running, image: spec.image)
             $0.order.append(spec.name)
             $0.attachments[spec.name] = attachment
         }

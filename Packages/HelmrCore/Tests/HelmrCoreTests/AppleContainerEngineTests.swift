@@ -225,3 +225,33 @@ private let imageList = #"""
         try await engine(commands).deleteImage("helmr-runner:x")
     }
 }
+
+/// Two containers from `container list --all --format json` on a Mac with container 1.7.1, cut
+/// to the fields around the image: a stopped probe started from alpine, and a runner's container.
+private let listedWithImages = #"""
+[{"configuration":{"creationDate":"2026-12-05T10:08:40Z","id":"helmr-probe",
+   "image":{"descriptor":{"digest":"sha256:d9e853e87e55526f6b2917df91a2115c36dd7c696a35be12163d44e6e2a4b6bc",
+                          "mediaType":"application/vnd.oci.image.index.v1+json","size":9226},
+            "reference":"docker.io/library/alpine:3.20"},
+   "labels":{"app.helmr.runner":"probe"},"platform":{"architecture":"arm64","os":"linux","variant":"v8"}},
+  "id":"helmr-probe","status":{"networks":[],"startedDate":"2026-12-05T10:08:41Z","state":"stopped"}},
+ {"configuration":{"creationDate":"2026-12-06T07:26:32Z","id":"helmr-acme-widget-4714af98",
+   "image":{"descriptor":{"annotations":{"com.apple.containerization.image.name":"docker.io/library/helmr-runner:2.338.2-796cd0a9769d",
+                                         "org.opencontainers.image.ref.name":"2.338.2-796cd0a9769d"},
+                          "digest":"sha256:f6863ad2f11f3750abf3e977803047c17dab50a56ecb98631633cf241e757747",
+                          "mediaType":"application/vnd.oci.image.index.v1+json","size":375},
+            "reference":"docker.io/library/helmr-runner:2.338.2-796cd0a9769d"},
+   "labels":{"app.helmr.image":"helmr-runner:2.338.2-796cd0a9769d","app.helmr.runner":"actions.runner.acme-widget.Mac-widget",
+             "app.helmr.runner-id":"59","app.helmr.started":"1796541990"}},
+  "id":"helmr-acme-widget-4714af98","status":{"networks":[],"startedDate":"2026-12-06T07:26:33Z","state":"running"}}]
+"""#
+
+@Test func readsTheImageEachAppleContainerWasStartedFrom() throws {
+    let found = try AppleContainerEngine.parseContainers(listedWithImages)
+    #expect(found.map(\.id) == ["helmr-probe", "helmr-acme-widget-4714af98"])
+    #expect(found.map(\.image) == ["alpine:3.20", "helmr-runner:2.338.2-796cd0a9769d"])
+    #expect(found.map(\.state) == [.exited(nil), .running])
+    // A container listed without its image: unknown, not empty.
+    #expect(try AppleContainerEngine.parseContainers(listed).map(\.image)
+        == ["helmr-runner:2.338.2-0123456789ab", nil, nil, nil])
+}

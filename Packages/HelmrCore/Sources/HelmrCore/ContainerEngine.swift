@@ -45,11 +45,15 @@ public struct ContainerInfo: Sendable, Equatable {
     public var id: String
     public var labels: [String: String]
     public var state: ContainerState
+    /// The image the engine says the container was started from, without the default registry
+    /// (`helmr-runner:<tag>`, `alpine:3.20`). nil when the engine did not say, or named only an ID.
+    public var image: String?
 
-    public init(id: String, labels: [String: String], state: ContainerState) {
+    public init(id: String, labels: [String: String], state: ContainerState, image: String? = nil) {
         self.id = id
         self.labels = labels
         self.state = state
+        self.image = image
     }
 }
 
@@ -142,14 +146,23 @@ public extension ContainerEngine {
 
 /// Image references as engines print them.
 enum ImageReference {
-    /// `reference` when it is a tag of `repository` on the default registry, without the
-    /// `docker.io/library/` an engine may put in front. nil for any other reference.
-    static func tag(_ reference: String, ofRepository repository: String) -> String? {
+    /// `reference` without the `docker.io/library/` an engine may put in front. nil when it is
+    /// empty or an image ID (`sha256:…`, or 12 to 64 hex digits), which names no tag.
+    static func short(_ reference: String) -> String? {
         var name = reference.trimmingCharacters(in: .whitespaces)
+        if name.isEmpty || name.hasPrefix("sha256:") { return nil }
+        if (12...64).contains(name.count), name.allSatisfy(\.isHexDigit) { return nil }
         for prefix in ["docker.io/library/", "docker.io/"] where name.hasPrefix(prefix) {
             name.removeFirst(prefix.count)
             break
         }
+        return name
+    }
+
+    /// `reference` when it is a tag of `repository` on the default registry, without the
+    /// `docker.io/library/` an engine may put in front. nil for any other reference.
+    static func tag(_ reference: String, ofRepository repository: String) -> String? {
+        guard let name = short(reference) else { return nil }
         let head = "\(repository):"
         guard name.hasPrefix(head) else { return nil }
         let tag = name.dropFirst(head.count)
