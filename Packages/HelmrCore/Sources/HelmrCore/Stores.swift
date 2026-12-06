@@ -88,37 +88,94 @@ public struct SettingsStore {
         self.defaults = defaults
     }
 
-    /// The stored runners this version can read. An entry it cannot read, such as one with a
-    /// `kind` from a later version, is left out here, so it never reaches a supervisor, and is
-    /// written back unchanged on every save.
+    /// Host runners, and entries of kinds this version cannot read. Helmr 0.7.0 reads this key
+    /// as host runners only and rewrites it without `kind` whenever it adds or removes a runner.
+    private static let runnersKey = "runners"
+    /// Isolated runners, kept apart so Helmr 0.7.0 never sees them: it would show them as
+    /// public runners it stopped, and its next save would turn them into host runners.
+    private static let isolatedRunnersKey = "isolatedRunners"
+
+    /// The stored runners this version can read: host runners in their stored order, then
+    /// isolated ones. An entry it cannot read, such as one with a `kind` from a later version,
+    /// is left out here, so it never reaches a supervisor, and is written back unchanged on
+    /// every save. Each runner is saved under its kind's key, and a key is rewritten only when
+    /// its runners changed.
     public var runners: [RunnerConfig] {
-        get { storedRunners().readable }
+        get {
+            let stored = storedRunners()
+            return stored.host.readable + stored.isolated.readable
+        }
         nonmutating set {
-            let unreadable = storedRunners().unreadable
-            guard let readable = try? newValue.map({ try JSONSerialization.jsonObject(with: JSONEncoder().encode($0)) }),
-                  let data = try? JSONSerialization.data(withJSONObject: readable + unreadable)
-            else { return }
-            defaults.set(data, forKey: "runners")
+            let stored = storedRunners()
+            let host = newValue.filter { $0.isolated == nil }
+            let isolated = newValue.filter { $0.isolated != nil }
+            if host != stored.host.readable {
+                write(host, keeping: stored.host.unreadable, forKey: Self.runnersKey)
+            }
+            if isolated != stored.isolated.readable {
+                write(isolated, keeping: stored.isolated.unreadable, forKey: Self.isolatedRunnersKey)
+            }
         }
     }
 
     /// How many stored runner entries this version cannot read.
-    public var unreadableRunnerCount: Int { storedRunners().unreadable.count }
+    public var unreadableRunnerCount: Int {
+        let stored = storedRunners()
+        return stored.host.unreadable.count + stored.isolated.unreadable.count
+    }
 
     /// The slugs (`owner-repo`) of the stored entries this version cannot read, so a repository
     /// that still has one is not offered a second runner.
     public var unreadableRunnerSlugs: Set<String> {
-        Set(storedRunners().unreadable.compactMap { entry in
-            guard let object = entry as? [String: Any], let owner = object["owner"] as? String,
-                  let repo = object["repo"] as? String else { return nil }
-            return "\(owner)-\(repo)"
-        })
+        let stored = storedRunners()
+        return Set((stored.host.unreadable + stored.isolated.unreadable).compactMap(Self.slug(of:)))
     }
 
-    private func storedRunners() -> (readable: [RunnerConfig], unreadable: [Any]) {
-        guard let data = defaults.data(forKey: "runners"),
+    private func storedRunners() -> (host: (readable: [RunnerConfig], unreadable: [Any]),
+                                     isolated: (readable: [RunnerConfig], unreadable: [Any])) {
+        moveIsolatedEntriesOutOfRunners()
+        return (Self.decode(entries(forKey: Self.runnersKey)),
+                Self.decode(entries(forKey: Self.isolatedRunnersKey)))
+    }
+
+    /// Moves every entry with `kind` "isolated" from `runners` to `isolatedRunners`, readable or
+    /// not, in its stored form. An entry whose repository already has one there is dropped
+    /// rather than added twice. Other entries stay in `runners` as they are, in their order.
+    /// Does nothing once `runners` holds no isolated entry, so it is safe on every read.
+    private func moveIsolatedEntriesOutOfRunners() {
+        let stored = entries(forKey: Self.runnersKey)
+        let moving = stored.filter(Self.isIsolated)
+        guard !moving.isEmpty else { return }
+        var isolated = entries(forKey: Self.isolatedRunnersKey)
+        var slugs = Set(isolated.compactMap(Self.slug(of:)))
+        for entry in moving {
+            if let slug = Self.slug(of: entry), !slugs.insert(slug).inserted { continue }
+            isolated.append(entry)
+        }
+        guard let isolatedData = try? JSONSerialization.data(withJSONObject: isolated),
+              let runnersData = try? JSONSerialization.data(withJSONObject: stored.filter { !Self.isIsolated($0) })
+        else { return }
+        // The new key first: if the second write never happens, the entry is in both places,
+        // and the next read drops the copy under `runners`.
+        defaults.set(isolatedData, forKey: Self.isolatedRunnersKey)
+        defaults.set(runnersData, forKey: Self.runnersKey)
+    }
+
+    private func entries(forKey key: String) -> [Any] {
+        guard let data = defaults.data(forKey: key),
               let entries = try? JSONSerialization.jsonObject(with: data) as? [Any]
-        else { return ([], []) }
+        else { return [] }
+        return entries
+    }
+
+    private func write(_ configs: [RunnerConfig], keeping unreadable: [Any], forKey key: String) {
+        guard let readable = try? configs.map({ try JSONSerialization.jsonObject(with: JSONEncoder().encode($0)) }),
+              let data = try? JSONSerialization.data(withJSONObject: readable + unreadable)
+        else { return }
+        defaults.set(data, forKey: key)
+    }
+
+    private static func decode(_ entries: [Any]) -> (readable: [RunnerConfig], unreadable: [Any]) {
         var readable: [RunnerConfig] = []
         var unreadable: [Any] = []
         for entry in entries {
@@ -130,6 +187,16 @@ public struct SettingsStore {
             }
         }
         return (readable, unreadable)
+    }
+
+    private static func isIsolated(_ entry: Any) -> Bool {
+        (entry as? [String: Any])?["kind"] as? String == "isolated"
+    }
+
+    private static func slug(of entry: Any) -> String? {
+        guard let object = entry as? [String: Any], let owner = object["owner"] as? String,
+              let repo = object["repo"] as? String else { return nil }
+        return "\(owner)-\(repo)"
     }
 
     /// Service labels of the runners the user paused.

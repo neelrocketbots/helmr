@@ -722,3 +722,14 @@ struct OddError: Error {}
     #expect(gadget.hasRunner && !gadget.selectable)
     #expect(model.selectedID == "acme/widget")
 }
+
+@MainActor @Test func aRepositoryWithAnIsolatedRunnerUnderItsOwnKeyIsNotOfferedAgain() async throws {
+    let rig = SetupRig()
+    let later = #"{"owner":"acme","repo":"gadget","runnerName":"Mac-gadget","labels":[],"kind":"isolated","isolated":{"engine":"later-box"}}"#
+    rig.defaults.set(Data("[\(later)]".utf8), forKey: "isolatedRunners")
+    #expect(rig.settings.runners.isEmpty)
+    let model = rig.model()
+    await model.connect()
+    let gadget = try #require(model.repositories.first { $0.name == "gadget" })
+    #expect(gadget.hasRunner && !gadget.selectable)
+}
