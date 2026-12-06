@@ -643,3 +643,32 @@ import HelmrCore
     #expect(rig.settings.pausedRunners == [rig.widget.serviceLabel])
     #expect(await rig.fleet.statuses().count == 1)
 }
+
+/// Helmr 0.7.0 added a host runner for a repository that has an isolated runner. The host one is
+/// shown; the isolated one is cleaned up at launch, and forgotten only once that worked.
+@MainActor @Test func anIsolatedRunnerShadowedByAHostRunnerIsCleanedUpThenForgotten() async throws {
+    let rig = ModelRig()
+    let host = RunnerConfig(owner: "acme", repo: "site", runnerName: "Mac-site", labels: ["site"])
+    rig.settings.add(rig.site)
+    rig.defaults.set(try JSONEncoder().encode([host]), forKey: "runners")
+    rig.engine.adopt(ContainerInfo(id: "helmr-acme-site-left", labels: [ContainerLabels.runner: rig.site.serviceLabel,
+                                                                       ContainerLabels.runnerID: "41"],
+                                   state: .running))
+    rig.github.runnerResult = .success(RemoteRunner(id: 41, name: "Mac-site", isOnline: true, busy: false))
+    rig.engine.listError = .notRunning("stopped")
+
+    let model = rig.model()
+    await model.load()
+    #expect(model.runners.map(\.status.config) == [host])
+    await model.cleanUpShadowedRunners()
+    #expect(rig.settings.shadowedIsolatedRunners == [rig.site]) // the engine did not answer: kept for next launch
+    #expect(rig.engine.all.count == 1)
+
+    rig.engine.listError = nil
+    await model.cleanUpShadowedRunners()
+    #expect(rig.settings.shadowedIsolatedRunners.isEmpty)
+    #expect(rig.engine.all.isEmpty)
+    #expect(rig.github.deleted == [41])
+    #expect(rig.settings.runners == [host])
+    #expect(model.runners.map(\.status.config) == [host])
+}

@@ -85,6 +85,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             await model.load()
             model.start()
             await refreshAccount()
+            await model.cleanUpShadowedRunners()
         }
     }
 

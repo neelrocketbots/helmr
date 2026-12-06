@@ -95,27 +95,48 @@ public struct SettingsStore {
     /// public runners it stopped, and its next save would turn them into host runners.
     private static let isolatedRunnersKey = "isolatedRunners"
 
-    /// The stored runners this version can read: host runners in their stored order, then
-    /// isolated ones. An entry it cannot read, such as one with a `kind` from a later version,
-    /// is left out here, so it never reaches a supervisor, and is written back unchanged on
-    /// every save. Each runner is saved under its kind's key, and a key is rewritten only when
-    /// its runners changed.
+    /// The stored runners this version can read, one per repository: host runners in their
+    /// stored order, then isolated ones. An entry it cannot read, such as one with a `kind` from a
+    /// later version, is left out here, so it never reaches a supervisor, and is written back
+    /// unchanged on every save. Each runner is saved under its kind's key, and a key is rewritten
+    /// only when its runners changed.
+    ///
+    /// Helmr 0.7.0 does not see isolated runners, so its setup may add a host runner for a private
+    /// repository that has one. The host runner wins, as the user's latest choice: a launch agent
+    /// must never run unsupervised. The isolated one is left out here but stays stored, through
+    /// every save, until `forgetShadowed` (after its cleanup) or the repository's removal.
     public var runners: [RunnerConfig] {
         get {
             let stored = storedRunners()
-            return stored.host.readable + stored.isolated.readable
+            return stored.host.readable + stored.visibleIsolated
         }
         nonmutating set {
             let stored = storedRunners()
             let host = newValue.filter { $0.isolated == nil }
             let isolated = newValue.filter { $0.isolated != nil }
+            let hostSlugs = Set(host.map(\.slug)), isolatedSlugs = Set(isolated.map(\.slug))
+            // A shadowed runner stays while its host runner does.
+            let shadowed = stored.shadowedIsolated.filter { hostSlugs.contains($0.slug) && !isolatedSlugs.contains($0.slug) }
             if host != stored.host.readable {
                 write(host, keeping: stored.host.unreadable, forKey: Self.runnersKey)
             }
-            if isolated != stored.isolated.readable {
-                write(isolated, keeping: stored.isolated.unreadable, forKey: Self.isolatedRunnersKey)
+            if isolated != stored.visibleIsolated || shadowed != stored.shadowedIsolated {
+                write(isolated + shadowed, keeping: stored.isolated.unreadable, forKey: Self.isolatedRunnersKey)
             }
         }
+    }
+
+    /// Isolated runners not supervised because a host runner for the same repository is stored.
+    /// Each is cleaned up as a removal would, then forgotten with `forgetShadowed`.
+    public var shadowedIsolatedRunners: [RunnerConfig] { storedRunners().shadowedIsolated }
+
+    /// Forgets a shadowed isolated runner once its containers and registration are gone. Does
+    /// nothing to an isolated runner no host runner shadows.
+    public func forgetShadowed(_ runner: RunnerConfig) {
+        let stored = storedRunners()
+        guard stored.shadowedIsolated.contains(runner) else { return }
+        let kept = stored.isolated.readable.filter { $0 != runner }
+        write(kept, keeping: stored.isolated.unreadable, forKey: Self.isolatedRunnersKey)
     }
 
     /// How many stored runner entries this version cannot read.
@@ -131,11 +152,25 @@ public struct SettingsStore {
         return Set((stored.host.unreadable + stored.isolated.unreadable).compactMap(Self.slug(of:)))
     }
 
-    private func storedRunners() -> (host: (readable: [RunnerConfig], unreadable: [Any]),
-                                     isolated: (readable: [RunnerConfig], unreadable: [Any])) {
+    private struct Stored {
+        var host: (readable: [RunnerConfig], unreadable: [Any])
+        var isolated: (readable: [RunnerConfig], unreadable: [Any])
+        /// Isolated runners whose repository has no host runner stored.
+        var visibleIsolated: [RunnerConfig] {
+            let hostSlugs = Set(host.readable.map(\.slug))
+            return isolated.readable.filter { !hostSlugs.contains($0.slug) }
+        }
+        /// Isolated runners whose repository has a host runner stored.
+        var shadowedIsolated: [RunnerConfig] {
+            let hostSlugs = Set(host.readable.map(\.slug))
+            return isolated.readable.filter { hostSlugs.contains($0.slug) }
+        }
+    }
+
+    private func storedRunners() -> Stored {
         moveIsolatedEntriesOutOfRunners()
-        return (Self.decode(entries(forKey: Self.runnersKey)),
-                Self.decode(entries(forKey: Self.isolatedRunnersKey)))
+        return Stored(host: Self.decode(entries(forKey: Self.runnersKey)),
+                      isolated: Self.decode(entries(forKey: Self.isolatedRunnersKey)))
     }
 
     /// Moves every entry with `kind` "isolated" from `runners` to `isolatedRunners`, readable or

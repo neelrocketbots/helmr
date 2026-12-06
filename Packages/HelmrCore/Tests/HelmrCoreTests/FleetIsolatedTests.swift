@@ -119,3 +119,85 @@ private func until(_ condition: () async -> Bool) async {
     #expect(engine.live.count == 1) // the container keeps running
     #expect(!engine.calls.contains { $0.hasPrefix("stop ") || $0.hasPrefix("delete ") })
 }
+
+/// An isolated runner whose repository also has a host runner (added by Helmr 0.7.0) is not
+/// supervised. Cleaning it up does what removing it does, and leaves the host runner alone.
+private struct ShadowRig {
+    let home = FileManager.default.temporaryDirectory.appendingPathComponent("helmr-fleet-shadow-\(UUID().uuidString)")
+    let paths: HelmrPaths
+    let boxed = RunnerConfig(owner: "acme", repo: "boxed", runnerName: "Mac-boxed", labels: ["boxed"],
+                             kind: .isolated(IsolatedSettings(engine: .orbStack)))
+    let host = RunnerConfig(owner: "acme", repo: "boxed", runnerName: "Mac-boxed", labels: ["boxed"])
+    let hub = FakeGitHub()
+    let engine = FakeContainerEngine(kind: .orbStack)
+    let service = FakeService()
+    let fleet: Fleet
+
+    init() {
+        paths = HelmrPaths(home: home)
+        fleet = Fleet(FleetEnvironment(
+            paths: paths, service: service, registrar: FakeRegistrar(), history: HistoryStore(fileURL: paths.historyFile),
+            makeGitHub: { [hub] _ in hub }, watchEvents: false,
+            makeEngine: { [engine] _ in engine }, containerfile: "FROM ubuntu:24.04\n"))
+        // A container left waiting, registered as id 31, which Helmr issued.
+        engine.adopt(ContainerInfo(id: "helmr-acme-boxed-left", labels: [ContainerLabels.runner: boxed.serviceLabel,
+                                                                         ContainerLabels.runnerID: "31"],
+                                   state: .running))
+        hub.runnerResult = .success(RemoteRunner(id: 31, name: "Mac-boxed", isOnline: true, busy: false))
+        let issued = paths.issuedRunnerIDs(boxed)
+        try? FileManager.default.createDirectory(at: issued.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try? JSONEncoder().encode([30, 31]).write(to: issued)
+    }
+
+    func discard() { try? FileManager.default.removeItem(at: home) }
+}
+
+@Test(.timeLimit(.minutes(1))) func cleaningUpAnUnsupervisedIsolatedRunnerRemovesItsContainersAndRegistration() async throws {
+    let rig = ShadowRig()
+    defer { rig.discard() }
+    let marker = rig.paths.runnerRoot(rig.host).appendingPathComponent("config.sh")
+    try Data("host".utf8).write(to: marker)
+    await rig.fleet.add(rig.host, paused: false, watchQueue: false)
+
+    #expect(await rig.fleet.cleanUpUnsupervised(rig.boxed))
+    #expect(rig.engine.all.isEmpty) // stopped and deleted
+    #expect(rig.hub.deleted == [31])
+    #expect(FileManager.default.fileExists(atPath: marker.path)) // the host runner's folder stays
+    #expect(await rig.fleet.statuses().map(\.config) == [rig.host]) // and so does its supervision
+    #expect(rig.service.calls.isEmpty)
+}
+
+@Test(.timeLimit(.minutes(1))) func anUnsupervisedIsolatedRunnerIsKeptWhenItsCleanupFails() async throws {
+    // The engine cannot list containers.
+    let unlisted = ShadowRig()
+    defer { unlisted.discard() }
+    unlisted.engine.listError = .command("no engine")
+    #expect(await !unlisted.fleet.cleanUpUnsupervised(unlisted.boxed))
+
+    // A container that will not stop is still there afterwards.
+    let stuck = ShadowRig()
+    defer { stuck.discard() }
+    stuck.engine.stopError = .command("busy")
+    #expect(await !stuck.fleet.cleanUpUnsupervised(stuck.boxed))
+    #expect(stuck.engine.all.count == 1)
+
+    // GitHub could not be told.
+    let offline = ShadowRig()
+    defer { offline.discard() }
+    offline.hub.runnerResult = .failure(.transport("offline"))
+    #expect(await !offline.fleet.cleanUpUnsupervised(offline.boxed))
+    #expect(offline.engine.all.isEmpty) // the container went; the next try asks GitHub again
+    offline.hub.runnerResult = .success(RemoteRunner(id: 31, name: "Mac-boxed", isOnline: false, busy: false))
+    #expect(await offline.fleet.cleanUpUnsupervised(offline.boxed))
+    #expect(offline.hub.deleted == [31]) // id 31 was remembered from the container's label
+}
+
+@Test(.timeLimit(.minutes(1))) func anIsolatedRunnerTheFleetSupervisesIsNotCleanedUpBehindItsBack() async throws {
+    let rig = ShadowRig()
+    defer { rig.discard() }
+    rig.engine.adopt(ContainerInfo(id: "other", labels: [:], state: .running))
+    await rig.fleet.add(rig.boxed, paused: true, watchQueue: false)
+    #expect(await !rig.fleet.cleanUpUnsupervised(rig.boxed))
+    #expect(rig.engine.all.count == 2)
+    #expect(rig.hub.deleted.isEmpty)
+}

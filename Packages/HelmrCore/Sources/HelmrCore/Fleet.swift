@@ -505,6 +505,26 @@ public actor Fleet {
         return outcome
     }
 
+    /// Removes an isolated runner the fleet does not supervise, as Remove would: stops and
+    /// deletes the containers labelled with it, and deletes on GitHub the registration Helmr
+    /// issued for it. Its folder and logs stay: a host runner for the same repository (one that
+    /// Helmr 0.7.0 added) uses them, and its supervision is not touched.
+    /// True only when GitHub was told (or listed a runner Helmr did not issue) and no container
+    /// labelled with the runner is left. Refuses a runner the fleet supervises as isolated.
+    public func cleanUpUnsupervised(_ config: RunnerConfig) async -> Bool {
+        guard let settings = config.isolated, entries[config.serviceLabel]?.config.isolated == nil else { return false }
+        let engine = environment.makeEngine(settings)
+        // Never ticked, so it starts nothing; the console stays in memory, off the shared log folder.
+        let supervisor = IsolatedSupervisor(
+            config: config, paths: environment.paths, github: environment.makeGitHub(config), engine: engine,
+            images: environment.images, containerfile: environment.containerfile, feed: ConsoleFeed(),
+            userStopped: true, watchQueue: false, now: environment.now)
+        guard let outcome = try? await supervisor.remove(deleteFolder: false), outcome != .notTold,
+              let left = try? await engine.containers(labelled: config.serviceLabel)
+        else { return false }
+        return left.isEmpty
+    }
+
     // MARK: The one timer
 
     /// 300 seconds while every runner is healthy, 60 while any is not.

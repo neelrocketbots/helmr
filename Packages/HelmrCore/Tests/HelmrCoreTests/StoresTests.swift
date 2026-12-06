@@ -233,8 +233,12 @@ private func storedEntries(_ defaults: UserDefaults, _ key: String) throws -> [[
     store.setPaused(true, renamed)
     #expect(defaults.data(forKey: "isolatedRunners") == isolatedData)
 
+    let hostBeforeRemove = defaults.data(forKey: "runners")
     store.remove(bigger)
-    #expect(defaults.data(forKey: "runners") != nil)
+    #expect(defaults.data(forKey: "runners") == hostBeforeRemove) // removing an isolated runner leaves `runners` alone
+    let host = try storedEntries(defaults, "runners")
+    #expect(host.map { $0["repo"] as? String } == ["widget", "gadget"])
+    #expect(host.first?["labels"] as? [String] == ["widget", "fast"])
     #expect(try storedEntries(defaults, "isolatedRunners").isEmpty)
     #expect(store.runners == [renamed, gadget])
     #expect(store.pausedRunners == [renamed.serviceLabel])
@@ -263,4 +267,104 @@ private func storedEntries(_ defaults: UserDefaults, _ key: String) throws -> [[
     store.add(boxed) // a save keeps every unreadable entry where it is
     #expect(try storedEntries(defaults, "isolatedRunners").map { $0["repo"] as? String } == ["boxed", "later", "warp"])
     #expect(store.unreadableRunnerCount == 3)
+}
+
+// MARK: What Helmr 0.7.0 reads, and one runner per repository
+
+/// Helmr 0.7.0's `RunnerConfig`: its synthesized decoder, which ignores unknown keys.
+private struct RunnerConfigV070: Decodable {
+    var owner: String
+    var repo: String
+    var runnerName: String
+    var labels: [String]
+}
+
+/// Decodes `runners` all or nothing, as 0.7.0 does (`try?` over the whole array): one entry it
+/// cannot read would hide every runner.
+private func readByV070(_ defaults: UserDefaults) throws -> [String] {
+    let data = try #require(defaults.data(forKey: "runners"))
+    return try JSONDecoder().decode([RunnerConfigV070].self, from: data).map(\.repo)
+}
+
+@Test func helmr070CanReadEveryRunnersValueThisVersionWrites() throws {
+    let (defaults, scratch) = freshDefaults()
+    defer { scratch.discard() }
+    let isolated = String(decoding: try JSONEncoder().encode(boxed), as: UTF8.self)
+    let host = #"{"kind":"host","runnerName":"Mac-widget","repo":"widget","owner":"acme","labels":["widget"]}"#
+    defaults.set(Data("[\(isolated),\(host)]".utf8), forKey: "runners")
+    let store = SettingsStore(defaults: defaults)
+
+    _ = store.runners // the move
+    #expect(try readByV070(defaults) == ["widget"])
+    store.add(gadget)
+    #expect(try readByV070(defaults) == ["widget", "gadget"])
+    store.add(boxed)
+    var bigger = boxed
+    bigger.kind = .isolated(IsolatedSettings(engine: .orbStack, cpus: 2, memoryGB: 4))
+    store.add(bigger)
+    store.setPaused(true, bigger)
+    store.setRemovalUnfinished(true, bigger)
+    #expect(try readByV070(defaults) == ["widget", "gadget"])
+    var renamed = widget
+    renamed.labels = ["fast"]
+    store.add(renamed)
+    #expect(try readByV070(defaults) == ["widget", "gadget"])
+    store.remove(bigger)
+    store.remove(gadget)
+    #expect(try readByV070(defaults) == ["widget"])
+    store.runners = [boxed, renamed]
+    #expect(try readByV070(defaults) == ["widget"])
+    store.remove(renamed)
+    #expect(try readByV070(defaults) == [])
+}
+
+/// Helmr 0.7.0 does not see isolated runners, so its setup may add a host runner for a private
+/// repository that has one.
+@Test func aHostRunnerAddedBy070WinsOverTheIsolatedRunnerOfItsRepository() throws {
+    let (defaults, scratch) = freshDefaults()
+    defer { scratch.discard() }
+    let store = SettingsStore(defaults: defaults)
+    store.add(widget)
+    store.add(boxed)
+    let hostBoxed = RunnerConfig(owner: "acme", repo: "boxed", runnerName: "Mac-boxed", labels: ["boxed"])
+    let old = #"[{"owner":"acme","repo":"widget","runnerName":"Mac-widget","labels":["widget"]},"#
+        + #"{"owner":"acme","repo":"boxed","runnerName":"Mac-boxed","labels":["boxed"]}]"#
+    defaults.set(Data(old.utf8), forKey: "runners")
+
+    #expect(store.runners == [widget, hostBoxed]) // one runner per repository, the host one
+    #expect(store.shadowedIsolatedRunners == [boxed])
+
+    // Saves keep the shadowed entry until it is cleaned up.
+    let isolatedData = defaults.data(forKey: "isolatedRunners")
+    store.add(gadget)
+    var renamed = hostBoxed
+    renamed.labels = ["boxed", "fast"]
+    store.add(renamed)
+    #expect(defaults.data(forKey: "isolatedRunners") == isolatedData)
+    #expect(store.shadowedIsolatedRunners == [boxed])
+    #expect(store.runners == [widget, renamed, gadget])
+
+    store.forgetShadowed(boxed)
+    #expect(try storedEntries(defaults, "isolatedRunners").isEmpty)
+    #expect(store.shadowedIsolatedRunners.isEmpty)
+    #expect(store.runners == [widget, renamed, gadget])
+
+    // Remove clears the repository under both keys.
+    store.add(boxed)
+    defaults.set(Data(old.utf8), forKey: "runners")
+    #expect(store.shadowedIsolatedRunners == [boxed])
+    store.remove(hostBoxed)
+    #expect(store.runners == [widget])
+    #expect(store.shadowedIsolatedRunners.isEmpty)
+    #expect(try storedEntries(defaults, "isolatedRunners").isEmpty)
+    #expect(try storedEntries(defaults, "runners").map { $0["repo"] as? String } == ["widget"])
+}
+
+@Test func forgettingAShadowedRunnerLeavesAVisibleOneAlone() throws {
+    let (defaults, scratch) = freshDefaults()
+    defer { scratch.discard() }
+    let store = SettingsStore(defaults: defaults)
+    store.add(boxed)
+    store.forgetShadowed(boxed) // no host runner shadows it
+    #expect(store.runners == [boxed])
 }

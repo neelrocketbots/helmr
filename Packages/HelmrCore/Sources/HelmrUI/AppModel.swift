@@ -105,6 +105,17 @@ public final class AppModel {
         await sync()
     }
 
+    /// Cleans up, then forgets, each isolated runner a host runner for the same repository
+    /// shadows (Helmr 0.7.0 added the host one). One whose cleanup fails stays stored, and the next
+    /// launch tries again. Call at launch, after `load`.
+    public func cleanUpShadowedRunners() async {
+        for config in services.settings.shadowedIsolatedRunners {
+            if await services.fleet.cleanUpUnsupervised(config) {
+                services.settings.forgetShadowed(config)
+            }
+        }
+    }
+
     /// Listens to the fleet. `runTimer` is false in tests, which drive refreshes themselves.
     public func start(runTimer: Bool = true) {
         guard listening == nil else { return }
