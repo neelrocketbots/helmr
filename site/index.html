@@ -200,7 +200,7 @@ FORM: macOS desktop at night, brief-pinned (native, quiet Mac app page); no seed
         <dl class="features">
           <div><dt>Your engine</dt><dd>Apple container, Docker Desktop or Colima. Helmr starts it when a runner needs it.</dd></div>
           <div><dt>Deleted after each job</dt><dd>Each job gets a new Linux container from an image Helmr builds on your Mac, and the container goes when the job ends.</dd></div>
-          <div><dt>What it keeps out</dt><dd>A job cannot see your files, your Keychain or your other jobs. It can reach your network and the internet. On Docker Desktop and Colima the containers share the engine’s virtual machine; on Apple container each one is its own.</dd></div>
+          <div><dt>What it keeps out</dt><dd>A job cannot see your files, your Keychain or another job’s files. It can reach your network and the internet. On Docker Desktop and Colima the containers share the engine’s virtual machine; on Apple container each one is its own.</dd></div>
           <div><dt>Public repositories</dt><dd>An isolated runner may take them. Helmr warns you when the repository does not require your approval for workflows from all outside contributors.</dd></div>
         </dl>
       </div>

@@ -79,10 +79,10 @@ Helmr notices each of these and repairs or explains it.
 - **Optional keep-awake** while jobs are queued or running.
 - **Isolated runners.** Each job runs in a fresh Linux container on Apple container, Docker
   Desktop or Colima, from an image Helmr builds on your Mac, and the container is deleted when
-  the job ends. A job cannot see your files, your Keychain or your other jobs. It can reach your
-  network and the internet. On Docker Desktop and Colima the containers share the engine's
+  the job ends. A job cannot see your files, your Keychain or another job's files. It can reach
+  your network and the internet. On Docker Desktop and Colima the containers share the engine's
   virtual machine; on Apple container each one is its own. Linux jobs only; up to 4 CPUs and
-  8 GB per job by default.
+  8 GB per job by default, less when the engine gives containers less.
 - **Public repositories only in isolation.** A runner on your Mac refuses a public repository:
   a pull request from a fork could otherwise run any code on your Mac as you. An isolated runner
   may take one, and Helmr warns you when the repository does not require your approval for

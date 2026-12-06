@@ -746,6 +746,7 @@ struct OddError: Error {}
 
 @MainActor @Test func theIsolationNoteSaysWhichEnginesShareAVirtualMachine() {
     let model = SetupRig().model()
+    #expect(model.isolationNote.contains("A job cannot see your files, your Keychain or another job’s files."))
     #expect(model.isolationNote.hasSuffix("On Docker Desktop and Colima the containers share the engine’s virtual machine; on Apple container each one is its own."))
 }
 
