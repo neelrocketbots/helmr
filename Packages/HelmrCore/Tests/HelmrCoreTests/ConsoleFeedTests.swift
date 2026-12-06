@@ -89,3 +89,22 @@ private final class Counter: @unchecked Sendable {
     feed.append("2026-12-05 10:04:00Z: Running job: test")
     #expect(feed.poll().events == [.jobStarted("test")])
 }
+
+/// The `run` that started a container prints a blank line first; the console file inside the
+/// container, read when it is followed again, does not have it, nor the dying CLI's own error.
+@Test func aConsoleFileReadAfterTheRunStreamIsNotReadTwice() {
+    let feed = ConsoleFeed()
+    feed.begin()
+    for line in ["", "√ Connected to GitHub", "", "2026-12-05 10:00:00Z: Listening for Jobs",
+                 "2026-12-05 10:01:00Z: Running job: build", "error waiting for container: unexpected EOF"] {
+        feed.append(line)
+    }
+    #expect(feed.poll().events == [.listening, .jobStarted("build")])
+    feed.rejoin()
+    for line in ["√ Connected to GitHub", "", "2026-12-05 10:00:00Z: Listening for Jobs",
+                 "2026-12-05 10:01:00Z: Running job: build",
+                 "2026-12-05 10:03:00Z: Job build completed with result: Succeeded"] {
+        feed.append(line)
+    }
+    #expect(feed.poll().events == [.jobCompleted("build", result: "Succeeded")])
+}

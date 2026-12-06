@@ -77,9 +77,38 @@ private func engine(_ commands: FakeCommands = FakeCommands(), launcher: FakeLau
         ["image", "inspect", "helmr-runner:x"],
         ["image", "delete", "helmr-runner:x"],
         ["stop", "c1"], ["delete", "c1"],
+        ["exec", "c1", "test", "-f", "/home/runner/.helmr/console.log"],
     ])
-    #expect(launcher.launches.map(\.arguments) == [["logs", "--follow", "c1"]])
+    #expect(launcher.launches.map(\.arguments) == [["exec", "c1", "tail", "-n", "+1", "-F", "/home/runner/.helmr/console.log"]])
     #expect(await apple.capacity() == nil)
+}
+
+/// container 1.7.1 stops keeping a container's output once the `container run` that started it is
+/// gone, so `logs` would miss everything after a relaunch. The file holds all of it, from the start.
+@Test func followReadsTheConsoleFileInsideTheContainer() async throws {
+    let commands = FakeCommands()
+    let launcher = FakeLauncher()
+    _ = try await engine(commands, launcher: launcher).follow("helmr-acme-widget-1a2b3c4d")
+    #expect(commands.calls.map(\.arguments) == [["exec", "helmr-acme-widget-1a2b3c4d", "test", "-f", RunnerImage.consoleFile]])
+    #expect(launcher.launches.map(\.arguments) == [
+        ["exec", "helmr-acme-widget-1a2b3c4d", "tail", "-n", "+1", "-F", RunnerImage.consoleFile],
+    ])
+    #expect(launcher.launches.first?.environment == [:])
+}
+
+/// A container from an image older than the console file: `tail -F` would wait for the file forever.
+@Test func followReadsTheLogOfAContainerWithoutAConsoleFile() async throws {
+    let commands = FakeCommands()
+    let launcher = FakeLauncher()
+    commands.result = CommandResult(exitCode: 1)
+    _ = try await engine(commands, launcher: launcher).follow("c1")
+    #expect(commands.calls.map(\.arguments) == [["exec", "c1", "test", "-f", RunnerImage.consoleFile]])
+    #expect(launcher.launches.map(\.arguments) == [["logs", "--follow", "c1"]])
+
+    // An engine that cannot run the check reads the log, as before.
+    commands.result = CommandResult(exitCode: 1, stderr: "Error: get failed: container c1 not found")
+    _ = try await engine(commands, launcher: launcher).follow("c1")
+    #expect(launcher.launches.map(\.arguments).last == ["logs", "--follow", "c1"])
 }
 
 @Test func listsOnlyThisRunnersContainersInEitherStatusShape() async throws {

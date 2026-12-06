@@ -5,7 +5,8 @@ public struct AppleContainerEngine: ContainerEngine {
     public static let defaultExecutable = URL(fileURLWithPath: "/usr/local/bin/container")
 
     public let kind = EngineKind.appleContainer
-    /// Checked by `EngineIntegrationTests`: container 1.7.1's `logs --follow` keeps waiting after the container exits.
+    /// Checked by `EngineIntegrationTests`: container 1.7.1's `logs --follow` keeps waiting after the
+    /// container exits. A follow of the console file ends then, but not with the container's code.
     public let followEndsWhenContainerExits = false
 
     private let executable: URL
@@ -180,8 +181,19 @@ public struct AppleContainerEngine: ContainerEngine {
         try launcher.launch(executable, Self.runArguments(spec), environment: spec.environment)
     }
 
+    /// Reads the console file the entrypoint writes inside the container, from its first line:
+    /// container 1.7.1 stops keeping a container's output once the `container run` that started it
+    /// is gone, so after a relaunch `logs` would never show what came next. The `exec` ends when
+    /// the container stops. A container from an older image has no such file, and `tail -F` would
+    /// wait for it forever: its log is read instead, as is any container the check fails on.
     public func follow(_ id: String) async throws -> any ContainerAttachment {
-        try launcher.launch(executable, ["logs", "--follow", id], environment: [:])
+        let check = try? await commands.run(executable, ["exec", id, "test", "-f", RunnerImage.consoleFile],
+                                            environment: [:], cwd: nil, timeout: 15)
+        guard check?.exitCode == 0 else {
+            return try launcher.launch(executable, ["logs", "--follow", id], environment: [:])
+        }
+        return try launcher.launch(executable, ["exec", id, "tail", "-n", "+1", "-F", RunnerImage.consoleFile],
+                                   environment: [:])
     }
 
     public func inspect(_ id: String) async throws -> ContainerInfo? {
