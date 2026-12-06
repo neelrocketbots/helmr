@@ -607,6 +607,7 @@ public actor IsolatedSupervisor: RunnerSupervising {
                             // so the container is followed again and its log read on from there.
                             if info.state == .running, cliEnded.isSet {
                                 confirmed = false
+                                attachment.detach()
                                 break
                             }
                             continue

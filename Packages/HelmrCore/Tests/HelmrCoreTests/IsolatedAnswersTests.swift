@@ -111,9 +111,27 @@ private func answer(_ state: RunnerState, attention: AttentionKind? = nil, isola
 @Test func aRunnerWaitingForGitHubToGiveUpOnALostJobIsNotYetWithoutAFix() {
     let waiting = answer(.preparing(IsolatedSupervisor.lostJobWait),
                          isolated: IsolatedDetails(engine: .appleContainer, waitingForLostJob: true))
-    #expect(waiting == Answer(tone: .working, headline: "Not yet", reason: IsolatedSupervisor.lostJobWait, fix: nil))
+    #expect(waiting == Answer(tone: .working, headline: "Not yet", reason: IsolatedSupervisor.lostJobWait, fix: nil,
+                              waitsForNow: true))
     #expect(IsolatedSupervisor.lostJobWait == "The last container stopped during a job. GitHub keeps the runner until it gives up on that job, usually within 10 minutes. Helmr starts a new container then.")
     #expect(Fleet.historyEntry(for: .containerStoppedDuringJob, at: now)
         == HistoryEntry(date: now, kind: .problem, text: "A container stopped during a job"))
     #expect(EventText.notification(for: RunnerEvent(config: site, event: .containerStoppedDuringJob), formatTime: { _ in "" }) == nil)
+}
+
+@Test func theMenuHeadlineDoesNotCountARunnerThatSaysNotYet() {
+    let notYet = answer(.preparing(IsolatedSupervisor.lostJobWait),
+                        isolated: IsolatedDetails(engine: .appleContainer, waitingForLostJob: true))
+    let yes = answer(.online)
+    let both = AnswerBuilder.overall([("widget", yes), ("site", notYet)])
+    #expect(both.headline == "On 1 of 2 runners")
+    #expect(both.reason == "site: \(IsolatedSupervisor.lostJobWait)")
+    #expect(both.tone == .working) // not alarming
+    #expect(AnswerBuilder.overall([("site", notYet), ("blog", notYet)]).headline == "No, on neither runner")
+    // Another runner that is busy or between jobs still counts as running; the reason is the one that waits.
+    let moment = answer(.preparing("Starting a fresh container."))
+    let three = AnswerBuilder.overall([("widget", yes), ("blog", moment), ("site", notYet)])
+    #expect(three.headline == "On 2 of 3 runners")
+    #expect(three.reason == "site: \(IsolatedSupervisor.lostJobWait)")
+    #expect(AnswerBuilder.overall([("widget", yes), ("blog", moment)]).headline == "Yes, on both runners")
 }

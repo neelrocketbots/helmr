@@ -1200,7 +1200,8 @@ private func answer(_ snapshot: Snapshot) -> Answer {
     #expect(waiting.details.isolated?.passingProblem == nil)
     #expect(waiting.events == [.containerStoppedDuringJob])
     let shown = answer(waiting)
-    #expect(shown == Answer(tone: .working, headline: "Not yet", reason: IsolatedSupervisor.lostJobWait, fix: nil))
+    #expect(shown == Answer(tone: .working, headline: "Not yet", reason: IsolatedSupervisor.lostJobWait, fix: nil,
+                            waitsForNow: true))
 
     // The next check asks again: the same wait, recorded once.
     let again = await supervisor.tick()
@@ -1319,6 +1320,7 @@ private func lines(_ url: URL) -> [String] {
         _ = await supervisor.tick()
         return follows() == 2
     })
+    #expect(first.detached) // the ended follow is let go, as at every other end
     let second = try #require(rig.engine.attachment("busy"))
     for line in preQuitLines + afterAdoptionLines { second.emit(line) } // the log again, then the new lines
     #expect(await until { lines(file).count == preQuitLines.count + afterAdoptionLines.count })
@@ -1329,4 +1331,18 @@ private func lines(_ url: URL) -> [String] {
     rig.github.runnerResult = .success(nil)
     rig.engine.exit("busy", code: 0)
     #expect(await until { await supervisor.tick().details.isolated?.containerID == "helmr-acme-site-1a2b3c4d" })
+}
+
+@Test(.timeLimit(.minutes(1))) func aBusyRunnerHelmrDidNotIssueStillNeedsTheUser() async {
+    let rig = Rig()
+    // GitHub lists a busy runner with this name that Helmr never issued: not a lost job of Helmr's.
+    rig.github.runnerResult = .success(RemoteRunner(id: 55, name: "Mac-site", isOnline: false, busy: true))
+    rig.github.jitAnswers = [.failure(.http(409))]
+    let deletes = Wakes()
+    rig.github.duringDelete = { deletes.add(1) }
+    let blocked = await rig.launched(rig.supervisor())
+    #expect(blocked.attention == .repairFailed)
+    #expect(blocked.details.isolated?.waitingForLostJob == false)
+    #expect(blocked.events.isEmpty)
+    #expect(deletes.all.isEmpty) // never someone else's runner
 }

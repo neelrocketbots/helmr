@@ -30,12 +30,16 @@ public struct Answer: Equatable, Sendable {
     public var headline: String
     public var reason: String?
     public var fix: FixAction?
+    /// Nothing is wrong, but the next job cannot start yet ("Not yet"). The tone stays calm; the
+    /// answer for all runners does not count this one as running.
+    public var waitsForNow: Bool
 
-    public init(tone: Tone, headline: String, reason: String?, fix: FixAction?) {
+    public init(tone: Tone, headline: String, reason: String?, fix: FixAction?, waitsForNow: Bool = false) {
         self.tone = tone
         self.headline = headline
         self.reason = reason
         self.fix = fix
+        self.waitsForNow = waitsForNow
     }
 
     /// An SF Symbol. Each tone has its own shape, so colour is never the only signal.
@@ -50,7 +54,7 @@ public struct Answer: Equatable, Sendable {
         }
     }
 
-    var willRun: Bool { tone == .good || tone == .working }
+    var willRun: Bool { !waitsForNow && (tone == .good || tone == .working) }
 }
 
 public struct AnswerContext: Sendable {
@@ -119,7 +123,7 @@ public enum AnswerBuilder {
         case .preparing(let doing):
             if context.isolated?.waitingForLostJob == true {
                 // GitHub frees the runner by itself, usually within 10 minutes: nothing to fix.
-                return Answer(tone: .working, headline: "Not yet", reason: doing, fix: nil)
+                return Answer(tone: .working, headline: "Not yet", reason: doing, fix: nil, waitsForNow: true)
             }
             return Answer(tone: .working, headline: "Yes, in a moment", reason: doing, fix: nil)
         case .registrationLost:
@@ -190,7 +194,9 @@ public enum AnswerBuilder {
         let headline = running == 0
             ? (total == 2 ? "No, on neither runner" : "No, on none of the \(total) runners")
             : "On \(running) of \(total) runners"
+        // The reason is a runner that will not run: one that waits may have a calmer tone than one that runs.
+        let stuck = runners.filter { !$0.answer.willRun }.max { $0.answer.tone < $1.answer.tone } ?? worst
         return Answer(tone: worst.answer.tone, headline: headline,
-                      reason: "\(worst.repo): \(worst.answer.reason ?? worst.answer.headline)", fix: nil)
+                      reason: "\(stuck.repo): \(stuck.answer.reason ?? stuck.answer.headline)", fix: nil)
     }
 }
