@@ -39,19 +39,47 @@ private let release = RunnerRelease(version: "2.338.2", assetURL: URL(string: "h
     #expect(!text.contains("--chmod") && !text.contains("<<"))
 }
 
+/// The entrypoint script, as the Containerfile's `printf` writes it: one quoted argument per line.
+private func entrypoint(_ containerfile: String) throws -> [String] {
+    let start = try #require(containerfile.range(of: "RUN printf '%s\\n' "))
+    let end = try #require(containerfile.range(of: " > /usr/local/bin/helmr-entrypoint", range: start.upperBound..<containerfile.endIndex))
+    return containerfile[start.upperBound..<end.lowerBound].split(separator: "'", omittingEmptySubsequences: false)
+        .enumerated().filter { $0.offset % 2 == 1 }.map { String($0.element) }
+}
+
 @Test func theEntrypointCopiesTheRunnersOutputToAConsoleFileInTheContainer() throws {
     let text = try #require(RunnerImage.bundledContainerfile())
     #expect(RunnerImage.consoleFile == "/home/runner/.helmr/console.log")
-    // Bash, for the process substitution: the runner stays the process that gets the stop signal.
-    let shebang = try #require(text.range(of: "'#!/bin/bash'"))
-    let unset = try #require(text.range(of: "'unset HELMR_JITCONFIG'"))
-    let tee = try #require(text.range(of: "'exec > >(tee -a \(RunnerImage.consoleFile)) 2>&1'"))
-    let runner = try #require(text.range(of: #"'exec ./run.sh --jitconfig "$config"'"#))
-    #expect(shebang.upperBound <= unset.lowerBound && unset.upperBound <= tee.lowerBound && tee.upperBound <= runner.lowerBound)
-    #expect(text.contains("'mkdir -p /home/runner/.helmr'"))
-    #expect(!text.contains("'#!/bin/sh'"))
-    // The credential reaches the runner as an argument from the environment, never as a value here.
-    #expect(text.contains(#"'config="$HELMR_JITCONFIG"'"#))
+    #expect(try entrypoint(text) == [
+        "#!/bin/bash",
+        "set -eu",
+        // The credential reaches the runner as an argument from the environment, never as a value
+        // here, and is gone from the environment before anything else starts.
+        #"config="$HELMR_JITCONFIG""#,
+        "unset HELMR_JITCONFIG",
+        "mkdir -p /home/runner/.helmr",
+        "exec > >(tee -a \(RunnerImage.consoleFile)) 2>&1",
+        "console=$!",
+        // A stop signal goes to the runner, also one that comes before the runner started.
+        #"forward() { pending=$1; [ -z "${runner:-}" ] || kill -s "$1" "$runner" 2>/dev/null || true; }"#,
+        #"trap "forward TERM" TERM"#,
+        #"trap "forward INT" INT"#,
+        "cd /home/runner/actions-runner",
+        // Job control, so the runner in the background does not ignore SIGINT.
+        "set -m +e",
+        #"./run.sh --jitconfig "$config" &"#,
+        "runner=$!",
+        #"[ -z "${pending:-}" ] || kill -s "$pending" "$runner" 2>/dev/null"#,
+        #"while kill -0 "$runner" 2>/dev/null; do wait "$runner"; done"#,
+        #"wait "$runner""#,
+        "code=$?",
+        // The runner's last lines reach the container's output and the file before it ends; a
+        // process left holding the output cannot keep the container up more than 5 seconds.
+        "exec >&- 2>&-",
+        #"(sleep 5; kill "$console" 2>/dev/null) &"#,
+        #"wait "$console""#,
+        #"exit "$code""#,
+    ])
 }
 
 @Test func theContextHoldsOnlyTheContainerfile() throws {

@@ -34,11 +34,21 @@ RUN curl -fsSL --retry 3 -o runner.tar.gz "$RUNNER_URL" \
 # Takes the just-in-time configuration from HELMR_JITCONFIG, removes it from the environment the
 # job inherits, and runs the runner for one job. The runner's output also goes to a file in the
 # container, which Helmr reads after a relaunch: Apple's container stops keeping a container's
-# output once the `container run` that started it is gone. The runner replaces the shell, so it
-# gets the stop signal and its exit code is the container's.
+# output once the `container run` that started it is gone. The runner runs as a child, so that
+# when it exits, its last lines (the job's result among them) still pass through tee to the
+# container's output and the file before the container ends: the script waits for tee, at most 5
+# seconds. TERM and INT, from a stop, are passed on to the runner, and the runner's exit code is
+# the container's.
 RUN printf '%s\n' '#!/bin/bash' 'set -eu' 'config="$HELMR_JITCONFIG"' 'unset HELMR_JITCONFIG' \
       'mkdir -p /home/runner/.helmr' 'exec > >(tee -a /home/runner/.helmr/console.log) 2>&1' \
-      'cd /home/runner/actions-runner' 'exec ./run.sh --jitconfig "$config"' > /usr/local/bin/helmr-entrypoint \
+      'console=$!' \
+      'forward() { pending=$1; [ -z "${runner:-}" ] || kill -s "$1" "$runner" 2>/dev/null || true; }' \
+      'trap "forward TERM" TERM' 'trap "forward INT" INT' 'cd /home/runner/actions-runner' \
+      'set -m +e' './run.sh --jitconfig "$config" &' 'runner=$!' \
+      '[ -z "${pending:-}" ] || kill -s "$pending" "$runner" 2>/dev/null' \
+      'while kill -0 "$runner" 2>/dev/null; do wait "$runner"; done' 'wait "$runner"' 'code=$?' \
+      'exec >&- 2>&-' '(sleep 5; kill "$console" 2>/dev/null) &' 'wait "$console"' 'exit "$code"' \
+      > /usr/local/bin/helmr-entrypoint \
  && chmod 0755 /usr/local/bin/helmr-entrypoint
 
 USER runner
