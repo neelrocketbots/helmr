@@ -25,9 +25,6 @@ enum EndToEnd {
     static let enabled = environment["HELMR_E2E"] == "1"
     static let prefix = "helmr-e2e-"
     static let defaultRepository = "neelrocketbots/algolia-mcp"
-    /// The owner's live runner, never touched.
-    static let ownersContainers = "helmr-owner-repo-"
-    static let ownersRegistration = "Owners-Mac-repo"
 
     static func say(_ text: String) { print("[e2e] \(text)") }
 
@@ -55,10 +52,11 @@ enum EndToEnd {
         return (value, clock.now - start)
     }
 
-    /// A container a scenario made: labelled with a `helmr-e2e-` runner, and never the owner's.
+    /// A container a scenario made: labelled with a `helmr-e2e-` runner. Other runners' names
+    /// never start with the prefix, so the owner's are never matched.
     static func isOurs(_ container: ContainerInfo) -> Bool {
         guard let label = container.labels[ContainerLabels.runner] else { return false }
-        return label.contains(".\(prefix)") && !container.id.hasPrefix(ownersContainers)
+        return label.contains(".\(prefix)")
     }
 
     /// Runs `body` in a fresh world, then cleans up whether it passed or not.
@@ -103,7 +101,7 @@ enum EndToEnd {
             let data = try await transport.send("GET", "repos/\(owner)/\(repo)/actions/runners",
                                                 query: [URLQueryItem(name: "per_page", value: "100")])
             for runner in try transport.decode(Body.self, data).runners
-            where runner.name.hasPrefix(prefix) && runner.name != ownersRegistration {
+            where runner.name.hasPrefix(prefix) {
                 say("sweep: deleting registration \(runner.name) on \(owner)/\(repo)")
                 do { try await github.deleteRunner(id: runner.id) } catch {
                     Issue.record("could not delete the registration \(runner.name): \(error)")
@@ -188,7 +186,7 @@ final class World: @unchecked Sendable {
         github = GitHubClient(owner: repository.owner, repo: repository.repo, transport: transport)
         engine = engines.engine(for: config.isolated!)
         containerfile = try #require(RunnerImage.bundledContainerfile())
-        try #require(RunnerConfig.isValidRunnerName(name) && name != EndToEnd.ownersRegistration)
+        try #require(RunnerConfig.isValidRunnerName(name) && name.hasPrefix(EndToEnd.prefix))
     }
 
     /// Helmr starts: a new fleet and image builds over the same home, its timer running, and the
