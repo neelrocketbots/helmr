@@ -65,6 +65,7 @@ public actor IsolatedSupervisor: RunnerSupervising {
     private let feed: ConsoleFeed
     private let wake: @Sendable (TimeInterval) -> Void
     private let pause: @Sendable (TimeInterval) async -> Void
+    private let timeout: @Sendable (TimeInterval) async -> Void
     private let now: @Sendable () -> Date
     private let makeSuffix: @Sendable () -> String
 
@@ -104,6 +105,7 @@ public actor IsolatedSupervisor: RunnerSupervising {
                 images: ImageBuilds, containerfile: String?, feed: ConsoleFeed, userStopped: Bool, watchQueue: Bool,
                 wake: @escaping @Sendable (TimeInterval) -> Void = { _ in },
                 pause: @escaping @Sendable (TimeInterval) async -> Void = { try? await Task.sleep(for: .seconds($0)) },
+                timeout: @escaping @Sendable (TimeInterval) async -> Void = { try? await Task.sleep(for: .seconds($0)) },
                 now: @escaping @Sendable () -> Date = { Date() },
                 makeSuffix: @escaping @Sendable () -> String = {
                     String(UUID().uuidString.lowercased().filter(\.isHexDigit).prefix(8))
@@ -120,6 +122,7 @@ public actor IsolatedSupervisor: RunnerSupervising {
         self.watchQueue = watchQueue
         self.wake = wake
         self.pause = pause
+        self.timeout = timeout
         self.now = now
         self.makeSuffix = makeSuffix
         if let data = try? Data(contentsOf: paths.issuedRunnerIDs(config)),
@@ -274,7 +277,17 @@ public actor IsolatedSupervisor: RunnerSupervising {
             return
         }
         if pastJobLimit { events.append(.jobStoppedAtTimeLimit) }
-        await running.watcher.value // its process ends with the container, and reports it
+        await waitForEnd(of: running) // its process ends with the container, and reports it
+    }
+
+    /// Waits for the watcher of a container Helmr just stopped, at most twice `reattachPoll`, so an
+    /// engine that never answers cannot hold the turn. When the wait runs out, the engine CLI is
+    /// detached and the watcher stops looking; the end is confirmed at the next check.
+    private func waitForEnd(of running: Running) async {
+        if await Bounded.ends(running.watcher, within: 2 * Self.reattachPoll, timer: timeout) { return }
+        running.watcher.cancel()
+        running.attachment.detach()
+        passingProblem = "\(settings.engine.displayName) did not say whether container \(running.id) stopped. Helmr looks again at the next check."
     }
 
     private func engineProblem(_ error: any Error) -> String {
@@ -480,12 +493,19 @@ public actor IsolatedSupervisor: RunnerSupervising {
         return Task { [weak self] in
             let reader = Task { for await line in attachment.lines { feed.append(line) } }
             var code: Int32?
+            // Cancelled when a wait for it ran out: the end is then not confirmed.
+            var confirmed = inspecting
             if inspecting {
                 // `logs --follow` keeps going after the container exits: ask the engine instead.
                 // An engine that does not answer says nothing about the container: look again.
                 // Only a container that is gone or has exited has ended.
                 while true {
                     await pause(Self.reattachPoll)
+                    if Task.isCancelled {
+                        confirmed = false
+                        attachment.detach()
+                        break
+                    }
                     let info: ContainerInfo?
                     do { info = try await engine.inspect(id) } catch { continue }
                     if let info {
@@ -499,7 +519,7 @@ public actor IsolatedSupervisor: RunnerSupervising {
                 code = await attachment.exitCode()
             }
             await reader.value
-            await self?.containerEnded(id, code: code, confirmed: inspecting)
+            await self?.containerEnded(id, code: code, confirmed: confirmed)
         }
     }
 
@@ -719,7 +739,7 @@ public actor IsolatedSupervisor: RunnerSupervising {
         guard let running, running.jobStartedAt == nil, feed.snapshot.currentJob == nil else { return }
         if case .runner(let listed) = remote, listed.id == running.runnerID, listed.busy { return }
         try await engine.stop(running.id)
-        await running.watcher.value
+        await waitForEnd(of: running)
         await finishEndedContainers()
     }
 
@@ -738,7 +758,7 @@ public actor IsolatedSupervisor: RunnerSupervising {
                 intent.removalFailed()
                 throw error
             }
-            await running.watcher.value
+            await waitForEnd(of: running)
             await finishEndedContainers()
         }
         for leftover in (try? await engine.containers(labelled: config.serviceLabel)) ?? [] {

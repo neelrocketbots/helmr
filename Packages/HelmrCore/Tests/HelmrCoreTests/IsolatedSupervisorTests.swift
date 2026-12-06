@@ -58,15 +58,17 @@ private final class Rig: Sendable {
     var image: RunnerImage { RunnerImage(runnerVersion: "2.338.2", containerfile: containerfile) }
     var engineKey: String { ImageBuilds.engineKey(config.isolated!) }
 
-    /// `pause` stands for the wait between two looks at an adopted container.
+    /// `pause` stands for the wait between two looks at an adopted container, `timeout` for the
+    /// longest wait for a stopped container's watcher.
     func supervisor(paused: Bool = false, containerfile: String?? = nil,
-                    pause: @escaping @Sendable (TimeInterval) async -> Void = { _ in await Task.yield() })
+                    pause: @escaping @Sendable (TimeInterval) async -> Void = { _ in await Task.yield() },
+                    timeout: @escaping @Sendable (TimeInterval) async -> Void = { try? await Task.sleep(for: .seconds($0)) })
         -> IsolatedSupervisor {
         let clock = clock, wakes = wakes
         return IsolatedSupervisor(
             config: config, paths: HelmrPaths(home: home), github: github,
             engine: engine, images: images, containerfile: containerfile ?? self.containerfile, feed: feed,
-            userStopped: paused, watchQueue: false, wake: { wakes.add($0) }, pause: pause,
+            userStopped: paused, watchQueue: false, wake: { wakes.add($0) }, pause: pause, timeout: timeout,
             now: { clock.now }, makeSuffix: { "1a2b3c4d" })
     }
 
@@ -858,4 +860,48 @@ private func settled(_ rig: Rig, _ supervisor: IsolatedSupervisor) async -> Snap
     #expect(calls.contains("follow \(id)") && calls.contains("stop \(id)"))
     #expect(rig.github.deleted == [101])
     #expect(rig.engine.live.count == 1)
+}
+
+// MARK: Bounded waits
+
+@Test(.timeLimit(.minutes(1))) func pauseAndRemoveReturnWhenTheEngineNeverSaysTheContainerEnded() async throws {
+    let rig = Rig()
+    rig.engine.followEndsWhenContainerExits = false
+    let limits = Wakes()
+    // The bound runs out at once: the watcher below never ends by itself.
+    let supervisor = rig.supervisor(timeout: { limits.add($0) })
+    let id = "helmr-acme-site-1a2b3c4d"
+    _ = await rig.launched(supervisor)
+    await rig.connect()
+    _ = await supervisor.tick(forceRemote: true)
+    rig.engine.latest?.end(1) // the CLI dies; the container is followed again, and inspected to see it end
+    #expect(await until {
+        _ = await supervisor.tick()
+        return rig.engine.calls.contains("follow \(id)")
+    })
+    let follow = try #require(rig.engine.attachment(id))
+    rig.engine.inspectError = .command("the engine did not answer")
+
+    try await supervisor.stop() // returns, though the engine never says the container ended
+    #expect(rig.engine.calls.contains("stop \(id)"))
+    #expect(follow.detached)
+    #expect(limits.all == [2 * IsolatedSupervisor.reattachPoll])
+    #expect(await until { await supervisor.tick().details.isolated?.containerID == nil }) // the turn was released
+    #expect(await supervisor.tick().state == .stopped)
+    #expect(rig.github.deleted == [101])
+
+    // Remove, with an adopted container on the same engine.
+    let other = Rig()
+    other.engine.followEndsWhenContainerExits = false
+    try await other.engine.buildImage(tag: other.image.tag, context: URL(fileURLWithPath: "/x"), arguments: [:])
+    other.engine.adopt(ContainerInfo(id: "busy", labels: [ContainerLabels.runner: other.config.serviceLabel,
+                                                         ContainerLabels.runnerID: "7"], state: .running))
+    other.github.runnerResult = .success(RemoteRunner(id: 7, name: "Mac-site", isOnline: true, busy: true))
+    let removing = other.supervisor(timeout: { _ in })
+    _ = await other.launched(removing)
+    other.engine.inspectError = .command("the engine did not answer")
+    #expect(try await removing.remove(deleteFolder: false) == .deregistered)
+    #expect(other.engine.attachment("busy")?.detached == true)
+    #expect(other.engine.all.isEmpty)
+    #expect(Set(other.github.deleted) == [7])
 }
