@@ -890,8 +890,13 @@ private func settled(_ rig: Rig, _ supervisor: IsolatedSupervisor) async -> Snap
                                    image: keptFrom))
     rig.engine.adopt(ContainerInfo(id: "third-old", labels: [ContainerLabels.runner: third, ContainerLabels.image: labelledOnly],
                                    state: .exited(0)))
+    // The engine names it in a spelling that matches no tag: the label still keeps its tag.
+    let alsoLabelled = "helmr-runner:2.304.0-0123456789ab"
+    rig.engine.images.insert(alsoLabelled)
+    rig.engine.adopt(ContainerInfo(id: "third-elsewhere", labels: [ContainerLabels.runner: third, ContainerLabels.image: alsoLabelled],
+                                   state: .exited(0), image: "registry.example.com/helmr-runner:2.304.0-0123456789ab"))
     _ = await rig.launched(rig.supervisor())
-    #expect(rig.engine.images == [rig.image.tag, keptFrom, labelledOnly, "alpine:3.20"])
+    #expect(rig.engine.images == [rig.image.tag, keptFrom, labelledOnly, alsoLabelled, "alpine:3.20"])
 }
 
 @Test(.timeLimit(.minutes(1))) func anAdoptedContainersImageIsHeldUntilItEnds() async {

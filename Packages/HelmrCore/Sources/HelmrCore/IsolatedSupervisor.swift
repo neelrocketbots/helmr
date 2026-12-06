@@ -753,10 +753,12 @@ public actor IsolatedSupervisor: RunnerSupervising {
         }
         var started: Set<String> = []
         for container in containers {
-            // The engine says what the container started from; Helmr's label says it when the
-            // engine does not. Unknown by both: anything may be in use, so nothing goes.
-            guard let image = container.image ?? container.labels[ContainerLabels.image] else { return }
-            started.insert(image)
+            // What the engine says the container started from, and what Helmr's label says: both
+            // count, so a spelling of one that matches no tag never lets the other's image go.
+            // Unknown by both: anything may be in use, so nothing goes.
+            let named = [container.image, container.labels[ContainerLabels.image]].compactMap { $0 }
+            guard !named.isEmpty else { return }
+            started.formUnion(named)
         }
         let held = await images.held(engineKey: engineKey)
         for tag in tags where RunnerImage.runnerVersion(fromTag: tag) != nil && !held.contains(tag) && !started.contains(tag) {

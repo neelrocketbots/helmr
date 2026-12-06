@@ -57,7 +57,18 @@ public struct AppleContainerEngine: ContainerEngine {
             struct Image: Decodable { let reference: String? }
             let id: String
             let labels: [String: String]?
+            /// nil when missing or in a shape this version does not know: only the image is
+            /// then unknown, and the list still reads.
             let image: Image?
+
+            enum CodingKeys: String, CodingKey { case id, labels, image }
+
+            init(from decoder: any Decoder) throws {
+                let container = try decoder.container(keyedBy: CodingKeys.self)
+                id = try container.decode(String.self, forKey: .id)
+                labels = try container.decodeIfPresent([String: String].self, forKey: .labels)
+                image = try? container.decodeIfPresent(Image.self, forKey: .image)
+            }
         }
         /// A plain string in some versions, an object with `state` in others.
         enum Status: Decodable {

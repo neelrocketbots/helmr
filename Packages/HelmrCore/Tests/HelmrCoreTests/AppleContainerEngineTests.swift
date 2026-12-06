@@ -255,3 +255,15 @@ private let listedWithImages = #"""
     #expect(try AppleContainerEngine.parseContainers(listed).map(\.image)
         == ["helmr-runner:2.338.2-0123456789ab", nil, nil, nil])
 }
+
+/// A later `container` that prints the image in another shape loses only the image, not the list.
+@Test func anImageInAnUnexpectedShapeIsUnknownNotAnUnreadableList() throws {
+    let found = try AppleContainerEngine.parseContainers(#"""
+        [{"configuration":{"id":"a","labels":{"app.helmr.runner":"r"},"image":"docker.io/library/alpine:3.20"},"status":"stopped"},
+         {"configuration":{"id":"b","labels":{"app.helmr.runner":"r"},"image":{"reference":7}},"status":"running"},
+         {"configuration":{"id":"c","image":{"reference":"docker.io/library/alpine:3.20"}},"status":"running"}]
+        """#)
+    #expect(found.map(\.id) == ["a", "b", "c"])
+    #expect(found.map(\.image) == [nil, nil, "alpine:3.20"])
+    #expect(found.map(\.state) == [.exited(nil), .running, .running])
+}

@@ -46,7 +46,8 @@ public struct ContainerInfo: Sendable, Equatable {
     public var labels: [String: String]
     public var state: ContainerState
     /// The image the engine says the container was started from, without the default registry
-    /// (`helmr-runner:<tag>`, `alpine:3.20`). nil when the engine did not say, or named only an ID.
+    /// (`helmr-runner:<tag>`, `alpine:3.20`). nil when the engine did not say, or named it only
+    /// by an ID or a digest, neither of which names a tag.
     public var image: String?
 
     public init(id: String, labels: [String: String], state: ContainerState, image: String? = nil) {
@@ -147,10 +148,11 @@ public extension ContainerEngine {
 /// Image references as engines print them.
 enum ImageReference {
     /// `reference` without the `docker.io/library/` an engine may put in front. nil when it is
-    /// empty or an image ID (`sha256:…`, or 12 to 64 hex digits), which names no tag.
+    /// empty, an image ID (`sha256:…`, or 12 to 64 hex digits) or holds a digest (`…@sha256:…`):
+    /// none of those names a tag.
     static func short(_ reference: String) -> String? {
         var name = reference.trimmingCharacters(in: .whitespaces)
-        if name.isEmpty || name.hasPrefix("sha256:") { return nil }
+        if name.isEmpty || name.hasPrefix("sha256:") || name.contains("@") { return nil }
         if (12...64).contains(name.count), name.allSatisfy(\.isHexDigit) { return nil }
         for prefix in ["docker.io/library/", "docker.io/"] where name.hasPrefix(prefix) {
             name.removeFirst(prefix.count)
