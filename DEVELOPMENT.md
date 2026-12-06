@@ -19,6 +19,11 @@ It is untracked. Without it, add `CODE_SIGN_IDENTITY=-` to the `xcodebuild` comm
     HELMR_CONTAINER_TESTS=1 swift test --package-path Packages/HelmrCore --filter EngineIntegrationTests
     HELMR_DOCKER_TESTS=1 swift test --package-path Packages/HelmrCore --filter EngineIntegrationTests
 
+    # isolated runners end to end on Apple container, Colima and the real GitHub API: sets up,
+    # pauses, resumes, relaunches and removes throwaway helmr-e2e-* runners on
+    # neelrocketbots/algolia-mcp (override with HELMR_E2E_REPO_APPLE, HELMR_E2E_REPO_DOCKER)
+    HELMR_E2E=1 HELMR_E2E_TOKEN="$(gh auth token)" swift test --package-path Packages/HelmrCore --filter EndToEnd
+
     # app
     xcodegen generate
     xcodebuild -project Helmr.xcodeproj -scheme Helmr -configuration Debug -derivedDataPath build build
