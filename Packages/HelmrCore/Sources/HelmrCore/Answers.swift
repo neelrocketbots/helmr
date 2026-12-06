@@ -10,6 +10,12 @@ public enum FixAction: Equatable, Hashable, Sendable {
     case explainPublicBlock
     case checkAgain
     case showHistory
+    /// Start an isolated runner's engine, and try again.
+    case startEngine(EngineKind)
+    /// Open the engine's install page.
+    case installEngine(EngineKind)
+    /// Open the repository's Actions settings, where fork pull request approval is set.
+    case openForkSettings
 }
 
 /// The answer to "will my next job run?" for one runner, or for all of them.
@@ -62,10 +68,13 @@ public struct AnswerContext: Sendable {
     public var processRunning: Bool
     /// The runner's own log shows its requests to GitHub getting through.
     public var listenerPolling: Bool
+    /// An isolated runner's engine and fork approval policy. nil for a runner on this Mac.
+    public var isolated: IsolatedDetails?
 
     public init(job: JobLink?, repairedAt: Date?, now: Date, onACPower: Bool, keepsAwakeOnBattery: Bool,
                 formatTime: @escaping @Sendable (Date) -> String, attention: AttentionKind? = nil,
-                processRunning: Bool = false, listenerPolling: Bool = false) {
+                processRunning: Bool = false, listenerPolling: Bool = false, isolated: IsolatedDetails? = nil) {
+        self.isolated = isolated
         self.listenerPolling = listenerPolling
         self.job = job
         self.repairedAt = repairedAt
@@ -91,6 +100,9 @@ public enum AnswerBuilder {
                               reason: "Helmr re-registered this runner at \(context.formatTime(repairedAt)). Nothing for you to do.",
                               fix: .showHistory)
             }
+            if let policy = context.isolated?.forkApproval, policy.isWeakerThanAllExternal {
+                return Answer(tone: .good, headline: "Yes", reason: forkWarning(policy), fix: .openForkSettings)
+            }
             if !context.onACPower, !context.keepsAwakeOnBattery {
                 return Answer(tone: .good, headline: "Yes, while this Mac is awake",
                               reason: "On battery, so Helmr is not keeping it awake. Jobs wait up to 24 hours, then GitHub cancels them.",
@@ -104,6 +116,8 @@ public enum AnswerBuilder {
             return Answer(tone: .working, headline: "Yes, in a moment", reason: "The runner is starting.", fix: nil)
         case .updating:
             return Answer(tone: .working, headline: "Yes, in a moment", reason: "The runner is updating itself.", fix: nil)
+        case .preparing(let doing):
+            return Answer(tone: .working, headline: "Yes, in a moment", reason: doing, fix: nil)
         case .registrationLost:
             return Answer(tone: .warning, headline: "Not yet, fixing it",
                           reason: "GitHub removed this runner’s registration. Helmr is registering it again.", fix: nil)
@@ -111,7 +125,9 @@ public enum AnswerBuilder {
             let fix: FixAction = switch context.attention {
             case .credentialRejected: .signInAgain
             case .cannotStopRunner: .checkAgain
-            case .repairFailed: .retry
+            case .repairFailed, .containerFailing, .imageBuildFailed: .retry
+            case .engineNotRunning: context.isolated.map { .startEngine($0.engine) } ?? .retry
+            case .engineMissing: context.isolated.map { .installEngine($0.engine) } ?? .retry
             case nil: message == GitHubError.unauthorized.explanation ? .signInAgain : .retry
             }
             return Answer(tone: .bad, headline: "No", reason: message, fix: fix)
@@ -136,6 +152,15 @@ public enum AnswerBuilder {
                           reason: "This repository is now public. A pull request from a stranger could run code on this Mac, so Helmr stopped the runner.",
                           fix: .explainPublicBlock)
         }
+    }
+
+    /// The warning line of an idle isolated runner on a public repository whose fork pull requests
+    /// can run without the owner's approval.
+    static func forkWarning(_ policy: ForkApprovalPolicy) -> String {
+        if policy == .unknown {
+            return "Waiting for a job. Helmr could not read whether this public repository asks for your approval before running workflows from forks. Check it on GitHub."
+        }
+        return "Waiting for a job. This public repository runs workflows from some outside contributors’ forks without your approval. Require approval for all external contributors."
     }
 
     /// One answer for the whole Mac. With a single runner it is that runner's own answer.

@@ -94,6 +94,11 @@ private struct GatedGitHub: GitHubAPI {
     }
     func queuedJobLabels() async throws -> [[String]] { try await base.queuedJobLabels() }
     func latestRunnerRelease() async throws -> RunnerRelease { try await base.latestRunnerRelease() }
+    func latestLinuxRunnerRelease() async throws -> RunnerRelease { try await base.latestLinuxRunnerRelease() }
+    func generateJITConfig(name: String, labels: [String]) async throws -> JITConfig {
+        try await base.generateJITConfig(name: name, labels: labels)
+    }
+    func forkApprovalPolicy() async throws -> ForkApprovalPolicy { try await base.forkApprovalPolicy() }
 }
 
 /// Checks `condition` every 20 ms for up to `seconds`; returns whether it came true.

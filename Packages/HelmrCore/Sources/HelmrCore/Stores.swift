@@ -88,11 +88,38 @@ public struct SettingsStore {
         self.defaults = defaults
     }
 
+    /// The stored runners this version can read. An entry it cannot read, such as one with a
+    /// `kind` from a later version, is left out here, so it never reaches a supervisor, and is
+    /// written back unchanged on every save.
     public var runners: [RunnerConfig] {
-        get {
-            defaults.data(forKey: "runners").flatMap { try? JSONDecoder().decode([RunnerConfig].self, from: $0) } ?? []
+        get { storedRunners().readable }
+        nonmutating set {
+            let unreadable = storedRunners().unreadable
+            guard let readable = try? newValue.map({ try JSONSerialization.jsonObject(with: JSONEncoder().encode($0)) }),
+                  let data = try? JSONSerialization.data(withJSONObject: readable + unreadable)
+            else { return }
+            defaults.set(data, forKey: "runners")
         }
-        nonmutating set { defaults.set(try? JSONEncoder().encode(newValue), forKey: "runners") }
+    }
+
+    /// How many stored runner entries this version cannot read.
+    public var unreadableRunnerCount: Int { storedRunners().unreadable.count }
+
+    private func storedRunners() -> (readable: [RunnerConfig], unreadable: [Any]) {
+        guard let data = defaults.data(forKey: "runners"),
+              let entries = try? JSONSerialization.jsonObject(with: data) as? [Any]
+        else { return ([], []) }
+        var readable: [RunnerConfig] = []
+        var unreadable: [Any] = []
+        for entry in entries {
+            if let json = try? JSONSerialization.data(withJSONObject: entry, options: .fragmentsAllowed),
+               let config = try? JSONDecoder().decode(RunnerConfig.self, from: json) {
+                readable.append(config)
+            } else {
+                unreadable.append(entry)
+            }
+        }
+        return (readable, unreadable)
     }
 
     /// Service labels of the runners the user paused.

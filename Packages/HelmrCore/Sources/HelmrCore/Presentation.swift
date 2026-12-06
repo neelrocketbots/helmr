@@ -55,6 +55,9 @@ public struct DetailRow: Equatable, Sendable, Identifiable {
 public enum DetailRows {
     public static func rows(for status: RunnerStatus, now: Date, formatTime: (Date) -> String) -> [DetailRow] {
         let details = status.details
+        if let isolated = details.isolated {
+            return isolatedRows(status, isolated, now: now)
+        }
         var rows: [DetailRow] = []
 
         let process: String
@@ -67,19 +70,7 @@ public enum DetailRows {
         rows.append(DetailRow(label: "Process", value: process))
         rows.append(DetailRow(label: "Last exit", value: details.lastExitCode.map { "code \($0)" } ?? "never exited"))
 
-        let checked = details.remoteCheckedAt.map { " · \(Phrase.ago($0, now: now))" } ?? ""
-        let gitHub: String
-        switch details.remote {
-        case .runner(let runner):
-            gitHub = "\(runner.isOnline ? "online" : "offline") · \(runner.busy ? "busy" : "idle")\(checked)"
-        case .missing:
-            gitHub = "no runner with this name\(checked)"
-        case .failed(let error):
-            gitHub = Phrase.clip(error.explanation, limit: 120)
-        case .notAsked:
-            gitHub = "not asked yet"
-        }
-        rows.append(DetailRow(label: "GitHub says", value: gitHub))
+        rows.append(DetailRow(label: "GitHub says", value: gitHubSays(details, now: now, betweenJobs: false)))
         if let logLine = details.logLine {
             rows.append(DetailRow(label: "Log", value: logLine))
         }
@@ -93,6 +84,42 @@ public enum DetailRows {
             rows.append(DetailRow(label: "Tried", value: "\(count) \(count == 1 ? "time" : "times"): \(times)"))
         }
         return rows
+    }
+
+    /// An isolated runner has no process on this Mac: its engine and container instead.
+    private static func isolatedRows(_ status: RunnerStatus, _ isolated: IsolatedDetails, now: Date) -> [DetailRow] {
+        var rows: [DetailRow] = []
+        let engine = isolated.dockerContext.map { "\(isolated.engine.displayName) · context \($0)" }
+            ?? isolated.engine.displayName
+        rows.append(DetailRow(label: "Engine", value: engine))
+        rows.append(DetailRow(label: "Container", value: isolated.containerID ?? "none right now"))
+        rows.append(DetailRow(label: "Last exit", value: isolated.containerExitCode.map { "code \($0)" } ?? "none yet"))
+        rows.append(DetailRow(label: "GitHub says", value: gitHubSays(status.details, now: now, betweenJobs: true)))
+        if let logLine = status.details.logLine {
+            rows.append(DetailRow(label: "Log", value: logLine))
+        }
+        if let tag = isolated.imageTag {
+            rows.append(DetailRow(label: "Image", value: tag))
+        }
+        if let version = status.runnerVersion {
+            rows.append(DetailRow(label: "Runner version", value: version))
+        }
+        return rows
+    }
+
+    /// For an isolated runner a missing registration is normal between jobs, and says so.
+    private static func gitHubSays(_ details: RunnerDetails, now: Date, betweenJobs: Bool) -> String {
+        let checked = details.remoteCheckedAt.map { " · \(Phrase.ago($0, now: now))" } ?? ""
+        switch details.remote {
+        case .runner(let runner):
+            return "\(runner.isOnline ? "online" : "offline") · \(runner.busy ? "busy" : "idle")\(checked)"
+        case .missing:
+            return betweenJobs ? "not registered between jobs\(checked)" : "no runner with this name\(checked)"
+        case .failed(let error):
+            return Phrase.clip(error.explanation, limit: 120)
+        case .notAsked:
+            return "not asked yet"
+        }
     }
 }
 
@@ -111,6 +138,9 @@ public enum EventText {
             return ("Helmr stopped \(repo)", "The repository is now public, so Helmr stopped its runner.")
         case .sessionCreateRemoved:
             return nil
+        case .jobStoppedAtTimeLimit:
+            return ("Helmr stopped a job on \(repo)",
+                    "It ran past GitHub’s 6-hour limit for a job, so Helmr stopped its container.")
         }
     }
 

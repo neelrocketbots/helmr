@@ -1,0 +1,721 @@
+import Foundation
+import Testing
+@testable import HelmrCore
+@testable import HelmrTestSupport
+
+private final class Clock: @unchecked Sendable {
+    private let lock = NSLock()
+    private var current = Date(timeIntervalSince1970: 1_800_000_000)
+    var now: Date { lock.withLock { current } }
+    func advance(_ seconds: TimeInterval) { lock.withLock { current += seconds } }
+}
+
+private final class Wakes: @unchecked Sendable {
+    private let lock = NSLock()
+    private var recorded: [TimeInterval] = []
+    func add(_ delay: TimeInterval) { lock.withLock { recorded.append(delay) } }
+    var all: [TimeInterval] { lock.withLock { recorded } }
+}
+
+/// Waits, up to about two seconds, until `condition` holds. false if it never did.
+private func until(_ condition: () async -> Bool) async -> Bool {
+    for _ in 0..<2000 {
+        if await condition() { return true }
+        try? await Task.sleep(for: .milliseconds(1))
+    }
+    return false
+}
+
+private final class Rig: Sendable {
+    let config: RunnerConfig
+    let github = FakeGitHub()
+    let engine: FakeContainerEngine
+    /// Each rig's own home, so the ids one test's supervisor issued never reach another's.
+    let home = FileManager.default.temporaryDirectory.appendingPathComponent("helmr-iso-\(UUID().uuidString)")
+    let contextRoot = FileManager.default.temporaryDirectory
+        .appendingPathComponent("helmr-isolated-\(UUID().uuidString)")
+    let images: ImageBuilds
+    let feed = ConsoleFeed()
+    let clock = Clock()
+    let wakes = Wakes()
+    let containerfile = "FROM ubuntu:24.04\n"
+
+    /// `other`: a runner for another repository on the same engine, with the same image builds.
+    init(repo: String = "Site", sharingEngineWith other: Rig? = nil) {
+        config = RunnerConfig(owner: "acme", repo: repo, runnerName: "Mac-\(repo.lowercased())",
+                              labels: [repo.lowercased()],
+                              kind: .isolated(IsolatedSettings(engine: .colima, cpus: 2, memoryGB: 4)))
+        engine = other?.engine ?? FakeContainerEngine(kind: .colima)
+        images = other?.images ?? ImageBuilds(contextRoot: contextRoot)
+        github.runnerResult = .success(nil) // nothing registered between jobs
+    }
+
+    deinit {
+        try? FileManager.default.removeItem(at: home)
+        try? FileManager.default.removeItem(at: contextRoot)
+    }
+
+    var image: RunnerImage { RunnerImage(runnerVersion: "2.338.2", containerfile: containerfile) }
+
+    /// `pause` stands for the wait between two looks at an adopted container.
+    func supervisor(paused: Bool = false, containerfile: String?? = nil,
+                    pause: @escaping @Sendable (TimeInterval) async -> Void = { _ in await Task.yield() })
+        -> IsolatedSupervisor {
+        let clock = clock, wakes = wakes
+        return IsolatedSupervisor(
+            config: config, paths: HelmrPaths(home: home), github: github,
+            engine: engine, images: images, containerfile: containerfile ?? self.containerfile, feed: feed,
+            userStopped: paused, watchQueue: false, wake: { wakes.add($0) }, pause: pause,
+            now: { clock.now }, makeSuffix: { "1a2b3c4d" })
+    }
+
+    /// Ticks until a container waits for a job.
+    func launched(_ supervisor: IsolatedSupervisor) async -> Snapshot {
+        var last = await supervisor.tick()
+        let waiting = await until {
+            last = await supervisor.tick()
+            return last.details.isolated?.containerID != nil || last.state.isAttention
+        }
+        #expect(waiting)
+        return last
+    }
+
+    /// The container the runner started last connects, as the runner prints it.
+    func connect() async {
+        engine.latest?.emit("√ Connected to GitHub")
+        engine.latest?.emit("2026-12-05 10:00:00Z: Listening for Jobs")
+        #expect(await until { feed.snapshot.sessionCreatedAt != nil })
+        if case .success(let listed?) = github.runnerResult {
+            github.runnerResult = .success(RemoteRunner(id: listed.id, name: listed.name, isOnline: true, busy: false))
+        }
+    }
+
+    /// The container the runner started last takes a job.
+    func runs(_ job: String) async {
+        engine.latest?.emit("2026-12-05 10:01:00Z: Running job: \(job)")
+        #expect(await until { feed.snapshot.currentJob == job })
+    }
+}
+
+private extension RunnerState {
+    var isAttention: Bool { if case .needsAttention = self { true } else { false } }
+}
+
+@Test(.timeLimit(.minutes(1))) func theFirstContainerStartsAfterTheImageIsBuilt() async {
+    let rig = Rig()
+    rig.engine.running = false
+    let supervisor = rig.supervisor()
+    let first = await supervisor.tick()
+    #expect(first.state == .preparing("Starting Colima."))
+    let snapshot = await rig.launched(supervisor)
+
+    #expect(rig.engine.calls.prefix(2) == ["start", "build \(rig.image.tag)"])
+    #expect(rig.engine.builds.first?.arguments["RUNNER_SHA256"] == "abc123")
+    #expect(rig.github.jitCalls.count == 1)
+    #expect(rig.github.jitCalls.first?.name == "Mac-site")
+    #expect(rig.github.jitCalls.first?.labels == ["self-hosted", "Linux", "ARM64", "site"])
+    let spec = rig.engine.runs.first
+    #expect(spec?.name == "helmr-acme-site-1a2b3c4d")
+    #expect(spec?.image == rig.image.tag)
+    #expect(spec?.environment == ["HELMR_JITCONFIG": "JIT-1"])
+    #expect(spec?.cpus == 2 && spec?.memoryGB == 4)
+    #expect(spec?.labels == [ContainerLabels.runner: rig.config.serviceLabel, ContainerLabels.runnerID: "101",
+                             ContainerLabels.startedAt: "1800000000"])
+    #expect(snapshot.state == .connecting)
+    #expect(snapshot.details.isolated?.imageTag == rig.image.tag)
+    #expect(rig.wakes.all.contains(121)) // checks again once the connect time is up
+
+    await rig.connect()
+    #expect(await supervisor.tick(forceRemote: true).state == .online)
+}
+
+@Test(.timeLimit(.minutes(1))) func everyJobGetsAFreshContainerAndOnlyOneWaits() async {
+    let rig = Rig()
+    let supervisor = rig.supervisor()
+    _ = await rig.launched(supervisor)
+    await rig.connect()
+    await rig.runs("build")
+    #expect(await supervisor.tick().state == .busy(job: "build"))
+    #expect(rig.engine.live.count == 1) // no second container while the first one works
+
+    rig.engine.latest?.emit("2026-12-05 10:03:00Z: Job build completed with result: Succeeded")
+    #expect(await until { rig.feed.snapshot.currentJob == nil })
+    rig.github.runnerResult = .success(nil) // GitHub removes a just-in-time runner after its job
+    let zeroWakes = rig.wakes.all.filter { $0 == 0 }.count
+    rig.engine.exit("helmr-acme-site-1a2b3c4d", code: 0)
+    #expect(await until { rig.wakes.all.filter { $0 == 0 }.count > zeroWakes }) // the container's end asks for a check
+    let next = await supervisor.tick()
+    #expect(rig.engine.calls.contains("delete helmr-acme-site-1a2b3c4d"))
+    #expect(next.details.isolated?.containerExitCode == 0)
+    #expect(rig.engine.runs.count == 2 && rig.github.jitCalls.count == 2)
+    #expect(rig.engine.live.count == 1)
+    #expect(rig.engine.builds.count == 1) // the image is reused
+}
+
+@Test(.timeLimit(.minutes(1))) func containersThatNeverConnectAreStoppedAndThreeInARowNeedTheUser() async {
+    let rig = Rig()
+    let supervisor = rig.supervisor()
+    _ = await rig.launched(supervisor)
+    for round in 1...3 {
+        rig.engine.latest?.emit("An error occurred: Not configured. Run config.(sh/cmd) to configure the runner.")
+        rig.clock.advance(IsolatedSupervisor.connectTimeout + 1)
+        let snapshot = await supervisor.tick()
+        #expect(rig.engine.calls.filter { $0.hasPrefix("stop ") }.count == round)
+        #expect(rig.github.deleted.contains(100 + round)) // its registration goes too
+        if round < 3 {
+            #expect(snapshot.state == .connecting) // the next container was started at once
+        } else {
+            #expect(snapshot.attention == .containerFailing)
+            #expect(snapshot.state == .needsAttention(
+                "Three containers in a row stopped before connecting to GitHub. Not configured. Run config.(sh/cmd) to configure the runner."))
+            #expect(rig.engine.live.isEmpty)
+        }
+    }
+    _ = await supervisor.reRegisterNow() // Try Again
+    #expect(rig.engine.live.count == 1)
+}
+
+@Test(.timeLimit(.minutes(1))) func afterARelaunchTheBusyContainerIsKeptAndTheRestCleanedUp() async throws {
+    let rig = Rig()
+    try await rig.engine.buildImage(tag: rig.image.tag, context: URL(fileURLWithPath: "/x"), arguments: [:])
+    let label = rig.config.serviceLabel
+    rig.engine.adopt(ContainerInfo(id: "busy", labels: [ContainerLabels.runner: label, ContainerLabels.runnerID: "7"],
+                                   state: .running))
+    rig.engine.adopt(ContainerInfo(id: "idle", labels: [ContainerLabels.runner: label, ContainerLabels.runnerID: "8"],
+                                   state: .running))
+    rig.engine.adopt(ContainerInfo(id: "done", labels: [ContainerLabels.runner: label, ContainerLabels.runnerID: "6"],
+                                   state: .exited(0)))
+    rig.github.runnerResult = .success(RemoteRunner(id: 7, name: "Mac-site", isOnline: true, busy: true))
+    let supervisor = rig.supervisor()
+    let snapshot = await rig.launched(supervisor)
+
+    #expect(snapshot.details.isolated?.containerID == "busy")
+    #expect(snapshot.state == .busy(job: nil))
+    #expect(rig.engine.calls.contains("follow busy"))
+    #expect(rig.engine.calls.contains("delete done"))
+    #expect(rig.engine.calls.contains("stop idle") && rig.engine.calls.contains("delete idle"))
+    #expect(rig.github.deleted == [8])
+    #expect(rig.github.jitCalls.isEmpty) // no second container while the adopted one works
+
+    rig.engine.exit("busy", code: 0)
+    rig.github.runnerResult = .success(nil)
+    #expect(await until { await supervisor.tick().details.isolated?.containerID == "helmr-acme-site-1a2b3c4d" })
+    #expect(rig.engine.calls.contains("delete busy"))
+}
+
+@Test(.timeLimit(.minutes(1))) func whenFollowingDoesNotEndAtExitTheEngineIsAsked() async throws {
+    let rig = Rig()
+    rig.engine.followEndsWhenContainerExits = false
+    try await rig.engine.buildImage(tag: rig.image.tag, context: URL(fileURLWithPath: "/x"), arguments: [:])
+    rig.engine.adopt(ContainerInfo(id: "busy", labels: [ContainerLabels.runner: rig.config.serviceLabel,
+                                                        ContainerLabels.runnerID: "7"], state: .running))
+    rig.github.runnerResult = .success(RemoteRunner(id: 7, name: "Mac-site", isOnline: true, busy: true))
+    let supervisor = rig.supervisor()
+    _ = await rig.launched(supervisor)
+    rig.engine.exit("busy", code: 3)
+    rig.github.runnerResult = .success(nil)
+    #expect(await until { rig.engine.attachment("busy")?.detached == true })
+    #expect(await until { await supervisor.tick().details.isolated?.containerExitCode == 3 })
+}
+
+@Test(.timeLimit(.minutes(1))) func anEngineErrorWhileInspectingKeepsTheAdoptedContainer() async throws {
+    let rig = Rig()
+    rig.engine.followEndsWhenContainerExits = false
+    try await rig.engine.buildImage(tag: rig.image.tag, context: URL(fileURLWithPath: "/x"), arguments: [:])
+    rig.engine.adopt(ContainerInfo(id: "busy", labels: [ContainerLabels.runner: rig.config.serviceLabel,
+                                                        ContainerLabels.runnerID: "7"], state: .running))
+    rig.github.runnerResult = .success(RemoteRunner(id: 7, name: "Mac-site", isOnline: true, busy: true))
+    let looks = Wakes()
+    let engine = rig.engine
+    let supervisor = rig.supervisor(pause: { _ in
+        looks.add(1)
+        // The first look after adoption meets an engine that does not answer; the next ones do.
+        if looks.all.count == 1 { engine.running = false }
+        if looks.all.count == 2 { engine.running = true }
+        await Task.yield()
+    })
+    _ = await rig.launched(supervisor)
+    #expect(await until { looks.all.count >= 4 }) // the watcher looked again after the failure
+    let snapshot = await supervisor.tick()
+    #expect(snapshot.details.isolated?.containerID == "busy")
+    #expect(snapshot.state == .busy(job: nil))
+    #expect(rig.engine.attachment("busy")?.detached == false)
+    #expect(!rig.engine.calls.contains("delete busy"))
+    #expect(rig.engine.runs.isEmpty && rig.github.jitCalls.isEmpty) // no second container
+
+    rig.engine.exit("busy", code: 0)
+    rig.github.runnerResult = .success(nil)
+    #expect(await until { await supervisor.tick().details.isolated?.containerExitCode == 0 })
+    #expect(rig.engine.calls.contains("delete busy"))
+}
+
+@Test(.timeLimit(.minutes(1))) func pausingDeletesTheWaitingContainerButLetsAJobFinish() async throws {
+    let rig = Rig()
+    let supervisor = rig.supervisor()
+    _ = await rig.launched(supervisor)
+    await rig.connect()
+    try await supervisor.stop()
+    #expect(rig.engine.live.isEmpty)
+    #expect(rig.github.deleted == [101])
+    #expect(await supervisor.tick().state == .stopped)
+    #expect(rig.engine.runs.count == 1) // nothing new while paused
+
+    try await supervisor.start()
+    _ = await rig.launched(supervisor)
+    await rig.connect()
+    await rig.runs("deploy")
+    _ = await supervisor.tick()
+    try await supervisor.stop()
+    #expect(rig.engine.live.count == 1) // the job goes on
+    #expect(await supervisor.tick().state == .busy(job: "deploy"))
+    rig.engine.exit("helmr-acme-site-1a2b3c4d", code: 0)
+    #expect(await until { await supervisor.tick().state == .stopped })
+    #expect(rig.engine.runs.count == 2)
+}
+
+@Test(.timeLimit(.minutes(1))) func removingStopsEverythingAndDeletesTheUnusedImage() async throws {
+    let rig = Rig()
+    let supervisor = rig.supervisor()
+    _ = await rig.launched(supervisor)
+    await rig.connect()
+    await rig.runs("build")
+    let outcome = try await supervisor.remove(deleteFolder: false)
+    #expect(outcome == .deregistered)
+    #expect(rig.engine.all.isEmpty)
+    #expect(rig.github.deleted == [101])
+    #expect(rig.engine.images.isEmpty)
+    #expect(!FileManager.default.fileExists(atPath: HelmrPaths(home: rig.home).issuedRunnerIDs(rig.config).path))
+    #expect(await supervisor.tick().state == .stopped)
+    #expect(rig.github.jitCalls.count == 1)
+}
+
+@Test(.timeLimit(.minutes(1))) func aNameGitHubStillListsIsFreedOnlyWhenHelmrIssuedIt() async {
+    let rig = Rig()
+    let supervisor = rig.supervisor()
+    _ = await rig.launched(supervisor)
+    // The first container never connected; GitHub kept its registration, and the delete failed.
+    let deletes = Wakes()
+    rig.github.duringDelete = { [github = rig.github] in
+        deletes.add(1)
+        github.deleteError = deletes.all.count == 1 ? .transport("offline") : nil
+    }
+    rig.clock.advance(IsolatedSupervisor.connectTimeout + 1)
+    rig.github.jitAnswers = [.failure(.http(409)), .success(JITConfig(runnerID: 102, encoded: "JIT-2"))]
+    _ = await supervisor.tick()
+    #expect(rig.github.deleted == [101]) // a leftover Helmr made: deleted, and asked again
+    #expect(rig.engine.live.count == 1)
+
+    let other = Rig()
+    other.github.runnerResult = .success(RemoteRunner(id: 55, name: "Mac-site", isOnline: false, busy: false))
+    other.github.jitAnswers = [.failure(.http(409))]
+    let blocked = await other.launched(other.supervisor())
+    #expect(blocked.attention == .repairFailed)
+    #expect(other.github.deleted.isEmpty) // never someone else's runner
+}
+
+@Test(.timeLimit(.minutes(1))) func aRegistrationLeftWhileHelmrWasClosedIsStillHelmrs() async throws {
+    let rig = Rig()
+    _ = await rig.launched(rig.supervisor()) // runner 101
+    // Helmr closes, and its container is deleted meanwhile. GitHub still lists runner 101, offline.
+    for container in rig.engine.all {
+        try await rig.engine.stop(container.id)
+        try await rig.engine.delete(container.id)
+    }
+    #expect(rig.engine.all.isEmpty)
+    rig.github.runnerResult = .success(RemoteRunner(id: 101, name: "Mac-site", isOnline: false, busy: false))
+    rig.github.jitAnswers = [.failure(.http(409)), .success(JITConfig(runnerID: 102, encoded: "JIT-2"))]
+
+    let relaunched = await rig.launched(rig.supervisor()) // the same home: Helmr after a relaunch
+    #expect(relaunched.attention == nil)
+    #expect(rig.github.deleted == [101])
+    #expect(rig.engine.live.count == 1)
+    #expect(rig.engine.runs.last?.labels[ContainerLabels.runnerID] == "102")
+    #expect(rig.engine.runs.last?.environment == ["HELMR_JITCONFIG": "JIT-2"])
+}
+
+@Test(.timeLimit(.minutes(1))) func anEngineThatWillNotStartNeedsTheUserUntilTryAgain() async {
+    let rig = Rig()
+    rig.engine.running = false
+    rig.engine.startError = .notRunning("exit status 1")
+    let supervisor = rig.supervisor()
+    let failed = await rig.launched(supervisor)
+    #expect(failed.attention == .engineNotRunning)
+    let starts = rig.engine.calls.filter { $0 == "start" }.count
+    _ = await supervisor.tick(forceRemote: true)
+    #expect(rig.engine.calls.filter { $0 == "start" }.count == starts) // sticky: no start at every check
+
+    rig.engine.startError = nil
+    _ = await supervisor.reRegisterNow()
+    #expect(await rig.launched(supervisor).details.isolated?.containerID != nil)
+
+    let missing = Rig()
+    missing.engine.installed = false
+    #expect(await missing.launched(missing.supervisor()).attention == .engineMissing)
+    let unbundled = Rig()
+    #expect(await unbundled.launched(unbundled.supervisor(containerfile: .some(nil))).attention == .imageBuildFailed)
+}
+
+@Test(.timeLimit(.minutes(1))) func aJobPastGitHubsLimitIsStopped() async {
+    let rig = Rig()
+    let supervisor = rig.supervisor()
+    _ = await rig.launched(supervisor)
+    await rig.connect()
+    await rig.runs("soak")
+    _ = await supervisor.tick()
+    rig.clock.advance(IsolatedSupervisor.jobLimit - 1)
+    #expect(await supervisor.tick().state == .busy(job: "soak"))
+    rig.clock.advance(2)
+    let stopped = await supervisor.tick()
+    #expect(stopped.events == [.jobStoppedAtTimeLimit])
+    #expect(rig.engine.calls.contains("stop helmr-acme-site-1a2b3c4d"))
+    #expect(stopped.details.isolated?.containerExitCode == 143)
+}
+
+@Test(.timeLimit(.minutes(1))) func aNewRunnerReleaseBuildsANewImageAndDropsTheOld() async {
+    let rig = Rig()
+    let supervisor = rig.supervisor()
+    _ = await rig.launched(supervisor)
+    await rig.connect()
+    rig.github.linuxRelease = .success(RunnerRelease(version: "2.339.0", assetURL: URL(string: "https://example.test/new")!,
+                                                     sha256: "def456"))
+    rig.clock.advance(IsolatedSupervisor.releaseCheck)
+    _ = await supervisor.tick()
+    let oldTag = rig.image.tag
+    let newTag = RunnerImage(runnerVersion: "2.339.0", containerfile: rig.containerfile).tag
+    #expect(await until { await supervisor.tick().details.isolated?.imageTag == newTag })
+    #expect(rig.engine.live.count == 1) // the waiting container stays, with its image
+    #expect(rig.engine.images == [oldTag, newTag])
+
+    // Its job ends; the next container starts from the new image, and the old one goes.
+    await rig.runs("build")
+    rig.github.runnerResult = .success(nil)
+    rig.engine.exit("helmr-acme-site-1a2b3c4d", code: 0)
+    #expect(await until { await supervisor.tick().details.isolated?.containerExitCode == 0 })
+    #expect(rig.engine.runs.count == 2 && rig.engine.runs.last?.image == newTag)
+    #expect(rig.engine.images == [newTag])
+    let calls = rig.engine.calls
+    let containerGone = calls.firstIndex(of: "delete helmr-acme-site-1a2b3c4d")
+    let imageGone = calls.firstIndex(of: "deleteImage \(oldTag)")
+    #expect(containerGone != nil && imageGone != nil && containerGone! < imageGone!) // only once unused
+}
+
+@Test(.timeLimit(.minutes(1))) func anImageAnotherRunnerPreparedSurvivesARemove() async throws {
+    let a = Rig()
+    let b = Rig(repo: "Other", sharingEngineWith: a)
+    let supervisorA = a.supervisor(), supervisorB = b.supervisor()
+    _ = await a.launched(supervisorA)
+    await a.connect()
+    _ = await b.launched(supervisorB)
+    await b.connect()
+    let oldTag = a.image.tag
+    let newTag = RunnerImage(runnerVersion: "2.339.0", containerfile: a.containerfile).tag
+
+    // A new release: both runners prepare it while their waiting containers keep the old image.
+    for rig in [a, b] {
+        rig.github.linuxRelease = .success(RunnerRelease(version: "2.339.0",
+                                                         assetURL: URL(string: "https://example.test/new")!,
+                                                         sha256: "def456"))
+        rig.clock.advance(IsolatedSupervisor.releaseCheck)
+    }
+    #expect(await until { await supervisorA.tick().details.isolated?.imageTag == newTag })
+    #expect(await until { await supervisorB.tick().details.isolated?.imageTag == newTag })
+    #expect(a.engine.images == [oldTag, newTag])
+
+    // A's container ends and the next starts from the new image; then A is removed.
+    a.github.runnerResult = .success(nil)
+    a.engine.exit("helmr-acme-site-1a2b3c4d", code: 0)
+    #expect(await until { await supervisorA.tick().details.isolated?.containerExitCode == 0 })
+    #expect(a.engine.runs.last?.image == newTag)
+    #expect(try await supervisorA.remove(deleteFolder: false) == .deregistered)
+    #expect(a.engine.images.contains(newTag)) // B has prepared it
+
+    // B's container ends; the next starts from the image B prepared, with no build.
+    b.github.runnerResult = .success(nil)
+    b.engine.exit("helmr-acme-other-1a2b3c4d", code: 0)
+    #expect(await until { await supervisorB.tick().details.isolated?.containerExitCode == 0 })
+    #expect(b.engine.runs.last?.name == "helmr-acme-other-1a2b3c4d" && b.engine.runs.last?.image == newTag)
+    #expect(b.engine.live.count == 1)
+    #expect(b.engine.builds.count == 2) // the old image and the new, once each
+    #expect(b.engine.images == [newTag]) // the old one goes once no runner holds it
+}
+
+@Test(.timeLimit(.minutes(1))) func aFailedRebuildKeepsTheWorkingImage() async {
+    let rig = Rig()
+    let supervisor = rig.supervisor()
+    _ = await rig.launched(supervisor)
+    await rig.connect()
+    rig.github.linuxRelease = .success(RunnerRelease(version: "2.339.0", assetURL: URL(string: "https://example.test/new")!,
+                                                     sha256: "def456"))
+    rig.engine.buildError = .command("the runner download failed")
+    rig.clock.advance(IsolatedSupervisor.releaseCheck)
+    _ = await supervisor.tick()
+    #expect(await until { rig.wakes.all.contains(RemoteSchedule.activeInterval) }) // the build ended, failed
+    let after = await supervisor.tick()
+    #expect(after.attention == nil && after.state == .online)
+    #expect(after.details.isolated?.imageTag == rig.image.tag)
+
+    // The next container starts from the image that works.
+    await rig.runs("build")
+    rig.github.runnerResult = .success(nil)
+    rig.engine.exit("helmr-acme-site-1a2b3c4d", code: 0)
+    #expect(await until { await supervisor.tick().details.isolated?.containerExitCode == 0 })
+    #expect(rig.engine.runs.count == 2 && rig.engine.runs.last?.image == rig.image.tag)
+    rig.clock.advance(RemoteSchedule.activeInterval)
+    _ = await supervisor.tick()
+    #expect(rig.engine.builds.count == 2) // not again before the next release check
+
+    rig.engine.buildError = nil
+    rig.clock.advance(IsolatedSupervisor.releaseCheck)
+    _ = await supervisor.tick()
+    let newTag = RunnerImage(runnerVersion: "2.339.0", containerfile: rig.containerfile).tag
+    #expect(await until { await supervisor.tick().details.isolated?.imageTag == newTag })
+}
+
+@Test(.timeLimit(.minutes(1))) func aStopTheEngineRefusesIsTriedAgainWithoutHoldingTheRunner() async throws {
+    let rig = Rig()
+    let supervisor = rig.supervisor()
+    _ = await rig.launched(supervisor) // and it never connects
+    rig.engine.stopError = .command("the engine did not answer")
+    rig.clock.advance(IsolatedSupervisor.connectTimeout + 1)
+    let refused = await supervisor.tick()
+    #expect(refused.details.isolated?.containerID == "helmr-acme-site-1a2b3c4d")
+    _ = await supervisor.tick() // the next check tries again
+    #expect(rig.engine.calls.filter { $0.hasPrefix("stop ") }.count == 2)
+    await #expect(throws: EngineError.command("the engine did not answer")) { try await supervisor.stop() }
+
+    rig.engine.stopError = nil
+    let stopped = await supervisor.tick()
+    #expect(stopped.state == .stopped)
+    #expect(rig.engine.live.isEmpty)
+    #expect(rig.github.jitCalls.count == 1)
+}
+
+@Test(.timeLimit(.minutes(1))) func aBuildThatEndsAfterRemoveLeavesNoImage() async throws {
+    let rig = Rig()
+    let gate = Gate()
+    rig.engine.buildGate = gate
+    let supervisor = rig.supervisor()
+    _ = await supervisor.tick()
+    await gate.reached() // the first image is building
+    #expect(try await supervisor.remove(deleteFolder: false) == .deregistered)
+    gate.open()
+    #expect(await until { rig.engine.calls.contains("deleteImage \(rig.image.tag)") })
+    #expect(rig.engine.images.isEmpty)
+    #expect(rig.github.jitCalls.isEmpty && rig.engine.runs.isEmpty)
+    #expect(await supervisor.tick().state == .stopped)
+}
+
+@Test(.timeLimit(.minutes(1))) func aBusyContainerThatCannotBeFollowedIsAdoptedLaterNotDoubled() async throws {
+    let rig = Rig()
+    try await rig.engine.buildImage(tag: rig.image.tag, context: URL(fileURLWithPath: "/x"), arguments: [:])
+    rig.engine.adopt(ContainerInfo(id: "busy", labels: [ContainerLabels.runner: rig.config.serviceLabel,
+                                                        ContainerLabels.runnerID: "7"], state: .running))
+    rig.github.runnerResult = .success(RemoteRunner(id: 7, name: "Mac-site", isOnline: true, busy: true))
+    rig.engine.followError = .command("no such log")
+    let supervisor = rig.supervisor()
+    let tried = await until {
+        _ = await supervisor.tick()
+        return rig.engine.calls.contains("follow busy")
+    }
+    #expect(tried)
+    let waiting = await supervisor.tick() // and it fails again
+    if case .unknown(let said) = waiting.state {
+        #expect(said.contains("busy"))
+    } else {
+        Issue.record("expected a passing problem, got \(waiting.state)")
+    }
+    #expect(waiting.details.isolated?.containerID == nil)
+    #expect(rig.github.jitCalls.isEmpty && rig.engine.runs.isEmpty) // no second container
+    #expect(rig.engine.live.count == 1)
+
+    rig.engine.followError = nil
+    let adopted = await rig.launched(supervisor)
+    #expect(adopted.details.isolated?.containerID == "busy")
+    #expect(adopted.state == .busy(job: nil))
+    #expect(rig.github.jitCalls.isEmpty && rig.engine.runs.isEmpty)
+    rig.engine.exit("busy", code: 0)
+}
+
+@Test(.timeLimit(.minutes(1))) func aContainerThatTookAJobDuringTheBuildIsKept() async {
+    let rig = Rig()
+    let gate = Gate()
+    rig.engine.buildGate = gate
+    rig.engine.adopt(ContainerInfo(id: "waiting", labels: [ContainerLabels.runner: rig.config.serviceLabel,
+                                                           ContainerLabels.runnerID: "8"], state: .running))
+    rig.github.runnerResult = .success(RemoteRunner(id: 8, name: "Mac-site", isOnline: true, busy: false))
+    let supervisor = rig.supervisor()
+    _ = await supervisor.tick() // GitHub says it waits; the image starts building after the relaunch
+    await gate.reached()
+    rig.github.runnerResult = .success(RemoteRunner(id: 8, name: "Mac-site", isOnline: true, busy: true))
+    gate.open()
+    let snapshot = await rig.launched(supervisor)
+    #expect(snapshot.details.isolated?.containerID == "waiting")
+    #expect(!rig.engine.calls.contains("stop waiting"))
+    #expect(rig.github.deleted.isEmpty)
+    rig.engine.exit("waiting", code: 0)
+}
+
+@Test(.timeLimit(.minutes(1))) func aPublicRepositorysForkPolicyIsInTheDetails() async {
+    let rig = Rig()
+    rig.github.repo = .success(RepoInfo(isPrivate: false))
+    rig.github.forkPolicy = .success(.firstTimeContributorsNewToGitHub)
+    let supervisor = rig.supervisor()
+    let snapshot = await rig.launched(supervisor)
+    #expect(snapshot.details.isolated?.forkApproval == .firstTimeContributorsNewToGitHub)
+    #expect(rig.engine.live.count == 1) // an isolated runner serves a public repository
+}
+
+@Test(.timeLimit(.minutes(1))) func aPauseThatCouldNotStopTheWaitingContainerIsTriedAgain() async throws {
+    let rig = Rig()
+    let supervisor = rig.supervisor()
+    _ = await rig.launched(supervisor)
+    await rig.connect()
+    rig.engine.stopError = .command("the engine did not answer")
+    await #expect(throws: EngineError.command("the engine did not answer")) { try await supervisor.stop() }
+    #expect(rig.engine.live.count == 1)
+
+    rig.engine.stopError = nil
+    let paused = await supervisor.tick() // the supervisor tries the pause again
+    #expect(rig.engine.live.isEmpty)
+    #expect(rig.github.deleted == [101]) // with its registration
+    #expect(paused.state == .stopped)
+    #expect(rig.engine.runs.count == 1)
+}
+
+@Test(.timeLimit(.minutes(1))) func aRemoveThatCouldNotStopTheContainerLeavesARunnerResumeCanStart() async throws {
+    let rig = Rig()
+    let supervisor = rig.supervisor()
+    _ = await rig.launched(supervisor)
+    await rig.connect()
+    rig.engine.stopError = .command("the engine did not answer")
+    await #expect(throws: EngineError.command("the engine did not answer")) {
+        _ = try await supervisor.remove(deleteFolder: false)
+    }
+
+    rig.engine.stopError = nil
+    let paused = await supervisor.tick() // paused, so its waiting container is stopped now
+    #expect(paused.state == .stopped)
+    #expect(rig.engine.live.isEmpty)
+    #expect(rig.github.deleted == [101])
+
+    try await supervisor.start() // Resume
+    let resumed = await rig.launched(supervisor)
+    #expect(resumed.details.isolated?.containerID == "helmr-acme-site-1a2b3c4d")
+    #expect(rig.engine.runs.count == 2 && rig.engine.live.count == 1)
+}
+
+@Test(.timeLimit(.minutes(1))) func aPauseLeavesAContainerGitHubCallsBusy() async throws {
+    let rig = Rig()
+    let supervisor = rig.supervisor()
+    _ = await rig.launched(supervisor)
+    await rig.connect()
+    // GitHub has given it a job; the console has not said so yet.
+    rig.github.runnerResult = .success(RemoteRunner(id: 101, name: "Mac-site", isOnline: true, busy: true))
+    #expect(await supervisor.tick(forceRemote: true).state == .busy(job: nil))
+    try await supervisor.stop()
+    #expect(!rig.engine.calls.contains("stop helmr-acme-site-1a2b3c4d"))
+    #expect(await supervisor.tick(forceRemote: true).state == .busy(job: nil)) // nor does a later check stop it
+    #expect(!rig.engine.calls.contains("stop helmr-acme-site-1a2b3c4d"))
+    #expect(rig.engine.live.count == 1)
+
+    rig.github.runnerResult = .success(nil)
+    rig.engine.exit("helmr-acme-site-1a2b3c4d", code: 0)
+    #expect(await until { await supervisor.tick().state == .stopped })
+    #expect(rig.engine.runs.count == 1)
+}
+
+/// Ticks until a container waits for a job and the engine has it, or the runner needs the user.
+private func settled(_ rig: Rig, _ supervisor: IsolatedSupervisor) async -> Snapshot {
+    var last = await supervisor.tick()
+    let done = await until {
+        last = await supervisor.tick()
+        return (last.details.isolated?.containerID != nil && rig.engine.live.count == 1) || last.state.isAttention
+    }
+    #expect(done)
+    return last
+}
+
+@Test(.timeLimit(.minutes(1))) func anEngineThatStoppedIsStartedAgainNotCountedAsFailures() async {
+    let rig = Rig()
+    let supervisor = rig.supervisor()
+    _ = await rig.launched(supervisor)
+    await rig.connect()
+    // The user quits the engine: the waiting container goes with it.
+    rig.engine.running = false
+    rig.github.runnerResult = .success(nil)
+    rig.engine.exit("helmr-acme-site-1a2b3c4d", code: 137)
+
+    let snapshot = await settled(rig, supervisor)
+    #expect(snapshot.attention == nil)
+    #expect(rig.engine.calls.filter { $0 == "start" }.count == 1) // the next preparation started it
+    #expect(rig.engine.live.count == 1)
+    #expect(rig.github.jitCalls.count <= 3) // the waiting one, at most one that met the stopped engine, the new one
+}
+
+@Test(.timeLimit(.minutes(1))) func anImageThatVanishedIsBuiltAgainNotCountedAsFailures() async {
+    let rig = Rig()
+    let supervisor = rig.supervisor()
+    _ = await rig.launched(supervisor)
+    await rig.connect()
+    // The image store is pruned while the container waits; then the container ends.
+    rig.engine.images = []
+    rig.github.runnerResult = .success(nil)
+    rig.engine.exit("helmr-acme-site-1a2b3c4d", code: 0)
+
+    let snapshot = await settled(rig, supervisor)
+    #expect(snapshot.attention == nil)
+    #expect(rig.engine.builds.count == 2) // built again
+    #expect(rig.engine.live.count == 1)
+}
+
+@Test(.timeLimit(.minutes(1))) func tryAgainStartsAnEngineThatStoppedAfterTheRunnerNeededTheUser() async {
+    let rig = Rig()
+    let supervisor = rig.supervisor()
+    _ = await rig.launched(supervisor)
+    for _ in 1...3 { // three containers that never connect
+        rig.clock.advance(IsolatedSupervisor.connectTimeout + 1)
+        _ = await supervisor.tick()
+    }
+    #expect(await supervisor.tick().attention == .containerFailing)
+    rig.engine.running = false // and then the engine stops
+
+    let registrations = rig.github.jitCalls.count
+    _ = await supervisor.reRegisterNow() // Try Again
+    let snapshot = await settled(rig, supervisor)
+    #expect(snapshot.attention == nil)
+    #expect(rig.engine.calls.filter { $0 == "start" }.count == 1)
+    #expect(rig.github.jitCalls.count == registrations + 1) // none spent on the stopped engine
+}
+
+@Test(.timeLimit(.minutes(1))) func aNameHelmrIssuedThatIsStillOnlineOrNoLongerListedIsTriedAgain() async throws {
+    let rig = Rig()
+    _ = await rig.launched(rig.supervisor()) // runner 101
+    for container in rig.engine.all { // Helmr closes, and its container goes meanwhile
+        try await rig.engine.stop(container.id)
+        try await rig.engine.delete(container.id)
+    }
+    // GitHub still shows runner 101 online for a while after its container went.
+    rig.github.runnerResult = .success(RemoteRunner(id: 101, name: "Mac-site", isOnline: true, busy: false))
+    rig.github.jitAnswers = [.failure(.http(409))]
+    let supervisor = rig.supervisor()
+    var last = await supervisor.tick()
+    #expect(await until {
+        last = await supervisor.tick()
+        return rig.github.jitCalls.count == 2
+    })
+    #expect(last.attention == nil)
+    if case .unknown = last.state {} else { Issue.record("expected a passing problem, got \(last.state)") }
+    #expect(rig.github.deleted.isEmpty) // an online runner is never deleted
+
+    // A 409, then GitHub no longer lists the name: also a passing problem.
+    rig.github.runnerResult = .success(nil)
+    rig.github.jitAnswers = [.failure(.http(409))]
+    last = await supervisor.tick()
+    #expect(rig.github.jitCalls.count == 3)
+    #expect(last.attention == nil)
+    if case .unknown = last.state {} else { Issue.record("expected a passing problem, got \(last.state)") }
+
+    let next = await supervisor.tick() // the next check asks again, and GitHub agrees
+    #expect(next.details.isolated?.containerID == "helmr-acme-site-1a2b3c4d")
+    #expect(rig.engine.live.count == 1 && rig.github.deleted.isEmpty)
+}

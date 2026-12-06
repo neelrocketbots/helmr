@@ -64,10 +64,21 @@ public struct FleetEnvironment: Sendable {
     public var now: @Sendable () -> Date
     /// False in unit tests that drive `refresh` by hand.
     public var watchEvents: Bool
+    /// The engine an isolated runner's settings name.
+    public var makeEngine: @Sendable (IsolatedSettings) -> any ContainerEngine
+    /// Shared by every isolated runner, and by setup, so an image is built once.
+    public var images: ImageBuilds
+    /// The Containerfile in Helmr's resources.
+    public var containerfile: String?
 
     public init(paths: HelmrPaths, service: any ServiceControlling, registrar: any Registering,
                 history: HistoryStore, makeGitHub: @escaping @Sendable (RunnerConfig) -> any GitHubAPI,
-                now: @escaping @Sendable () -> Date = { Date() }, watchEvents: Bool = true) {
+                now: @escaping @Sendable () -> Date = { Date() }, watchEvents: Bool = true,
+                makeEngine: @escaping @Sendable (IsolatedSettings) -> any ContainerEngine = { EngineDetector().engine(for: $0) },
+                images: ImageBuilds? = nil, containerfile: String? = RunnerImage.bundledContainerfile()) {
+        self.makeEngine = makeEngine
+        self.images = images ?? ImageBuilds(contextRoot: paths.imageContextDir)
+        self.containerfile = containerfile
         self.paths = paths
         self.service = service
         self.registrar = registrar
@@ -108,6 +119,23 @@ public actor Fleet {
         }
     }
 
+    /// Where a runner's events come from: the listener's log on this Mac, or a container's output.
+    private enum LogSource {
+        case file(LogTailer)
+        case console(ConsoleFeed)
+
+        func poll() -> (snapshot: LogSnapshot, events: [RunnerLogEvent]) {
+            switch self {
+            case .file(let tailer): tailer.poll()
+            case .console(let feed): feed.poll()
+            }
+        }
+
+        var currentFile: URL? {
+            if case .file(let tailer) = self { tailer.currentFile } else { nil }
+        }
+    }
+
     /// What a refresh asks of the supervisor.
     private enum Check {
         case tick(forceRemote: Bool)
@@ -119,8 +147,8 @@ public actor Fleet {
     private final class Entry {
         let config: RunnerConfig
         let github: any GitHubAPI
-        let supervisor: Supervisor
-        let tailer: LogTailer
+        let supervisor: any RunnerSupervising
+        let log: LogSource
         let logBox: LogBox
         let processWatcher = ProcessWatcher()
         var folderWatcher: FileWatcher?
@@ -137,12 +165,12 @@ public actor Fleet {
         var factsRead = false
         var processStartedAt: Date?
 
-        init(config: RunnerConfig, github: any GitHubAPI, supervisor: Supervisor, tailer: LogTailer,
+        init(config: RunnerConfig, github: any GitHubAPI, supervisor: any RunnerSupervising, log: LogSource,
              logBox: LogBox, status: RunnerStatus) {
             self.config = config
             self.github = github
             self.supervisor = supervisor
-            self.tailer = tailer
+            self.log = log
             self.logBox = logBox
             self.status = status
         }
@@ -176,16 +204,44 @@ public actor Fleet {
         guard entries[label] == nil else { return }
         let github = environment.makeGitHub(config)
         let logBox = LogBox()
-        let supervisor = Supervisor(
-            config: config, paths: environment.paths, github: github, service: environment.service,
-            registrar: environment.registrar, userStopped: paused, watchQueue: watchQueue,
-            readLog: { _ in logBox.value }, now: environment.now)
+        let supervisor: any RunnerSupervising
+        let log: LogSource
+        switch config.kind {
+        case .host:
+            supervisor = Supervisor(
+                config: config, paths: environment.paths, github: github, service: environment.service,
+                registrar: environment.registrar, userStopped: paused, watchQueue: watchQueue,
+                readLog: { _ in logBox.value }, now: environment.now)
+            log = .file(LogTailer(diagDir: environment.paths.diagDir(config)))
+        case .isolated(let settings):
+            let feed = ConsoleFeed(file: environment.paths.containerLog(config),
+                                   previousFile: environment.paths.previousContainerLog(config), now: environment.now)
+            if environment.watchEvents {
+                feed.onChange { [weak self] in Task { await self?.logChanged(label) } }
+            }
+            supervisor = IsolatedSupervisor(
+                config: config, paths: environment.paths, github: github, engine: environment.makeEngine(settings),
+                images: environment.images, containerfile: environment.containerfile, feed: feed,
+                userStopped: paused, watchQueue: watchQueue,
+                wake: { [weak self] delay in Task { await self?.checkSoon(label, after: delay) } },
+                now: environment.now)
+            log = .console(feed)
+        }
         entries[label] = Entry(
-            config: config, github: github, supervisor: supervisor,
-            tailer: LogTailer(diagDir: environment.paths.diagDir(config)), logBox: logBox,
+            config: config, github: github, supervisor: supervisor, log: log, logBox: logBox,
             status: RunnerStatus(config: config, state: paused ? .stopped : .connecting, job: nil,
                                  jobStartedAt: nil, queuedMatchingJobs: 0, checkedAt: environment.now()))
         order.append(label)
+    }
+
+    /// An isolated runner asks to be checked: its container ended, its image is ready, or its
+    /// new container's time to connect is up.
+    private func checkSoon(_ label: String, after delay: TimeInterval) {
+        guard environment.watchEvents else { return }
+        Task { [weak self] in
+            if delay > 0 { try? await Task.sleep(for: .seconds(delay)) }
+            await self?.refresh(label)
+        }
     }
 
     public func statuses() -> [RunnerStatus] {
@@ -211,7 +267,7 @@ public actor Fleet {
         await acquireTurn(entry)
         defer { releaseTurn(entry) }
         guard entries[label] === entry else { return } // removed while it waited
-        await process(entry, reading: entry.tailer.poll(), check: check)
+        await process(entry, reading: entry.log.poll(), check: check)
     }
 
     private func acquireTurn(_ entry: Entry) async {
@@ -285,7 +341,9 @@ public actor Fleet {
             entry.processStartedAt = pid.flatMap { ProcessStart.date(pid: $0) }
         }
         // Read every time: the runner updates itself while `runsvc.sh`, and so the pid, stays.
-        let runnerVersion = RunnerVersionReader.version(root: environment.paths.runnerRoot(entry.config))
+        // An isolated runner's version is its image's.
+        let runnerVersion = details.isolated.map { $0.imageTag.flatMap(RunnerImage.runnerVersion(fromTag:)) }
+            ?? RunnerVersionReader.version(root: environment.paths.runnerRoot(entry.config))
         entry.status = RunnerStatus(
             config: entry.config, state: snapshot.state, job: job, jobStartedAt: jobStartedAt,
             queuedMatchingJobs: snapshot.queuedMatchingJobs, checkedAt: snapshot.checkedAt,
@@ -309,6 +367,8 @@ public actor Fleet {
             HistoryEntry(date: date, kind: .problem, text: "Could not re-register: \(message)")
         case .repositoryBecamePublic:
             HistoryEntry(date: date, kind: .problem, text: "Stopped: the repository became public")
+        case .jobStoppedAtTimeLimit:
+            HistoryEntry(date: date, kind: .problem, text: "Stopped a job that ran past 6 hours")
         }
     }
 
@@ -316,6 +376,7 @@ public actor Fleet {
 
     /// `pid` is the service's process as the supervisor last read it from launchd.
     private func armWatchers(_ entry: Entry, pid: Int?) {
+        guard case .file(let tailer) = entry.log else { return } // a container's output calls in itself
         let label = entry.config.serviceLabel
         let logChanged: @Sendable () -> Void = { [weak self] in Task { await self?.logChanged(label) } }
         // A dead runner must not wait for the next timed check to be noticed.
@@ -326,9 +387,9 @@ public actor Fleet {
         if entry.folderWatcher == nil {
             entry.folderWatcher = FileWatcher(url: environment.paths.diagDir(entry.config), onChange: logChanged)
         }
-        if entry.tailer.currentFile != entry.watchedFile {
+        if tailer.currentFile != entry.watchedFile {
             entry.fileWatcher?.cancel()
-            entry.watchedFile = entry.tailer.currentFile
+            entry.watchedFile = tailer.currentFile
             entry.fileWatcher = entry.watchedFile.flatMap { FileWatcher(url: $0, onChange: logChanged) }
         }
         // Re-arm only for a new pid: a pid that is already gone reports its exit at once.
@@ -352,10 +413,10 @@ public actor Fleet {
         await acquireTurn(entry)
         defer { releaseTurn(entry) }
         guard entries[label] === entry else { return }
-        let reading = entry.tailer.poll()
+        let reading = entry.log.poll()
         // Nothing Helmr knows: no event, the same file, no new error line for Details, and no
         // change in whether the listener's requests are getting through.
-        if reading.events.isEmpty, entry.tailer.currentFile == entry.watchedFile,
+        if reading.events.isEmpty, entry.log.currentFile == entry.watchedFile,
            reading.snapshot.lastProblem == entry.status.details.logLine,
            reading.snapshot.isPolling(at: environment.now()) == entry.status.details.listenerPolling { return }
         await process(entry, reading: reading, check: .tick(forceRemote: false))

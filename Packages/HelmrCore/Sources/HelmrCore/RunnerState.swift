@@ -12,6 +12,9 @@ public enum RunnerState: Equatable, Sendable {
     case needsAttention(String)
     case unknown(String)
     case blockedPublicRepo
+    /// An isolated runner between jobs: starting its engine, building its image or starting a
+    /// fresh container. Holds what it is doing, as a sentence.
+    case preparing(String)
 
     public var isBusy: Bool {
         if case .busy = self { return true }
