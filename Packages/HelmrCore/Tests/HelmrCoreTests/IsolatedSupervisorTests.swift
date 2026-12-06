@@ -905,3 +905,28 @@ private func settled(_ rig: Rig, _ supervisor: IsolatedSupervisor) async -> Snap
     #expect(other.engine.all.isEmpty)
     #expect(Set(other.github.deleted) == [7])
 }
+
+// MARK: Pause asks GitHub first
+
+@Test(.timeLimit(.minutes(1))) func pauseAsksGitHubBeforeStoppingAWaitingContainer() async throws {
+    let rig = Rig()
+    let supervisor = rig.supervisor()
+    let id = "helmr-acme-site-1a2b3c4d"
+    _ = await rig.launched(supervisor)
+    await rig.connect()
+    #expect(await supervisor.tick(forceRemote: true).state == .online) // the cached answer: waiting
+    // GitHub gives it a job; neither the console nor a check has said so yet.
+    rig.github.runnerResult = .success(RemoteRunner(id: 101, name: "Mac-site", isOnline: true, busy: true))
+    try await supervisor.stop()
+    #expect(!rig.engine.calls.contains("stop \(id)"))
+    #expect(rig.engine.live.count == 1)
+
+    // GitHub out of reach: the cached answer decides, and it says busy now.
+    rig.github.runnerResult = .failure(.transport("offline"))
+    try await supervisor.stop()
+    #expect(!rig.engine.calls.contains("stop \(id)"))
+
+    rig.github.runnerResult = .success(nil)
+    rig.engine.exit(id, code: 0)
+    #expect(await until { await supervisor.tick().state == .stopped })
+}

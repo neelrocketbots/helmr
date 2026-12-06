@@ -734,10 +734,13 @@ public actor IsolatedSupervisor: RunnerSupervising {
     }
 
     /// Stops the container if it waits for a job, and deletes its registration. One the console or
-    /// GitHub's latest answer calls busy is left to finish its job.
+    /// GitHub calls busy is left to finish its job. GitHub is asked first: it may have just given the
+    /// container a job the console has not printed yet. When it does not answer, its last answer counts.
     private func stopWaitingContainer() async throws {
         guard let running, running.jobStartedAt == nil, feed.snapshot.currentJob == nil else { return }
+        _ = await refreshRunner()
         if case .runner(let listed) = remote, listed.id == running.runnerID, listed.busy { return }
+        guard feed.snapshot.currentJob == nil else { return }
         try await engine.stop(running.id)
         await waitForEnd(of: running)
         await finishEndedContainers()
