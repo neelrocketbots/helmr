@@ -94,6 +94,8 @@ public actor IsolatedSupervisor: RunnerSupervising {
     /// A follow that ended at once while its container ran: followed again only from `notBefore`.
     private var deferredEnd: (id: String, code: Int32?, notBefore: Date)?
     private var lastExitCode: Int32?
+    /// The runner id of the last container GitHub was asked about after it connected.
+    private var askedAfterConnecting: Int?
     private var failuresInARow = 0
     /// Times in a row the engine stopped, or lost the image, before a container connected.
     private var engineLossesInARow = 0
@@ -202,6 +204,7 @@ public actor IsolatedSupervisor: RunnerSupervising {
             await refreshRemote()
             schedule.answered(at: current)
         }
+        await askOnceConnected(alreadyAsked: asked)
         await enforceLimits(at: current)
         await finishEndedContainers()
         if checkReady {
@@ -263,6 +266,15 @@ public actor IsolatedSupervisor: RunnerSupervising {
             let labels = (try? await github.queuedJobLabels()) ?? []
             queuedMatching = JobMatcher.matchingCount(labels, satisfied: config.satisfiedLabels)
         }
+    }
+
+    /// GitHub lists a new container's runner offline until it connects. Once the console shows it
+    /// connected, GitHub is asked about it again, once, so Details does not keep the answer from
+    /// before. A tick that asked anyway counts.
+    private func askOnceConnected(alreadyAsked: Bool) async {
+        guard let running, feed.snapshot.sessionCreatedAt != nil, askedAfterConnecting != running.runnerID else { return }
+        askedAfterConnecting = running.runnerID
+        if !alreadyAsked { _ = await refreshRunner() }
     }
 
     /// Asks GitHub about the runner alone. false when GitHub did not answer.

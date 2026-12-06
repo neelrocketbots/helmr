@@ -132,6 +132,39 @@ private extension RunnerState {
     #expect(await supervisor.tick(forceRemote: true).state == .online)
 }
 
+@Test(.timeLimit(.minutes(1))) func gitHubIsAskedAgainOnceAContainerConnects() async {
+    let rig = Rig()
+    let supervisor = rig.supervisor()
+    _ = await rig.launched(supervisor)
+    rig.clock.advance(10)
+    let before = rig.github.runnerCalls
+    await rig.connect() // GitHub now lists the runner online
+    let snapshot = await supervisor.tick()
+    #expect(rig.github.runnerCalls == before + 1)
+    #expect(snapshot.details.remote == .runner(RemoteRunner(id: 101, name: "Mac-site", isOnline: true, busy: false)))
+    #expect(snapshot.details.remoteCheckedAt == rig.clock.now)
+    // Once per connection: the next ticks keep to the schedule.
+    _ = await supervisor.tick()
+    _ = await supervisor.tick()
+    #expect(rig.github.runnerCalls == before + 1)
+
+    // The next container connects too: asked once more.
+    await rig.runs("build")
+    rig.engine.latest?.emit("2026-12-05 10:03:00Z: Job build completed with result: Succeeded")
+    #expect(await until { rig.feed.snapshot.currentJob == nil })
+    rig.github.runnerResult = .success(nil) // GitHub removes a just-in-time runner after its job
+    rig.engine.exit("helmr-acme-site-1a2b3c4d", code: 0)
+    #expect(await until {
+        _ = await supervisor.tick()
+        return rig.github.jitCalls.count == 2 && rig.engine.live.count == 1
+    })
+    let second = rig.github.runnerCalls
+    await rig.connect()
+    #expect(await supervisor.tick().details.remote
+        == .runner(RemoteRunner(id: 102, name: "Mac-site", isOnline: true, busy: false)))
+    #expect(rig.github.runnerCalls == second + 1)
+}
+
 @Test(.timeLimit(.minutes(1))) func everyJobGetsAFreshContainerAndOnlyOneWaits() async {
     let rig = Rig()
     let supervisor = rig.supervisor()

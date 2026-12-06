@@ -60,6 +60,38 @@ private func until(_ condition: () async -> Bool) async {
     #expect(engine.all.isEmpty && engine.images.isEmpty)
 }
 
+@Test(.timeLimit(.minutes(1))) func detailsShowGitHubsAnswerFromAfterTheContainerConnected() async throws {
+    let home = FileManager.default.temporaryDirectory.appendingPathComponent("helmr-fleet-iso-\(UUID().uuidString)")
+    defer { try? FileManager.default.removeItem(at: home) }
+    let paths = HelmrPaths(home: home)
+    let site = RunnerConfig(owner: "acme", repo: "site", runnerName: "Mac-site", labels: ["site"],
+                            kind: .isolated(IsolatedSettings(engine: .orbStack)))
+    let siteHub = FakeGitHub()
+    siteHub.runnerResult = .success(nil)
+    let engine = FakeContainerEngine(kind: .orbStack)
+    let fleet = Fleet(FleetEnvironment(
+        paths: paths, service: FakeService(), registrar: FakeRegistrar(), history: HistoryStore(fileURL: paths.historyFile),
+        makeGitHub: { _ in siteHub }, watchEvents: true, // the console's lines lead to a check
+        makeEngine: { _ in engine }, containerfile: "FROM ubuntu:24.04\n"))
+    await fleet.add(site, paused: false, watchQueue: false)
+    func status() async -> RunnerStatus? { await fleet.statuses().first { $0.config == site } }
+    await until {
+        await fleet.refresh(site.serviceLabel)
+        return await status()?.details.isolated?.containerID != nil
+    }
+    // GitHub listed the new registration offline; now the container connects and GitHub says online.
+    guard case .success(let listed?) = siteHub.runnerResult else { Issue.record("not registered"); return }
+    #expect(await status()?.details.remote == .runner(listed))
+    let online = RemoteRunner(id: listed.id, name: listed.name, isOnline: true, busy: false)
+    siteHub.runnerResult = .success(online)
+    engine.latest?.emit("2026-12-05 10:00:00Z: Listening for Jobs")
+    // No refresh asked here: the console's change alone leads to a fresh answer.
+    await until { await status()?.details.remote == .runner(online) }
+    #expect(await status()?.details.remote == .runner(online))
+    #expect(await status()?.state == .online)
+    _ = try await fleet.remove(site.serviceLabel, deleteFolder: false)
+}
+
 @Test(.timeLimit(.minutes(1))) func quittingDetachesEveryIsolatedRunnersContainer() async throws {
     let home = FileManager.default.temporaryDirectory.appendingPathComponent("helmr-fleet-iso-\(UUID().uuidString)")
     defer { try? FileManager.default.removeItem(at: home) }
