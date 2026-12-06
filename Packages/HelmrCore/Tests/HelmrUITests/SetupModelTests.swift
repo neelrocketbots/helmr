@@ -750,6 +750,28 @@ struct OddError: Error {}
     #expect(model.isolationNote.hasSuffix("On Docker Desktop and Colima the containers share the engine’s virtual machine; on Apple container each one is its own."))
 }
 
+/// A cancelled setup whose cleanup did not finish returns to the list quietly, but its
+/// repository counts as having a runner: the paused one it left.
+@MainActor @Test(.timeLimit(.minutes(1))) func aCancelledSetupThatLeftARunnerMarksItsRepository() async {
+    let rig = SetupRig()
+    let gate = Gate() // never opened: only the cancel lets setup go on
+    rig.isolatedGate = gate
+    rig.isolatedAnswer = .failure(.cleanupIncomplete(original: "Setup was cancelled."))
+    let model = rig.model()
+    await model.connect()
+    model.runnerType = .isolated
+    await model.continueToNext()
+    await model.continueToNext()
+    model.selectedID = "acme/site"
+    async let running: Void = model.addRunner()
+    await gate.reached()
+    model.cancel()
+    await running
+    #expect(model.stage == .choose)
+    #expect(model.repositories.first { $0.name == "site" }?.hasRunner == true)
+    #expect(!model.canAdd)
+}
+
 // MARK: Limits fitted to the engine
 
 @MainActor private func isolatedLimits(_ config: RunnerConfig?) -> [Int]? {
@@ -826,6 +848,17 @@ struct OddError: Error {}
         return
     }
     #expect(message.hasPrefix("The first container did not connect. Helmr could not take the runner out again"))
+    // The runner stays stored, paused: Back cannot set the repository up again on another engine.
+    let attempted = model.attempted?.repo
+    #expect(model.repositories.first { $0.name == attempted }?.hasRunner == true)
+    model.back()
+    #expect(!model.canAdd)
+    await model.tryAgain() // only from the failed page
+    #expect(model.stage == .choose)
+    rig.isolatedAnswer = .failure(.cleanupIncomplete(original: "The first container did not connect."))
+    model.selectedID = "acme/site"
+    await model.addRunner()
+    #expect(model.repositories.first { $0.name == "site" }?.hasRunner == true)
     rig.isolatedAnswer = .success(nil)
     await model.tryAgain()
     #expect(model.stage == .done && !model.cleanupIncomplete)

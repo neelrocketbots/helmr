@@ -475,14 +475,17 @@ public final class SetupModel {
             if let settings = config.isolated, fitLimits { showLimits(settings.cpus, settings.memoryGB) }
             await services.onAdded(config)
             added = config
-            if let index = repositories.firstIndex(where: { $0.owner == config.owner && $0.name == config.repo }) {
-                repositories[index].hasRunner = true
-            }
+            markHasRunner(config)
             stage = .done
         } catch is CancellationError {
             stage = .choose
         } catch let failure as IsolatedSetup.Failure {
-            if case .cleanupIncomplete = failure { cleanupIncomplete = true }
+            if case .cleanupIncomplete = failure {
+                cleanupIncomplete = true
+                // The runner stays stored, paused, as a fresh window would show it: only Try Again
+                // may set the repository up again, never Back with another engine.
+                markHasRunner(config)
+            }
             // A cancelled setup may fail on the way out; the person asked to stop, so say nothing.
             stage = task.isCancelled ? .choose : .failed(failure.explanation)
         } catch let failure as RunnerSetup.Failure {
@@ -499,6 +502,12 @@ public final class SetupModel {
         step = nil
         isolatedStep = nil
         buildProgress = nil
+    }
+
+    private func markHasRunner(_ config: RunnerConfig) {
+        if let index = repositories.firstIndex(where: { $0.owner == config.owner && $0.name == config.repo }) {
+            repositories[index].hasRunner = true
+        }
     }
 
     /// Steps arrive on tasks of their own, maybe out of order: only a higher one counts, and only

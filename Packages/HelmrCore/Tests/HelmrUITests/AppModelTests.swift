@@ -663,6 +663,27 @@ import HelmrCore
     #expect(await rig.fleet.statuses().first?.state != .stopped)
 }
 
+/// A runner left in the fleet with other settings than the new setup's, such as another engine:
+/// the old entry is replaced, so the fleet runs what the settings hold.
+@MainActor @Test func setupAddingARunnerWithOtherSettingsReplacesTheEntryLeftBehind() async {
+    let rig = ModelRig()
+    let model = rig.model()
+    await model.load()
+    await model.setupAdded(rig.site)
+    await model.refresh()
+    await model.pause(rig.site.serviceLabel)
+
+    var changed = rig.site
+    changed.kind = .isolated(IsolatedSettings(engine: .dockerDesktop, cpus: 2, memoryGB: 2))
+    #expect(changed.serviceLabel == rig.site.serviceLabel)
+    await model.setupAdded(changed)
+    #expect(rig.settings.runners == [changed])
+    #expect(rig.settings.pausedRunners.isEmpty)
+    let statuses = await rig.fleet.statuses()
+    #expect(statuses.map(\.config) == [changed])
+    #expect(statuses.first?.state != .stopped)
+}
+
 /// Helmr 0.7.0 added a host runner for a repository that has an isolated runner. The host one is
 /// shown; the isolated one is cleaned up at launch, and forgotten only once that worked.
 @MainActor @Test func anIsolatedRunnerShadowedByAHostRunnerIsCleanedUpThenForgotten() async throws {

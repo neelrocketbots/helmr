@@ -167,17 +167,24 @@ public final class AppModel {
     /// once too, so a Helmr that quits during that wait adopts or cleans the container at the next
     /// launch. `added` later saves it again, which changes nothing: settings key on the slug.
     /// A runner an earlier setup could not take out again is still in the fleet, paused: it is
-    /// resumed, so the setup trying again does not wait on a runner that starts nothing.
+    /// resumed, so the setup trying again does not wait on a runner that starts nothing. One with
+    /// other settings, such as another engine, is replaced instead, so the fleet runs what is
+    /// saved; if it cannot be removed, it is resumed as it is.
     public func setupAdded(_ config: RunnerConfig) async {
         let label = config.serviceLabel
         services.settings.add(config)
         services.settings.setPaused(false, config)
-        if await services.fleet.statuses().contains(where: { $0.config.serviceLabel == label }) {
-            try? await services.fleet.resume(label)
-        } else {
-            await services.fleet.add(config, paused: false, watchQueue: keepAwake)
+        let fleet = services.fleet
+        if let left = await fleet.statuses().first(where: { $0.config.serviceLabel == label })?.config,
+           left != config {
+            _ = try? await fleet.remove(label, deleteFolder: false)
         }
-        await services.fleet.refresh(label, forceRemote: true)
+        if await fleet.statuses().contains(where: { $0.config.serviceLabel == label }) {
+            try? await fleet.resume(label)
+        } else {
+            await fleet.add(config, paused: false, watchQueue: keepAwake)
+        }
+        await fleet.refresh(label, forceRemote: true)
     }
 
     /// Setup failed or was cancelled: the runner leaves the fleet and the settings. If the fleet
