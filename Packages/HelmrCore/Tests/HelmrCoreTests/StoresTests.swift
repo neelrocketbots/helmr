@@ -390,3 +390,27 @@ private func readByV070(_ defaults: UserDefaults) throws -> [String] {
     store.forgetShadowed(boxed) // no host runner shadows it
     #expect(store.runners == [boxed])
 }
+
+/// Which container runner labels belong to a stored runner: any readable entry's service label, a
+/// shadowed isolated runner's too, and for an entry this version cannot read, any label of its
+/// repository. An unreadable entry that names no repository may own any.
+@Test func aContainersRunnerLabelIsStoredWhenAnEntryMayOwnIt() throws {
+    let (defaults, scratch) = freshDefaults()
+    defer { scratch.discard() }
+    let store = SettingsStore(defaults: defaults)
+    let site = RunnerConfig(owner: "acme", repo: "site", runnerName: "Mac-site", labels: [],
+                            kind: .isolated(IsolatedSettings(engine: .colima)))
+    store.add(site)
+    store.add(widget)
+    #expect(store.storesRunner(labelled: site.serviceLabel))
+    #expect(store.storesRunner(labelled: widget.serviceLabel))
+    #expect(!store.storesRunner(labelled: "actions.runner.acme-old.Mac-old"))
+
+    let later = #"{"owner":"acme","repo":"later","runnerName":"Mac-later","labels":[],"kind":"isolated","isolated":{"engine":"later-box"}}"#
+    defaults.set(Data("[\(later)]".utf8), forKey: "isolatedRunners")
+    #expect(store.storesRunner(labelled: "actions.runner.acme-later.Mac-later"))
+    #expect(!store.storesRunner(labelled: "actions.runner.acme-old.Mac-old"))
+
+    defaults.set(Data(#"[{"kind":"isolated"}]"#.utf8), forKey: "isolatedRunners")
+    #expect(store.storesRunner(labelled: "actions.runner.acme-old.Mac-old"))
+}

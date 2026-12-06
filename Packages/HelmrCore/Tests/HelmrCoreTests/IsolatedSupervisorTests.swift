@@ -62,16 +62,18 @@ private final class Rig: Sendable {
 
     /// `pause` stands for the wait between two looks at an adopted container, `timeout` for the
     /// longest wait for a stopped container's watcher.
+    /// `isStored`: whether a runner label belongs to a stored runner. By default every one does.
     func supervisor(paused: Bool = false, containerfile: String?? = nil,
                     pause: @escaping @Sendable (TimeInterval) async -> Void = { _ in await Task.yield() },
-                    timeout: @escaping @Sendable (TimeInterval) async -> Void = { try? await Task.sleep(for: .seconds($0)) })
+                    timeout: @escaping @Sendable (TimeInterval) async -> Void = { try? await Task.sleep(for: .seconds($0)) },
+                    isStored: @escaping @Sendable (String) -> Bool = { _ in true })
         -> IsolatedSupervisor {
         let clock = clock, wakes = wakes
         return IsolatedSupervisor(
             config: config, paths: HelmrPaths(home: home), github: github,
             engine: engine, images: images, containerfile: containerfile ?? self.containerfile, feed: feed,
             userStopped: paused, watchQueue: false, wake: { wakes.add($0) }, pause: pause, timeout: timeout,
-            now: { clock.now }, makeSuffix: { "1a2b3c4d" })
+            now: { clock.now }, makeSuffix: { "1a2b3c4d" }, isStoredRunner: isStored)
     }
 
     /// Ticks until a container waits for a job.
@@ -1369,4 +1371,63 @@ private func lines(_ url: URL) -> [String] {
     #expect(blocked.details.isolated?.waitingForLostJob == false)
     #expect(blocked.events.isEmpty)
     #expect(deletes.all.isEmpty) // never someone else's runner
+}
+
+// MARK: Containers of runners Helmr no longer stores
+
+/// A runner removed while its engine was stopped left an exited container. Once no stored runner
+/// has its label, the next sweep on that engine deletes it, and then the image it held. Running
+/// containers, and containers labelled with anything but a runner's service label, stay.
+@Test(.timeLimit(.minutes(1))) func exitedContainersOfRunnersNoLongerStoredAreDeletedWithTheirImages() async throws {
+    let rig = Rig()
+    let oldTag = RunnerImage(runnerVersion: "2.300.0", containerfile: rig.containerfile).tag
+    let otherTag = RunnerImage(runnerVersion: "2.301.0", containerfile: rig.containerfile).tag
+    for tag in [oldTag, otherTag] {
+        try await rig.engine.buildImage(tag: tag, context: URL(fileURLWithPath: "/x"), arguments: [:])
+    }
+    rig.engine.adopt(ContainerInfo(id: "helmr-acme-old-1", labels: [ContainerLabels.runner: "actions.runner.acme-Old.Mac-old",
+                                                                    ContainerLabels.image: oldTag],
+                                   state: .exited(0), image: oldTag))
+    rig.engine.adopt(ContainerInfo(id: "helmr-probe", labels: [ContainerLabels.runner: "probe"], state: .exited(0),
+                                   image: "alpine"))
+    rig.engine.adopt(ContainerInfo(id: "helmr-acme-gone-2", labels: [ContainerLabels.runner: "actions.runner.acme-Gone.Mac-gone",
+                                                                     ContainerLabels.image: otherTag],
+                                   state: .running, image: otherTag))
+    let own = rig.config.serviceLabel
+    let supervisor = rig.supervisor(isStored: { $0 == own })
+    _ = await rig.launched(supervisor)
+    let ids = Set(rig.engine.all.map(\.id))
+    #expect(!ids.contains("helmr-acme-old-1"))
+    #expect(ids.contains("helmr-probe")) // not a runner's label: never Helmr's to delete
+    #expect(ids.contains("helmr-acme-gone-2")) // running: never deleted
+    #expect(!rig.engine.images.contains(oldTag))
+    #expect(rig.engine.images.contains(otherTag))
+}
+
+/// While every label counts as stored, as for a runner set up by an older Helmr with no word on
+/// that, nothing of another runner is deleted.
+@Test(.timeLimit(.minutes(1))) func exitedContainersOfStoredRunnersStay() async throws {
+    let rig = Rig()
+    let oldTag = RunnerImage(runnerVersion: "2.300.0", containerfile: rig.containerfile).tag
+    try await rig.engine.buildImage(tag: oldTag, context: URL(fileURLWithPath: "/x"), arguments: [:])
+    rig.engine.adopt(ContainerInfo(id: "helmr-acme-old-1", labels: [ContainerLabels.runner: "actions.runner.acme-Old.Mac-old",
+                                                                    ContainerLabels.image: oldTag],
+                                   state: .exited(0), image: oldTag))
+    let supervisor = rig.supervisor()
+    _ = await rig.launched(supervisor)
+    #expect(rig.engine.all.contains { $0.id == "helmr-acme-old-1" })
+    #expect(rig.engine.images.contains(oldTag))
+}
+
+/// Remove ends with a sweep, so a runner image no runner holds goes with the last runner, even one
+/// that never prepared.
+@Test(.timeLimit(.minutes(1))) func removeSweepsRunnerImagesNoRunnerUses() async throws {
+    let rig = Rig()
+    let oldTag = RunnerImage(runnerVersion: "2.300.0", containerfile: rig.containerfile).tag
+    try await rig.engine.buildImage(tag: oldTag, context: URL(fileURLWithPath: "/x"), arguments: [:])
+    // Paused at launch, and never checked: it never reconciled, so nothing swept before.
+    let supervisor = rig.supervisor(paused: true)
+    #expect(try await supervisor.remove(deleteFolder: false) == .deregistered)
+    #expect(!rig.engine.images.contains(oldTag))
+    #expect(rig.engine.calls.contains("deleteImage \(oldTag)"))
 }

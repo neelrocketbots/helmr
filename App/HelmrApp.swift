@@ -115,7 +115,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let fleet = Fleet(FleetEnvironment(
             paths: paths, service: service, registrar: registrar, history: history,
             makeGitHub: { GitHubClient(owner: $0.owner, repo: $0.repo, transport: transport) },
-            makeEngine: { engines.engine(for: $0) }, images: images))
+            makeEngine: { engines.engine(for: $0) }, images: images,
+            // Read afresh at each sweep: setup saves a runner before its first container starts.
+            isStoredRunner: { SettingsStore().storesRunner(labelled: $0) }))
         self.fleet = fleet
         let notifier = UserNotifier()
         // Neither launch check nor gallery may ask for a permission or touch the login item.

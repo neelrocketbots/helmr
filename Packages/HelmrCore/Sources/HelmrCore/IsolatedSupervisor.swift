@@ -79,6 +79,9 @@ public actor IsolatedSupervisor: RunnerSupervising {
     private let timeout: @Sendable (TimeInterval) async -> Void
     private let now: @Sendable () -> Date
     private let makeSuffix: @Sendable () -> String
+    /// Whether a runner label belongs to a runner Helmr stores. The sweep deletes exited
+    /// containers of runners it does not.
+    private let isStoredRunner: @Sendable (String) -> Bool
 
     private var intent: UserIntent
     private let turn = OperationTurn()
@@ -137,7 +140,8 @@ public actor IsolatedSupervisor: RunnerSupervising {
                 now: @escaping @Sendable () -> Date = { Date() },
                 makeSuffix: @escaping @Sendable () -> String = {
                     String(UUID().uuidString.lowercased().filter(\.isHexDigit).prefix(8))
-                }) {
+                },
+                isStoredRunner: @escaping @Sendable (String) -> Bool = { _ in true }) {
         self.config = config
         settings = config.isolated ?? IsolatedSettings(engine: .appleContainer)
         self.paths = paths
@@ -153,6 +157,7 @@ public actor IsolatedSupervisor: RunnerSupervising {
         self.timeout = timeout
         self.now = now
         self.makeSuffix = makeSuffix
+        self.isStoredRunner = isStoredRunner
         if let data = try? Data(contentsOf: paths.issuedRunnerIDs(config)),
            let ids = try? JSONDecoder().decode([Int].self, from: data) {
             issuedOrder = Array(ids.suffix(Self.issuedKept))
@@ -741,6 +746,9 @@ public actor IsolatedSupervisor: RunnerSupervising {
     /// Deletes every `helmr-runner` image on this engine that no runner holds in `images` and that
     /// no container with Helmr's runner label, for any runner, started from: images from before a
     /// relaunch, a cancelled setup or an older Containerfile too. A failure is a passing problem.
+    /// First deletes the exited containers of runners Helmr no longer stores, such as one removed
+    /// while its engine was stopped: only exited ones, and only those labelled with a runner's
+    /// service label. Others' containers, and running ones, stay.
     private func sweepImages() async {
         let tags: [String], containers: [ContainerInfo]
         do {
@@ -753,6 +761,11 @@ public actor IsolatedSupervisor: RunnerSupervising {
         }
         var started: Set<String> = []
         for container in containers {
+            if case .exited = container.state, let label = container.labels[ContainerLabels.runner],
+               label.hasPrefix("actions.runner."), label != config.serviceLabel, !isStoredRunner(label),
+               (try? await engine.delete(container.id)) != nil {
+                continue
+            }
             // What the engine says the container started from, and what Helmr's label says: both
             // count, so a spelling of one that matches no tag never lets the other's image go.
             // Unknown by both: anything may be in use, so nothing goes.
@@ -923,6 +936,8 @@ public actor IsolatedSupervisor: RunnerSupervising {
             outcome = .notTold
         }
         await dropImages(prepared: ready?.image.tag)
+        // Images no runner uses, from before a relaunch too: this may have been the last runner.
+        await sweepImages()
         if outcome == .deregistered { try? FileManager.default.removeItem(at: paths.issuedRunnerIDs(config)) }
         if deleteFolder {
             try? FileManager.default.removeItem(at: paths.logDir(config))

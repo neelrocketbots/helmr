@@ -139,6 +139,19 @@ public struct SettingsStore {
         write(kept, keeping: stored.isolated.unreadable, forKey: Self.isolatedRunnersKey)
     }
 
+    /// Whether a container labelled with this runner label may belong to a stored runner: a
+    /// readable entry with the service label, shadowed ones included, or an entry this version
+    /// cannot read for the same repository. An unreadable entry that names no repository may own any.
+    public func storesRunner(labelled label: String) -> Bool {
+        let stored = storedRunners()
+        if (stored.host.readable + stored.isolated.readable).contains(where: { $0.serviceLabel == label }) { return true }
+        for entry in stored.host.unreadable + stored.isolated.unreadable {
+            guard let slug = Self.slug(of: entry) else { return true }
+            if label.hasPrefix("actions.runner.\(slug).") { return true }
+        }
+        return false
+    }
+
     /// How many stored runner entries this version cannot read.
     public var unreadableRunnerCount: Int {
         let stored = storedRunners()

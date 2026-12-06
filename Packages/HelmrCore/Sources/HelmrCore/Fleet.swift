@@ -70,12 +70,17 @@ public struct FleetEnvironment: Sendable {
     public var images: ImageBuilds
     /// The Containerfile in Helmr's resources.
     public var containerfile: String?
+    /// Whether a runner label belongs to a runner Helmr stores. An isolated runner's image sweep
+    /// deletes the exited containers of runners it does not. By default every label does.
+    public var isStoredRunner: @Sendable (String) -> Bool
 
     public init(paths: HelmrPaths, service: any ServiceControlling, registrar: any Registering,
                 history: HistoryStore, makeGitHub: @escaping @Sendable (RunnerConfig) -> any GitHubAPI,
                 now: @escaping @Sendable () -> Date = { Date() }, watchEvents: Bool = true,
                 makeEngine: @escaping @Sendable (IsolatedSettings) -> any ContainerEngine = { EngineDetector().engine(for: $0) },
-                images: ImageBuilds? = nil, containerfile: String? = RunnerImage.bundledContainerfile()) {
+                images: ImageBuilds? = nil, containerfile: String? = RunnerImage.bundledContainerfile(),
+                isStoredRunner: @escaping @Sendable (String) -> Bool = { _ in true }) {
+        self.isStoredRunner = isStoredRunner
         self.makeEngine = makeEngine
         self.images = images ?? ImageBuilds(contextRoot: paths.imageContextDir)
         self.containerfile = containerfile
@@ -233,7 +238,7 @@ public actor Fleet {
                 images: environment.images, containerfile: environment.containerfile, feed: feed,
                 userStopped: paused, watchQueue: watchQueue,
                 wake: { [weak self] delay in Task { await self?.checkSoon(label, after: delay) } },
-                now: environment.now)
+                now: environment.now, isStoredRunner: environment.isStoredRunner)
             detachers.set(label) { isolated.detachAll() }
             supervisor = isolated
             log = .console(feed)
@@ -528,7 +533,7 @@ public actor Fleet {
         let supervisor = IsolatedSupervisor(
             config: config, paths: environment.paths, github: github, engine: engine,
             images: environment.images, containerfile: environment.containerfile, feed: ConsoleFeed(),
-            userStopped: true, watchQueue: false, now: environment.now)
+            userStopped: true, watchQueue: false, now: environment.now, isStoredRunner: environment.isStoredRunner)
         guard let outcome = try? await supervisor.remove(deleteFolder: false), outcome != .notTold,
               let left = try? await engine.containers(labelled: config.serviceLabel)
         else { return false }
