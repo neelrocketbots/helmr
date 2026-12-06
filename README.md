@@ -67,25 +67,26 @@ Helmr notices each of these and repairs or explains it.
 - **Guided setup.** Connect GitHub, choose where jobs run and a repository, and Helmr
   downloads the runner, checks its SHA-256, registers it and starts it. For an isolated runner
   it first builds the runner's image and shows each step. No Terminal.
-- **Several runners.** One per repository, running jobs at the same time. The runner is
-  downloaded once and shared.
+- **Several runners.** One per repository, running jobs at the same time. On this Mac, the
+  runner is downloaded once and shared.
 - **A plain answer.** The menu bar panel says "Yes", "No" or "Not yet" for each runner, with
   the reason, one button that fixes it, links to the running job on GitHub, a short history
   and technical details on request.
-- **Automatic repair.** When GitHub drops a runner's registration, Helmr registers it again
-  and tells you.
-- **Code signing that works.** Helmr's launch agent leaves out `SessionCreate`, so jobs can
-  use your login keychain.
+- **Automatic repair.** When GitHub drops the registration of a runner on this Mac, Helmr
+  registers it again and tells you.
+- **Code signing that works.** For runners on this Mac, Helmr's launch agent leaves out
+  `SessionCreate`, so jobs can use your login keychain.
 - **Optional keep-awake** while jobs are queued or running.
 - **Isolated runners.** Each job runs in a fresh Linux container on Apple container, Docker
   Desktop, OrbStack or Colima, from an image Helmr builds on your Mac, and the container is
   deleted when the job ends. A job cannot see your files, your Keychain or your other jobs. It
-  can reach your network and the internet, and the containers share the engine's virtual
-  machine. Linux jobs only; up to 4 CPUs and 8 GB per job by default.
+  can reach your network and the internet. On Docker Desktop, OrbStack and Colima the
+  containers share the engine's virtual machine; on Apple container each one is its own. Linux
+  jobs only; up to 4 CPUs and 8 GB per job by default.
 - **Public repositories only in isolation.** A runner on your Mac refuses a public repository:
   a pull request from a fork could otherwise run any code on your Mac as you. An isolated runner
-  may take one, and Helmr warns you when the repository runs fork pull requests without your
-  approval.
+  may take one, and Helmr warns you when the repository does not require your approval for
+  workflows from all outside contributors.
 - **Light on your Mac.** Helmr reacts to events instead of polling, and asks GitHub every five
   minutes while everything is healthy.
 

@@ -733,3 +733,8 @@ struct OddError: Error {}
     let gadget = try #require(model.repositories.first { $0.name == "gadget" })
     #expect(gadget.hasRunner && !gadget.selectable)
 }
+
+@MainActor @Test func theIsolationNoteSaysWhichEnginesShareAVirtualMachine() {
+    let model = SetupRig().model()
+    #expect(model.isolationNote.hasSuffix("On Docker Desktop, OrbStack and Colima the containers share the engine’s virtual machine; on Apple container each one is its own."))
+}

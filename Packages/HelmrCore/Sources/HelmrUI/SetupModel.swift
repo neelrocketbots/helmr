@@ -209,7 +209,7 @@ public final class SetupModel {
 
     /// What isolation covers, for the Engine page.
     public var isolationNote: String {
-        "Each job runs in a fresh Linux container that is deleted afterwards. A job cannot see your files, your Keychain or your other jobs. It can reach your network and the internet, and a container shares the engine’s virtual machine with your other containers."
+        "Each job runs in a fresh Linux container that is deleted afterwards. A job cannot see your files, your Keychain or your other jobs. It can reach your network and the internet. On Docker Desktop, OrbStack and Colima the containers share the engine’s virtual machine; on Apple container each one is its own."
     }
 
     /// The limits line under the engine list.

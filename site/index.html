@@ -192,7 +192,7 @@ FORM: macOS desktop at night, brief-pinned (native, quiet Mac app page); no seed
   <section class="section" id="isolated" aria-labelledby="isolated-title">
     <div class="wrap split split-reverse">
       <div class="shots shots-isolated">
-        <img src="images/setup-engine-dark.webp" width="441" height="429" loading="lazy" alt="The setup window's engine step. It explains what isolation covers, lists Apple container (ready, selected), Docker Desktop (not installed), OrbStack (not running, Helmr starts it) and Colima (ready), and says each job gets up to 4 CPUs and 8 GB of memory.">
+        <img src="images/setup-engine-dark.webp" width="441" height="445" loading="lazy" alt="The setup window's engine step. It explains what isolation covers, lists Apple container (ready, selected), Docker Desktop (not installed), OrbStack (not running, Helmr starts it) and Colima (ready), and says each job gets up to 4 CPUs and 8 GB of memory.">
         <img src="images/runner-isolated-dark.webp" width="321" height="458" loading="lazy" alt="An isolated runner's page. It says Yes, runs in Isolated, Colima, and its details list the engine, the waiting container, its last exit code, the runner image and the runner version.">
       </div>
       <div class="split-copy">
@@ -200,8 +200,8 @@ FORM: macOS desktop at night, brief-pinned (native, quiet Mac app page); no seed
         <dl class="features">
           <div><dt>Your engine</dt><dd>Apple container, Docker Desktop, OrbStack or Colima. Helmr starts it when a runner needs it.</dd></div>
           <div><dt>Deleted after each job</dt><dd>Each job gets a new Linux container from an image Helmr builds on your Mac, and the container goes when the job ends.</dd></div>
-          <div><dt>What it keeps out</dt><dd>A job cannot see your files, your Keychain or your other jobs. It can reach your network and the internet, and the containers share the engine’s virtual machine.</dd></div>
-          <div><dt>Public repositories</dt><dd>An isolated runner may take them. Helmr warns you when the repository runs pull requests from forks without your approval.</dd></div>
+          <div><dt>What it keeps out</dt><dd>A job cannot see your files, your Keychain or your other jobs. It can reach your network and the internet. On Docker Desktop, OrbStack and Colima the containers share the engine’s virtual machine; on Apple container each one is its own.</dd></div>
+          <div><dt>Public repositories</dt><dd>An isolated runner may take them. Helmr warns you when the repository does not require your approval for workflows from all outside contributors.</dd></div>
         </dl>
       </div>
     </div>
