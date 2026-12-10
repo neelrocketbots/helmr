@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.9.2](https://github.com/neelrocketbots/helmr/compare/v0.9.1...v0.9.2) (2026-12-10)
+
+
+### Bug Fixes
+
+* name the launcher helmr-launcher, apart from isolated images ([58050bc](https://github.com/neelrocketbots/helmr/commit/58050bcd93eb067d78d5055551025e7e9f9b556b))
+* start runners through a signed launcher ([33136a0](https://github.com/neelrocketbots/helmr/commit/33136a0a539fd914a8eb3ea64a492e9d21b666e8))
+* start runners through a signed launcher ([39393a6](https://github.com/neelrocketbots/helmr/commit/39393a69191111321599c8f3ec2b398669b676f7))
+
 ## [0.9.1](https://github.com/neelrocketbots/helmr/compare/v0.9.0...v0.9.1) (2026-12-10)
 
 
