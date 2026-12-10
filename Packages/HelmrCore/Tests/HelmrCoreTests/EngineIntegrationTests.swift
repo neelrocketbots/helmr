@@ -189,9 +189,9 @@ extension EngineIntegrationTests {
         let docker = try #require(DockerCLI.locate(), "no docker CLI found")
         let current = try await ProcessCommandRunner().run(docker, ["context", "show"], environment: [:], cwd: nil, timeout: 15)
         let context = current.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
-        let kind: EngineKind = context.hasPrefix("colima") ? .colima : .dockerDesktop
+        let kind: EngineKind = context.hasPrefix("colima") ? .colima : context == "kiri" ? .kiri : .dockerDesktop
         try await EngineIntegration.exercise(DockerEngine(
-            kind: kind, context: context, docker: docker, colima: DockerCLI.locateColima(),
+            kind: kind, context: context, docker: docker, colima: DockerCLI.locateColima(), kiri: DockerCLI.locateKiri(),
             commands: ProcessCommandRunner(), launcher: ProcessLauncher()))
     }
 }

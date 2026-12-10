@@ -137,7 +137,7 @@ public struct SetupView: View {
                 VStack(alignment: .leading, spacing: 6) {
                     Stepper("CPUs: \(model.cpus)", value: $model.cpus, in: 1...max(1, model.maxCPUs))
                     Stepper("Memory: \(model.memoryGB) GB", value: $model.memoryGB, in: 1...max(1, model.maxMemoryGB))
-                    note("Docker Desktop and Colima run containers in one virtual machine. A job gets no more than that machine has.")
+                    note("Docker Desktop, Colima and Kiri run containers in one virtual machine. A job gets no more than that machine has.")
                 }
                 .padding(.top, 6)
             }

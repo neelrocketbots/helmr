@@ -5,12 +5,14 @@ public enum EngineKind: String, Codable, Sendable, CaseIterable, Hashable {
     case appleContainer = "apple-container"
     case dockerDesktop = "docker-desktop"
     case colima
+    case kiri
 
     public var displayName: String {
         switch self {
         case .appleContainer: "Apple container"
         case .dockerDesktop: "Docker Desktop"
         case .colima: "Colima"
+        case .kiri: "Kiri"
         }
     }
 
@@ -20,6 +22,7 @@ public enum EngineKind: String, Codable, Sendable, CaseIterable, Hashable {
         case .appleContainer: nil
         case .dockerDesktop: "desktop-linux"
         case .colima: "colima"
+        case .kiri: "kiri"
         }
     }
 
@@ -29,6 +32,7 @@ public enum EngineKind: String, Codable, Sendable, CaseIterable, Hashable {
         case .appleContainer: URL(string: "https://github.com/apple/container/releases")!
         case .dockerDesktop: URL(string: "https://www.docker.com/products/docker-desktop/")!
         case .colima: URL(string: "https://github.com/abiosoft/colima#installation")!
+        case .kiri: URL(string: "https://runkiri.com/download/")!
         }
     }
 }
@@ -37,7 +41,7 @@ public enum EngineKind: String, Codable, Sendable, CaseIterable, Hashable {
 /// same engine and Docker context when the user switches their current Docker context.
 public struct IsolatedSettings: Codable, Sendable, Equatable, Hashable {
     public var engine: EngineKind
-    /// The Docker context, for the two Docker engines. nil for Apple container.
+    /// The Docker context, for the Docker engines. nil for Apple container.
     public var dockerContext: String?
     /// CPUs and memory each job's container may use.
     public var cpus: Int

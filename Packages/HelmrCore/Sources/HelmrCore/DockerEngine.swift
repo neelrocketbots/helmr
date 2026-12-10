@@ -1,6 +1,6 @@
 import Foundation
 
-/// Docker Desktop and Colima, through the `docker` CLI and one named Docker context.
+/// Docker Desktop, Colima and Kiri, through the `docker` CLI and one named Docker context.
 /// They differ only in how they are started and in the context's name. Every container runs in
 /// the engine's one Linux virtual machine.
 public struct DockerEngine: ContainerEngine {
@@ -11,13 +11,14 @@ public struct DockerEngine: ContainerEngine {
 
     private let docker: URL?
     private let colima: URL?
+    private let kiri: URL?
     private let commands: any CommandRunning
     private let launcher: any ProcessLaunching
     private let fileExists: @Sendable (String) -> Bool
     private let pause: @Sendable (TimeInterval) async -> Void
 
-    /// `docker` and `colima` are the CLIs' paths, nil when not found (see `DockerCLI.locate`).
-    public init(kind: EngineKind, context: String, docker: URL?, colima: URL?, commands: any CommandRunning,
+    /// `docker`, `colima` and `kiri` are the CLIs' paths, nil when not found (see `DockerCLI.locate`).
+    public init(kind: EngineKind, context: String, docker: URL?, colima: URL?, kiri: URL? = nil, commands: any CommandRunning,
                 launcher: any ProcessLaunching,
                 fileExists: @escaping @Sendable (String) -> Bool = { FileManager.default.fileExists(atPath: $0) },
                 pause: @escaping @Sendable (TimeInterval) async -> Void = { try? await Task.sleep(for: .seconds($0)) }) {
@@ -26,6 +27,7 @@ public struct DockerEngine: ContainerEngine {
         self.context = context
         self.docker = docker
         self.colima = colima
+        self.kiri = kiri
         self.commands = commands
         self.launcher = launcher
         self.fileExists = fileExists
@@ -123,6 +125,7 @@ public struct DockerEngine: ContainerEngine {
         return switch kind {
         case .dockerDesktop: fileExists("/Applications/Docker.app")
         case .colima: colima != nil
+        case .kiri: kiri != nil
         case .appleContainer: false
         }
     }
@@ -133,6 +136,11 @@ public struct DockerEngine: ContainerEngine {
             let result = try? await commands.run(
                 colima, ["status", "--profile", Self.colimaProfile(context: context)],
                 environment: [:], cwd: nil, timeout: 15)
+            return result?.exitCode == 0
+        }
+        if kind == .kiri, let kiri {
+            // Unlike `docker info`, this leaves a sleeping VM asleep; it exits 1 when stopped.
+            let result = try? await commands.run(kiri, ["engine", "status"], environment: [:], cwd: nil, timeout: 15)
             return result?.exitCode == 0
         }
         return (try? await dockerCall(["info", "--format", "{{.ServerVersion}}"], timeout: 15))?.exitCode == 0
@@ -158,6 +166,13 @@ public struct DockerEngine: ContainerEngine {
             for _ in 0..<60 {
                 if await isRunning() { return }
                 await pause(2)
+            }
+        case .kiri:
+            // Starts the engine only: Helmr never changes the user's current Docker context.
+            guard let kiri else { throw EngineError.notInstalled }
+            let result = try await commands.run(kiri, ["engine", "start"], environment: [:], cwd: nil, timeout: 120)
+            guard result.exitCode == 0 else {
+                throw EngineError.notRunning(Phrase.clip(result.stderr.trimmingCharacters(in: .whitespacesAndNewlines), limit: 200))
             }
         case .appleContainer:
             throw EngineError.notInstalled
@@ -262,14 +277,24 @@ public struct DockerEngine: ContainerEngine {
     }
 }
 
-/// Where the `docker` and `colima` command-line programs are.
+/// Where the `docker`, `colima` and `kiri` command-line programs are.
 public enum DockerCLI {
-    /// The first `docker` found: Homebrew's, then the one Docker Desktop installs.
+    /// Kiri's own programs, linked into Kiri.app.
+    static let kiriBin = NSHomeDirectory() + "/.kiri/bin"
+
+    /// The first `docker` found: Homebrew's, then the one Docker Desktop installs, then Kiri's.
     public static func locate(isExecutable: (String) -> Bool = { FileManager.default.isExecutableFile(atPath: $0) }) -> URL? {
         [
             "/opt/homebrew/bin/docker", "/usr/local/bin/docker",
             "/Applications/Docker.app/Contents/Resources/bin/docker",
+            kiriBin + "/docker",
         ].first(where: isExecutable).map { URL(fileURLWithPath: $0) }
+    }
+
+    /// `kiri` where Kiri links it, then on the Homebrew path.
+    public static func locateKiri(isExecutable: (String) -> Bool = { FileManager.default.isExecutableFile(atPath: $0) }) -> URL? {
+        [kiriBin + "/kiri", "/opt/homebrew/bin/kiri", "/usr/local/bin/kiri"]
+            .first(where: isExecutable).map { URL(fileURLWithPath: $0) }
     }
 
     /// `colima` on the Homebrew path.

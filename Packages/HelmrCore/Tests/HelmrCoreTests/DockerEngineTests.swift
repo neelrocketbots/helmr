@@ -20,11 +20,12 @@ private let inspected = #"""
 
 private let dockerPath = URL(fileURLWithPath: "/opt/homebrew/bin/docker")
 private let colimaPath = URL(fileURLWithPath: "/opt/homebrew/bin/colima")
+private let kiriPath = URL(fileURLWithPath: "/Users/me/.kiri/bin/kiri")
 
 private func engine(_ kind: EngineKind = .colima, context: String = "colima", commands: FakeCommands = FakeCommands(),
                     launcher: FakeLauncher = FakeLauncher(), apps: Set<String> = [], colima: URL? = colimaPath,
-                    pauses: Counter = Counter()) -> DockerEngine {
-    DockerEngine(kind: kind, context: context, docker: dockerPath, colima: colima, commands: commands,
+                    kiri: URL? = kiriPath, pauses: Counter = Counter()) -> DockerEngine {
+    DockerEngine(kind: kind, context: context, docker: dockerPath, colima: colima, kiri: kiri, commands: commands,
                  launcher: launcher, fileExists: { apps.contains($0) }, pause: { _ in pauses.increment() })
 }
 
@@ -100,6 +101,21 @@ private func engine(_ kind: EngineKind = .colima, context: String = "colima", co
     #expect(DockerEngine.colimaProfile(context: "colima") == "default")
 }
 
+@Test func kiriIsCheckedAndStartedWithItsOwnCLI() async throws {
+    let commands = FakeCommands()
+    try await engine(.kiri, context: "kiri", commands: commands).start()
+    #expect(commands.calls.map(\.executable) == [kiriPath.path, kiriPath.path])
+    #expect(commands.calls.map(\.arguments) == [["engine", "start"], ["engine", "status"]])
+}
+
+@Test func aKiriThatFailsToStartSaysWhy() async {
+    let commands = FakeCommands()
+    commands.result = CommandResult(exitCode: 1, stderr: "virtualization unavailable\n")
+    await #expect(throws: EngineError.notRunning("virtualization unavailable")) {
+        try await engine(.kiri, context: "kiri", commands: commands).start()
+    }
+}
+
 @Test func dockerDesktopIsOpenedAndWaitedFor() async throws {
     let commands = FakeCommands()
     let infos = Counter()
@@ -129,6 +145,8 @@ private func engine(_ kind: EngineKind = .colima, context: String = "colima", co
     #expect(!engine(.dockerDesktop, apps: []).isInstalled())
     #expect(engine(.colima).isInstalled())
     #expect(!engine(.colima, colima: nil).isInstalled())
+    #expect(engine(.kiri).isInstalled())
+    #expect(!engine(.kiri, kiri: nil).isInstalled())
     let noCLI = DockerEngine(kind: .dockerDesktop, context: "desktop-linux", docker: nil, colima: nil, commands: FakeCommands(),
                              launcher: FakeLauncher(), fileExists: { _ in true })
     #expect(!noCLI.isInstalled())
@@ -148,6 +166,12 @@ private func engine(_ kind: EngineKind = .colima, context: String = "colima", co
     #expect(DockerCLI.locate(isExecutable: { _ in true })?.path == "/opt/homebrew/bin/docker")
     #expect(DockerCLI.locate(isExecutable: { _ in false }) == nil)
     #expect(DockerCLI.locateColima(isExecutable: { $0 == "/usr/local/bin/colima" })?.path == "/usr/local/bin/colima")
+    let kiriDocker = NSHomeDirectory() + "/.kiri/bin/docker"
+    #expect(DockerCLI.locate(isExecutable: { $0 == kiriDocker })?.path == kiriDocker)
+    let kiri = NSHomeDirectory() + "/.kiri/bin/kiri"
+    #expect(DockerCLI.locateKiri(isExecutable: { _ in true })?.path == kiri)
+    #expect(DockerCLI.locateKiri(isExecutable: { $0 == "/opt/homebrew/bin/kiri" })?.path == "/opt/homebrew/bin/kiri")
+    #expect(DockerCLI.locateKiri(isExecutable: { _ in false }) == nil)
 }
 
 @Test func dockerInspectFindsTheContainerOrNothing() async throws {
