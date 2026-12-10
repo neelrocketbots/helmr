@@ -6,3 +6,4 @@ Local.xcconfig
 .worktrees/
 .superpowers/
 docs/
+.claude/settings.local.json
