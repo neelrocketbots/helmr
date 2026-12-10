@@ -79,10 +79,10 @@ Helmr notices each of these and repairs or explains it.
   `SessionCreate`, so jobs can use your login keychain.
 - **Optional keep-awake** while jobs are queued or running.
 - **Isolated runners.** Each job runs in a fresh Linux container on Apple container, Docker
-  Desktop or Colima, from an image Helmr builds on your Mac, and the container is deleted when
-  the job ends. A job cannot see your files, your Keychain or another job's files. It can reach
-  your network and the internet. On Docker Desktop and Colima the containers share the engine's
-  virtual machine; on Apple container each one is its own. Linux jobs only; up to 4 CPUs and
+  Desktop, Colima or Kiri, from an image Helmr builds on your Mac, and the container is deleted
+  when the job ends. A job cannot see your files, your Keychain or another job's files. It can
+  reach your network and the internet. On Docker Desktop, Colima and Kiri the containers share
+  the engine's virtual machine; on Apple container each one is its own. Linux jobs only; up to 4 CPUs and
   8 GB per job by default, less when the engine gives containers less.
 - **Public repositories only in isolation.** A runner on your Mac refuses a public repository:
   a pull request from a fork could otherwise run any code on your Mac as you. An isolated runner
@@ -96,8 +96,8 @@ Helmr notices each of these and repairs or explains it.
 - macOS 14 or later on Apple silicon.
 - Admin access to the repositories you want to run jobs for.
 - For isolated runners, one engine: [Apple container](https://github.com/apple/container)
-  (macOS 26 or later), [Docker Desktop](https://www.docker.com/products/docker-desktop/) or
-  [Colima](https://github.com/abiosoft/colima). Helmr starts it when a runner needs it.
+  (macOS 26 or later), [Docker Desktop](https://www.docker.com/products/docker-desktop/),
+  [Colima](https://github.com/abiosoft/colima) or [Kiri](https://runkiri.com). Helmr starts it when a runner needs it.
 - Either the [GitHub CLI](https://cli.github.com), signed in with `gh auth login`, or a
   fine-grained personal access token with these permissions on those repositories:
   Administration (read and write), Actions (read) and Metadata (read).

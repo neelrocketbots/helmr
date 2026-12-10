@@ -60,11 +60,12 @@ public struct EngineDetector: Sendable {
         switch settings.engine {
         case .appleContainer:
             return AppleContainerEngine(commands: commands, launcher: launcher, fileExists: isExecutable)
-        case .dockerDesktop, .colima:
+        case .dockerDesktop, .colima, .kiri:
             return DockerEngine(
                 kind: settings.engine, context: settings.dockerContext ?? settings.engine.defaultDockerContext ?? "default",
                 docker: DockerCLI.locate(isExecutable: isExecutable),
                 colima: DockerCLI.locateColima(isExecutable: isExecutable),
+                kiri: DockerCLI.locateKiri(isExecutable: isExecutable),
                 commands: commands, launcher: launcher, fileExists: fileExists)
         }
     }

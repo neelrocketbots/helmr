@@ -26,6 +26,11 @@ It is untracked. Without it, add `CODE_SIGN_IDENTITY=-` to the `xcodebuild` comm
     # does not store. That is fine: the suite cleans up its own anyway.
     HELMR_E2E=1 HELMR_E2E_TOKEN="$(gh auth token)" swift test --package-path Packages/HelmrCore --filter EndToEnd
 
+    # Kiri end to end, with a real job: needs a repository with a kiri.yml workflow that takes a
+    # `label` input and runs on [self-hosted, <label>]; skipped unless HELMR_E2E_REPO_KIRI is set
+    HELMR_E2E=1 HELMR_E2E_TOKEN="$(gh auth token)" HELMR_E2E_REPO_KIRI=owner/repo \
+      swift test --package-path Packages/HelmrCore --filter kiriRunsAJob
+
     # app
     xcodegen generate
     xcodebuild -project Helmr.xcodeproj -scheme Helmr -configuration Debug -derivedDataPath build build

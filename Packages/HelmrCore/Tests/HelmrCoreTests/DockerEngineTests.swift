@@ -20,11 +20,12 @@ private let inspected = #"""
 
 private let dockerPath = URL(fileURLWithPath: "/opt/homebrew/bin/docker")
 private let colimaPath = URL(fileURLWithPath: "/opt/homebrew/bin/colima")
+private let kiriPath = URL(fileURLWithPath: "/Users/me/.kiri/bin/kiri")
 
 private func engine(_ kind: EngineKind = .colima, context: String = "colima", commands: FakeCommands = FakeCommands(),
                     launcher: FakeLauncher = FakeLauncher(), apps: Set<String> = [], colima: URL? = colimaPath,
-                    pauses: Counter = Counter()) -> DockerEngine {
-    DockerEngine(kind: kind, context: context, docker: dockerPath, colima: colima, commands: commands,
+                    kiri: URL? = kiriPath, pauses: Counter = Counter()) -> DockerEngine {
+    DockerEngine(kind: kind, context: context, docker: dockerPath, colima: colima, kiri: kiri, commands: commands,
                  launcher: launcher, fileExists: { apps.contains($0) }, pause: { _ in pauses.increment() })
 }
 
@@ -76,6 +77,19 @@ private func engine(_ kind: EngineKind = .colima, context: String = "colima", co
     #expect(commands.calls.allSatisfy { $0.executable == "/opt/homebrew/bin/docker" })
 }
 
+/// Kiri 0.3.2's own BuildKit builder fetches packages at about 50 KB/s, so a Kiri build uses the
+/// daemon's classic builder; the other engines keep BuildKit.
+@Test func kiriBuildsWithTheDaemonsClassicBuilder() async throws {
+    for (kind, context, expected) in [(EngineKind.kiri, "kiri", "0"), (.colima, "colima", nil)] {
+        let launcher = FakeLauncher()
+        launcher.play = { $0.end(0) }
+        try await engine(kind, context: context, launcher: launcher)
+            .buildImage(tag: "t", context: URL(fileURLWithPath: "/ctx"), arguments: [:])
+        #expect(launcher.launches.first?.environment["DOCKER_BUILDKIT"] == expected)
+        #expect(launcher.launches.first?.environment["BUILDKIT_PROGRESS"] == "plain")
+    }
+}
+
 @Test func readsNamesLabelsStatesAndExitCodes() throws {
     let found = try DockerEngine.parseInspect(inspected)
     #expect(found.map(\.id) == ["helmr-acme-widget-1a2b3c4d", "helmr-acme-widget-99999999", "helmr-acme-widget-55555555"])
@@ -98,6 +112,21 @@ private func engine(_ kind: EngineKind = .colima, context: String = "colima", co
     #expect(commands.calls.map(\.executable) == ["/opt/homebrew/bin/colima", "/opt/homebrew/bin/colima"])
     #expect(commands.calls.map(\.arguments) == [["start", "--profile", "work", "--activate=false"], ["status", "--profile", "work"]])
     #expect(DockerEngine.colimaProfile(context: "colima") == "default")
+}
+
+@Test func kiriIsCheckedAndStartedWithItsOwnCLI() async throws {
+    let commands = FakeCommands()
+    try await engine(.kiri, context: "kiri", commands: commands).start()
+    #expect(commands.calls.map(\.executable) == [kiriPath.path, kiriPath.path])
+    #expect(commands.calls.map(\.arguments) == [["engine", "start"], ["engine", "status"]])
+}
+
+@Test func aKiriThatFailsToStartSaysWhy() async {
+    let commands = FakeCommands()
+    commands.result = CommandResult(exitCode: 1, stderr: "virtualization unavailable\n")
+    await #expect(throws: EngineError.notRunning("virtualization unavailable")) {
+        try await engine(.kiri, context: "kiri", commands: commands).start()
+    }
 }
 
 @Test func dockerDesktopIsOpenedAndWaitedFor() async throws {
@@ -129,6 +158,8 @@ private func engine(_ kind: EngineKind = .colima, context: String = "colima", co
     #expect(!engine(.dockerDesktop, apps: []).isInstalled())
     #expect(engine(.colima).isInstalled())
     #expect(!engine(.colima, colima: nil).isInstalled())
+    #expect(engine(.kiri).isInstalled())
+    #expect(!engine(.kiri, kiri: nil).isInstalled())
     let noCLI = DockerEngine(kind: .dockerDesktop, context: "desktop-linux", docker: nil, colima: nil, commands: FakeCommands(),
                              launcher: FakeLauncher(), fileExists: { _ in true })
     #expect(!noCLI.isInstalled())
@@ -142,12 +173,37 @@ private func engine(_ kind: EngineKind = .colima, context: String = "colima", co
     #expect(commands.calls.first?.arguments == ["--context", "colima", "info", "--format", "{{.NCPU}} {{.MemTotal}}"])
 }
 
+/// Kiri 0.3.2's `docker info` says MemTotal 0; its own status has the VM's real size.
+@Test func kirisCapacityComesFromKiriNotDockerInfo() async {
+    let commands = FakeCommands()
+    commands.respond = { call in
+        call.executable == kiriPath.path
+            ? CommandResult(exitCode: 0, stdout: #"{"state":"asleep","stopped":false,"cpus":2,"memory_bytes":8589934592}"#)
+            : CommandResult(exitCode: 0, stdout: "2 0\n")
+    }
+    let capacity = await engine(.kiri, context: "kiri", commands: commands).capacity()
+    #expect(capacity?.cpus == 2 && capacity?.memoryGB == 8)
+    #expect(commands.calls.map(\.arguments) == [["engine", "status", "--json"]])
+}
+
+@Test func anEngineReportingNoMemoryHasNoKnownCapacity() async {
+    let commands = FakeCommands()
+    commands.result = CommandResult(exitCode: 0, stdout: "2 0\n")
+    #expect(await engine(commands: commands).capacity() == nil)
+}
+
 @Test func theDockerCLIIsFoundWhereEachEngineInstallsIt() {
     let desktop = "/Applications/Docker.app/Contents/Resources/bin/docker"
     #expect(DockerCLI.locate(isExecutable: { $0 == desktop })?.path == desktop)
     #expect(DockerCLI.locate(isExecutable: { _ in true })?.path == "/opt/homebrew/bin/docker")
     #expect(DockerCLI.locate(isExecutable: { _ in false }) == nil)
     #expect(DockerCLI.locateColima(isExecutable: { $0 == "/usr/local/bin/colima" })?.path == "/usr/local/bin/colima")
+    let kiriDocker = NSHomeDirectory() + "/.kiri/bin/docker"
+    #expect(DockerCLI.locate(isExecutable: { $0 == kiriDocker })?.path == kiriDocker)
+    let kiri = NSHomeDirectory() + "/.kiri/bin/kiri"
+    #expect(DockerCLI.locateKiri(isExecutable: { _ in true })?.path == kiri)
+    #expect(DockerCLI.locateKiri(isExecutable: { $0 == "/opt/homebrew/bin/kiri" })?.path == "/opt/homebrew/bin/kiri")
+    #expect(DockerCLI.locateKiri(isExecutable: { _ in false }) == nil)
 }
 
 @Test func dockerInspectFindsTheContainerOrNothing() async throws {

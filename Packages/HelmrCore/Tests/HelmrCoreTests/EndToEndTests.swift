@@ -10,7 +10,10 @@ import Testing
 ///     HELMR_E2E=1 HELMR_E2E_TOKEN="$(gh auth token)" swift test --package-path Packages/HelmrCore --filter EndToEnd
 ///
 /// `HELMR_E2E_REPO_APPLE` and `HELMR_E2E_REPO_DOCKER` name the repositories (default
-/// neelrocketbots/algolia-mcp, whose workflows ask only for GitHub's hosted runners). Every runner
+/// neelrocketbots/algolia-mcp, whose workflows ask only for GitHub's hosted runners).
+/// `HELMR_E2E_REPO_KIRI` names the repository the Kiri scenario runs a real job on; it needs a
+/// `kiri.yml` workflow, dispatched with a `label` input and `runs-on: [self-hosted, <label>]`,
+/// and the scenario is skipped without it. Every runner
 /// is named `helmr-e2e-<hex>`, with that name as its one custom label, and lives in a throwaway
 /// home and defaults suite. An isolated runner always registers self-hosted, Linux and ARM64 too,
 /// so it is online only for the minutes a scenario runs. Before the first scenario, and after
@@ -123,7 +126,7 @@ actor FirstSweep {
         guard !done else { return }
         done = true
         let detector = EngineDetector()
-        for kind in [EngineKind.appleContainer, .colima] {
+        for kind in [EngineKind.appleContainer, .colima, .kiri] {
             let engine = detector.engine(for: IsolatedSettings(engine: kind))
             if engine.isInstalled(), await engine.isRunning() {
                 await EndToEnd.sweepContainers(on: engine)
@@ -134,7 +137,7 @@ actor FirstSweep {
         guard let token = EndToEnd.environment["HELMR_E2E_TOKEN"], !token.isEmpty else { return }
         let transport = GitHubTransport(token: { token })
         var seen: Set<String> = []
-        for key in ["HELMR_E2E_REPO_APPLE", "HELMR_E2E_REPO_DOCKER"] {
+        for key in ["HELMR_E2E_REPO_APPLE", "HELMR_E2E_REPO_DOCKER", "HELMR_E2E_REPO_KIRI"] {
             let text = EndToEnd.environment[key] ?? EndToEnd.defaultRepository
             guard let repository = RunnerConfig.parseRepository(text),
                   seen.insert("\(repository.owner)/\(repository.repo)".lowercased()).inserted else { continue }
@@ -528,6 +531,73 @@ final class Observer: @unchecked Sendable {
             #expect(try await currentContext() == contextBefore, "the current Docker context must not change")
             let left = try await engine.images(repository: RunnerImage.repository)
             EndToEnd.say("4: remove returned \(outcome) in \(EndToEnd.seconds(removeTook)); runner images left on Colima: \(left)")
+        }
+    }
+
+    // 6. Kiri: setup, a real job from `kiri.yml` runs on the runner and passes, then Remove leaves
+    // no container and no registration, and the current Docker context never changes.
+    @Test(.timeLimit(.minutes(40)), .enabled(if: EndToEnd.environment["HELMR_E2E_REPO_KIRI"] != nil))
+    func kiriRunsAJob() async throws {
+        try await EndToEnd.scenario("6 kiri", engine: .kiri, repositoryKey: "HELMR_E2E_REPO_KIRI") { world in
+            let engine = world.engine
+            try #require(engine.isInstalled(), "Kiri must be installed")
+            let docker = try #require(DockerCLI.locate())
+            func currentContext() async throws -> String {
+                try await ProcessCommandRunner().run(docker, ["context", "show"], environment: [:], cwd: nil, timeout: 15)
+                    .stdout.trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+            let contextBefore = try await currentContext()
+            if !(await engine.isRunning()) {
+                let (_, took) = try await EndToEnd.timed { try await engine.start() }
+                EndToEnd.say("6: started Kiri in \(EndToEnd.seconds(took))")
+            }
+            let capacity = await engine.capacity()
+            EndToEnd.say("6: Kiri gives containers \(capacity.map { "\($0.cpus) CPUs, \($0.memoryGB) GB" } ?? "an unknown size")")
+            #expect((capacity?.memoryGB ?? 0) > 1, "Kiri reports its VM's memory")
+
+            let launch = try await world.launch()
+            let (_, took) = try await EndToEnd.timed { try await world.setUp(launch) }
+            EndToEnd.say("6: setup returned in \(EndToEnd.seconds(took))")
+            #expect(try await EndToEnd.poll(60) { try await world.listing() == "online" } != nil, "GitHub lists it online")
+            let found = try await world.containers()
+            #expect(found.count == 1 && found.first?.state == .running, "one container in context kiri: \(found.map(\.id))")
+
+            // The job: dispatched with the runner's own label, so only this runner can take it.
+            let repo = "repos/\(world.config.owner)/\(world.config.repo)"
+            let name = world.config.runnerName
+            let dispatch = try JSONSerialization.data(withJSONObject: ["ref": "main", "inputs": ["label": name]])
+            _ = try await world.transport.send("POST", "\(repo)/actions/workflows/kiri.yml/dispatches", body: dispatch)
+            struct Runs: Decodable {
+                struct Run: Decodable { let id: Int; let display_title: String; let status: String; let conclusion: String? }
+                let workflow_runs: [Run]
+            }
+            var run: Runs.Run?
+            let ran = try await EndToEnd.poll(600, every: 5) {
+                let data = try await world.transport.send("GET", "\(repo)/actions/runs",
+                                                         query: [URLQueryItem(name: "event", value: "workflow_dispatch"),
+                                                                 URLQueryItem(name: "per_page", value: "20")])
+                run = try JSONDecoder().decode(Runs.self, from: data).workflow_runs.first { $0.display_title == "kiri on \(name)" }
+                return run?.status == "completed"
+            }
+            EndToEnd.say("6: run \(run.map { String($0.id) } ?? "-") \(run?.conclusion ?? "not finished") after \(ran.map(EndToEnd.seconds) ?? "10 min")")
+            #expect(run?.conclusion == "success", "the job passes on Kiri")
+            if let id = run?.id {
+                struct Jobs: Decodable { struct Job: Decodable { let runner_name: String? }; let jobs: [Job] }
+                let data = try await world.transport.send("GET", "\(repo)/actions/runs/\(id)/jobs")
+                let runners = try JSONDecoder().decode(Jobs.self, from: data).jobs.map(\.runner_name)
+                #expect(runners == [name], "the job ran on this runner: \(runners)")
+            }
+            // After the job a fresh container waits for the next one.
+            #expect(try await EndToEnd.poll(120) { try await world.listing() == "online" } != nil, "online again after the job")
+
+            world.settings.setPaused(true, world.config)
+            let (outcome, removeTook) = try await EndToEnd.timed { try await launch.fleet.remove(world.label, deleteFolder: true) }
+            world.settings.remove(world.config)
+            #expect(outcome == .deregistered)
+            #expect(try await world.containers().isEmpty)
+            #expect(try await world.listed() == nil)
+            #expect(try await currentContext() == contextBefore, "the current Docker context must not change")
+            EndToEnd.say("6: remove returned \(outcome) in \(EndToEnd.seconds(removeTook))")
         }
     }
 
