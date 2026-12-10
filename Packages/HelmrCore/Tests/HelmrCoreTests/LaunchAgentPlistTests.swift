@@ -25,6 +25,11 @@ private func dictionary(_ data: Data) throws -> [String: Any] {
     #expect(plist["UserName"] == nil)
 }
 
+@Test func plistNamesHelmrSoLoginItemsShowsItUnderHelmr() throws {
+    let plist = try dictionary(LaunchAgentPlist.data(config: config, paths: paths))
+    #expect(plist["AssociatedBundleIdentifiers"] as? [String] == ["app.helmr.Helmr"])
+}
+
 @Test func findsAndStripsSessionCreate() throws {
     var plist = try dictionary(LaunchAgentPlist.data(config: config, paths: paths))
     plist["SessionCreate"] = true
