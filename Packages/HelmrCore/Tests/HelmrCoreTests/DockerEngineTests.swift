@@ -77,6 +77,19 @@ private func engine(_ kind: EngineKind = .colima, context: String = "colima", co
     #expect(commands.calls.allSatisfy { $0.executable == "/opt/homebrew/bin/docker" })
 }
 
+/// Kiri 0.3.2's own BuildKit builder fetches packages at about 50 KB/s, so a Kiri build uses the
+/// daemon's classic builder; the other engines keep BuildKit.
+@Test func kiriBuildsWithTheDaemonsClassicBuilder() async throws {
+    for (kind, context, expected) in [(EngineKind.kiri, "kiri", "0"), (.colima, "colima", nil)] {
+        let launcher = FakeLauncher()
+        launcher.play = { $0.end(0) }
+        try await engine(kind, context: context, launcher: launcher)
+            .buildImage(tag: "t", context: URL(fileURLWithPath: "/ctx"), arguments: [:])
+        #expect(launcher.launches.first?.environment["DOCKER_BUILDKIT"] == expected)
+        #expect(launcher.launches.first?.environment["BUILDKIT_PROGRESS"] == "plain")
+    }
+}
+
 @Test func readsNamesLabelsStatesAndExitCodes() throws {
     let found = try DockerEngine.parseInspect(inspected)
     #expect(found.map(\.id) == ["helmr-acme-widget-1a2b3c4d", "helmr-acme-widget-99999999", "helmr-acme-widget-55555555"])

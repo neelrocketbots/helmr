@@ -225,7 +225,13 @@ public struct DockerEngine: ContainerEngine {
                            progress: @escaping @Sendable (BuildProgress) -> Void) async throws {
         guard let docker else { throw EngineError.notInstalled }
         let command = ["--context", self.context] + Self.buildArguments(tag: tag, context: context, arguments: arguments)
-        let build = try launcher.launch(docker, command, environment: ["BUILDKIT_PROGRESS": "plain"])
+        var environment = ["BUILDKIT_PROGRESS": "plain"]
+        // Kiri makes its own BuildKit builder, in a container in its VM, the one `docker build`
+        // uses; in Kiri 0.3.2 it fetches packages at about 50 KB/s, so the runner image took most
+        // of an hour. The daemon's classic builder builds the Containerfile, which needs nothing
+        // BuildKit adds, at the VM's full speed, and leaves the user's builders as they are.
+        if kind == .kiri { environment["DOCKER_BUILDKIT"] = "0" }
+        let build = try launcher.launch(docker, command, environment: environment)
         try await BuildStream.run(build, timeout: 1800, what: "docker build", progress: progress)
     }
 
