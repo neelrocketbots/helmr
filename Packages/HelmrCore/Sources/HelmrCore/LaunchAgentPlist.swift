@@ -2,20 +2,26 @@ import Foundation
 
 /// Builds the runner's launch agent. Same keys as GitHub's template, minus `SessionCreate`
 /// (it starts the runner in a session without the login keychain, which breaks code signing)
-/// and minus `UserName` (ignored for per-user agents). Adds `AssociatedBundleIdentifiers`, so
-/// System Settings > Login Items lists the agent under Helmr instead of as "runsvc.sh".
+/// and minus `UserName` (ignored for per-user agents). The program is Helmr's signed launcher
+/// when there is one (`RunnerLauncher`), and `AssociatedBundleIdentifiers` names Helmr: together
+/// they make System Settings > Login Items list the agent under Helmr instead of as "runsvc.sh".
 public enum LaunchAgentPlist {
     public struct NotAPropertyList: Error {}
 
     /// Helmr's bundle identifier, as `project.yml` sets it.
     public static let appBundleIdentifier = "app.helmr.Helmr"
 
-    public static func data(config: RunnerConfig, paths: HelmrPaths) throws -> Data {
+    /// The launcher when there is one, else the runner's own runsvc.sh.
+    public static func programArguments(config: RunnerConfig, paths: HelmrPaths, launcher: URL?) -> [String] {
+        [launcher?.path ?? paths.runnerRoot(config).appendingPathComponent("runsvc.sh").path]
+    }
+
+    public static func data(config: RunnerConfig, paths: HelmrPaths, launcher: URL? = nil) throws -> Data {
         let root = paths.runnerRoot(config).path
         let logs = paths.logDir(config).path
         let plist: [String: Any] = [
             "Label": config.serviceLabel,
-            "ProgramArguments": ["\(root)/runsvc.sh"],
+            "ProgramArguments": programArguments(config: config, paths: paths, launcher: launcher),
             "WorkingDirectory": root,
             "RunAtLoad": true,
             "ProcessType": "Interactive",
@@ -43,6 +49,19 @@ public enum LaunchAgentPlist {
         guard let data = try? Data(contentsOf: url), let folder = workingDirectory(of: data),
               folder != runnerRoot.path else { return nil }
         return folder
+    }
+
+    /// The agent's `ProgramArguments`, or nil when the data is not a plist or has none.
+    public static func programArguments(of data: Data) -> [String]? {
+        dictionary(data)?["ProgramArguments"] as? [String]
+    }
+
+    /// The same plist, starting `arguments` and naming Helmr. Every other key is kept.
+    public static func settingProgram(_ data: Data, to arguments: [String]) throws -> Data {
+        guard var plist = dictionary(data) else { throw NotAPropertyList() }
+        plist["ProgramArguments"] = arguments
+        plist["AssociatedBundleIdentifiers"] = [appBundleIdentifier]
+        return try PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0)
     }
 
     public static func hasSessionCreate(_ data: Data) -> Bool {

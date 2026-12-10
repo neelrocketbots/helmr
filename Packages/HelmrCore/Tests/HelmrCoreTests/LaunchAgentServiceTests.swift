@@ -93,7 +93,7 @@ func loadsRepairsAndUnloadsARealAgent() async throws {
     #expect(!service.isInstalled(config))
     try service.install(config)
     #expect(service.isInstalled(config))
-    #expect(try service.repairSessionCreate(config) == false)
+    #expect(try service.repairPlist(config).isEmpty)
 
     try await service.load(config)
     let loaded = await service.status(config)
@@ -114,7 +114,7 @@ func loadsRepairsAndUnloadsARealAgent() async throws {
         from: Data(contentsOf: plistURL), format: nil) as? [String: Any])
     plist["SessionCreate"] = true
     try PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0).write(to: plistURL)
-    #expect(try service.repairSessionCreate(config) == true)
+    #expect(try service.repairPlist(config) == .sessionCreate)
     #expect(!LaunchAgentPlist.hasSessionCreate(try Data(contentsOf: plistURL)))
 
     try await service.unload(config)

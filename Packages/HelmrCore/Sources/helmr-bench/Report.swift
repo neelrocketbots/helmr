@@ -319,7 +319,7 @@ struct Report {
             + "activates the app, shows the popover, makes it key, and starts a refresh of every runner, which "
             + "in the app runs `launchctl print` once per runner (and asks GitHub if a check is due). Part of "
             + "that refresh runs on the main actor while the panel opens. The bench times the panel build only.")
-        add("- **File reads on each tick.** The real `repairSessionCreate` reads the runner's launch agent plist "
+        add("- **File reads on each tick.** The real `repairPlist` reads the runner's launch agent plist "
             + "on every tick; the fake answers from memory. The real registrar reads the folder's `.runner` file "
             + "only when repairing or removing a runner, never on a healthy tick, so a healthy round reads none "
             + "in the app either. The fleet's own reads (the listener log and the runner version) are real.")
