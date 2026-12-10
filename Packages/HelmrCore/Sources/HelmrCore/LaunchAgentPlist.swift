@@ -2,9 +2,13 @@ import Foundation
 
 /// Builds the runner's launch agent. Same keys as GitHub's template, minus `SessionCreate`
 /// (it starts the runner in a session without the login keychain, which breaks code signing)
-/// and minus `UserName` (ignored for per-user agents).
+/// and minus `UserName` (ignored for per-user agents). Adds `AssociatedBundleIdentifiers`, so
+/// System Settings > Login Items lists the agent under Helmr instead of as "runsvc.sh".
 public enum LaunchAgentPlist {
     public struct NotAPropertyList: Error {}
+
+    /// Helmr's bundle identifier, as `project.yml` sets it.
+    public static let appBundleIdentifier = "app.helmr.Helmr"
 
     public static func data(config: RunnerConfig, paths: HelmrPaths) throws -> Data {
         let root = paths.runnerRoot(config).path
@@ -18,6 +22,7 @@ public enum LaunchAgentPlist {
             "StandardOutPath": "\(logs)/stdout.log",
             "StandardErrorPath": "\(logs)/stderr.log",
             "EnvironmentVariables": ["ACTIONS_RUNNER_SVC": "1"],
+            "AssociatedBundleIdentifiers": [appBundleIdentifier],
         ]
         return try PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0)
     }
