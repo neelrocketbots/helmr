@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.9.1](https://github.com/neelrocketbots/helmr/compare/v0.9.0...v0.9.1) (2026-12-10)
+
+
+### Bug Fixes
+
+* list runner launch agents under Helmr in Login Items ([feadec6](https://github.com/neelrocketbots/helmr/commit/feadec65ea82926aa257fa4729110e3e12d5dd72))
+
 ## [0.9.0](https://github.com/neelrocketbots/helmr/compare/v0.8.0...v0.9.0) (2026-12-10)
 
 
