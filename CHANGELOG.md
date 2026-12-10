@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.9.0](https://github.com/neelrocketbots/helmr/compare/v0.8.0...v0.9.0) (2026-12-10)
+
+
+### Features
+
+* support Kiri as an isolated runner engine ([f68175c](https://github.com/neelrocketbots/helmr/commit/f68175c6b3bc5392ee77471eec4a83f556e89aa9))
+
+
+### Bug Fixes
+
+* build Kiri images with the classic builder ([34209aa](https://github.com/neelrocketbots/helmr/commit/34209aa27132d6f55cc2c17dc97a287b179bde25))
+* read Kiri's capacity from its status JSON ([bf0511f](https://github.com/neelrocketbots/helmr/commit/bf0511fee585fdcb7fc28cac20867623aacdd260))
+
 ## [0.8.0](https://github.com/neelrocketbots/helmr/compare/v0.7.0...v0.8.0) (2026-12-06)
 
 
