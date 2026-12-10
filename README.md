@@ -169,6 +169,7 @@ An isolated runner's line adds `Linux`: `runs-on: [self-hosted, Linux, your-repo
 | Isolated runners' images | In the engine, as `helmr-runner:<version>-<hash>`. Built from a folder in `~/.helmr/_image/`, deleted after the build. |
 | Isolated runners' container output | `~/Library/Logs/actions.runner.<owner>-<repo>.<name>/container.log`, and the container before in `container.previous.log` |
 | Launch agents, for runners on this Mac | `~/Library/LaunchAgents/actions.runner.<owner>-<repo>.<name>.plist` |
+| What those launch agents start | `Helmr.app/Contents/MacOS/helmr-launcher`, which starts the runner's `runsvc.sh`. Signed with Helmr, so Login Items lists the runners under Helmr. Used when Helmr is in `/Applications` or `~/Applications`; elsewhere they start `runsvc.sh` directly. |
 | Service logs | `~/Library/Logs/actions.runner.<owner>-<repo>.<name>/` |
 | History | `~/Library/Application Support/Helmr/history.json` |
 | A pasted token | Your login keychain. Never in a file or in settings. |

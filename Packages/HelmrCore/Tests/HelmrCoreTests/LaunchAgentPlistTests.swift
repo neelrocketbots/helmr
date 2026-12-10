@@ -31,7 +31,7 @@ private func dictionary(_ data: Data) throws -> [String: Any] {
 }
 
 @Test func plistStartsTheLauncherWhenThereIsOne() throws {
-    let launcher = URL(fileURLWithPath: "/Applications/Helmr.app/Contents/MacOS/helmr-runner")
+    let launcher = URL(fileURLWithPath: "/Applications/Helmr.app/Contents/MacOS/helmr-launcher")
     let plist = try dictionary(LaunchAgentPlist.data(config: config, paths: paths, launcher: launcher))
     #expect(plist["ProgramArguments"] as? [String] == [launcher.path])
     // runsvc.sh still runs in the runner's folder: the launcher starts ./runsvc.sh.

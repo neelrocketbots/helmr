@@ -25,8 +25,8 @@ targets:
       - package: HelmrCore
         product: HelmrUI
       - package: Sparkle
-      # Contents/MacOS/helmr-runner, signed with the app (Launcher/main.c says why).
-      - target: helmr-runner
+      # Contents/MacOS/helmr-launcher, signed with the app (Launcher/main.c says why).
+      - target: helmr-launcher
         embed: true
         codeSign: true
         copy:
@@ -74,14 +74,14 @@ targets:
           OTHER_CODE_SIGN_FLAGS: "--timestamp"
   # The program each runner's launch agent starts. It only runs the runner's runsvc.sh, but it is
   # signed by Helmr's team, so Login Items lists the runner under Helmr (Launcher/main.c).
-  helmr-runner:
+  helmr-launcher:
     type: tool
     platform: macOS
     sources: [Launcher]
     settings:
       base:
-        PRODUCT_NAME: helmr-runner
-        PRODUCT_BUNDLE_IDENTIFIER: app.helmr.Helmr.runner
+        PRODUCT_NAME: helmr-launcher
+        PRODUCT_BUNDLE_IDENTIFIER: app.helmr.Helmr.launcher
         ARCHS: arm64
         ENABLE_HARDENED_RUNTIME: YES
         CODE_SIGN_STYLE: Automatic

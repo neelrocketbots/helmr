@@ -1,4 +1,4 @@
-// helmr-runner: the program a runner's launch agent starts. launchd starts it in the runner's
+// helmr-launcher: the program a runner's launch agent starts. launchd starts it in the runner's
 // folder (the plist's WorkingDirectory), and it replaces itself with that folder's runsvc.sh, so
 // the runner keeps the same process and handles launchd's signals as it would if started directly.
 //
@@ -15,6 +15,6 @@
 int main(void) {
     char *const arguments[] = {"./runsvc.sh", NULL};
     execv(arguments[0], arguments);
-    fprintf(stderr, "helmr-runner: could not start ./runsvc.sh: %s\n", strerror(errno));
+    fprintf(stderr, "helmr-launcher: could not start ./runsvc.sh: %s\n", strerror(errno));
     return 127;
 }

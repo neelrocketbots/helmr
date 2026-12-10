@@ -53,7 +53,7 @@ public struct PlistRepairs: OptionSet, Sendable {
     public static let program = PlistRepairs(rawValue: 1 << 1)
 }
 
-/// Finds Helmr's signed launcher, `Contents/MacOS/helmr-runner` (Launcher/main.c).
+/// Finds Helmr's signed launcher, `Contents/MacOS/helmr-launcher` (Launcher/main.c).
 public enum RunnerLauncher {
     /// The launcher in `bundle`, only when the app is in /Applications or ~/Applications: launch
     /// agents outlive the app, so they must not name a copy that is translocated, on a disk image,
@@ -62,7 +62,7 @@ public enum RunnerLauncher {
         let folder = bundle.standardizedFileURL.deletingLastPathComponent().path
         let allowed = ["/Applications", home.appendingPathComponent("Applications").standardizedFileURL.path]
         guard allowed.contains(folder) else { return nil }
-        let launcher = bundle.appendingPathComponent("Contents/MacOS/helmr-runner")
+        let launcher = bundle.appendingPathComponent("Contents/MacOS/helmr-launcher")
         return FileManager.default.isExecutableFile(atPath: launcher.path) ? launcher : nil
     }
 }

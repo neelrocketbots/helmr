@@ -146,7 +146,7 @@ private func plist(_ url: URL) throws -> [String: Any] {
     old["SessionCreate"] = true
     try PropertyListSerialization.data(fromPropertyList: old, format: .xml, options: 0).write(to: plistURL)
 
-    let launcher = paths.home.appendingPathComponent("Applications/Helmr.app/Contents/MacOS/helmr-runner")
+    let launcher = paths.home.appendingPathComponent("Applications/Helmr.app/Contents/MacOS/helmr-launcher")
     try makeLauncher(launcher)
     let service = LaunchAgentService(paths: paths, commands: notLoadedCommands(), uid: 501, launcher: launcher)
     #expect(try service.repairPlist(config) == [.sessionCreate, .program])
@@ -163,7 +163,7 @@ private func plist(_ url: URL) throws -> [String: Any] {
 @Test func repairPlistWithoutALauncherKeepsAnotherLauncherUnlessItIsGone() throws {
     let paths = try tempHome()
     defer { try? FileManager.default.removeItem(at: paths.home) }
-    let launcher = paths.home.appendingPathComponent("Applications/Helmr.app/Contents/MacOS/helmr-runner")
+    let launcher = paths.home.appendingPathComponent("Applications/Helmr.app/Contents/MacOS/helmr-launcher")
     try makeLauncher(launcher)
     try LaunchAgentService(paths: paths, commands: notLoadedCommands(), uid: 501, launcher: launcher).install(config)
 
@@ -182,12 +182,12 @@ private func plist(_ url: URL) throws -> [String: Any] {
     defer { try? FileManager.default.removeItem(at: paths.home) }
     let home = paths.home
     let inApplications = home.appendingPathComponent("Applications/Helmr.app")
-    try makeLauncher(inApplications.appendingPathComponent("Contents/MacOS/helmr-runner"))
+    try makeLauncher(inApplications.appendingPathComponent("Contents/MacOS/helmr-launcher"))
     #expect(RunnerLauncher.locate(bundle: inApplications, home: home)
-        == inApplications.appendingPathComponent("Contents/MacOS/helmr-runner"))
+        == inApplications.appendingPathComponent("Contents/MacOS/helmr-launcher"))
 
     let elsewhere = home.appendingPathComponent("Downloads/Helmr.app")
-    try makeLauncher(elsewhere.appendingPathComponent("Contents/MacOS/helmr-runner"))
+    try makeLauncher(elsewhere.appendingPathComponent("Contents/MacOS/helmr-launcher"))
     #expect(RunnerLauncher.locate(bundle: elsewhere, home: home) == nil)
 
     let noLauncher = home.appendingPathComponent("Applications/Other.app")
