@@ -25,6 +25,12 @@ targets:
       - package: HelmrCore
         product: HelmrUI
       - package: Sparkle
+      # Contents/MacOS/helmr-launcher, signed with the app (Launcher/main.c says why).
+      - target: helmr-launcher
+        embed: true
+        codeSign: true
+        copy:
+          destination: executables
     info:
       path: App/Info.plist
       properties:
@@ -62,6 +68,28 @@ targets:
       configs:
         # Release is signed for distribution outside the App Store. Scripts/release.sh
         # passes the exact identity and team; a dry run signs ad hoc instead.
+        Release:
+          CODE_SIGN_STYLE: Manual
+          CODE_SIGN_IDENTITY: "Developer ID Application"
+          OTHER_CODE_SIGN_FLAGS: "--timestamp"
+  # The program each runner's launch agent starts. It only runs the runner's runsvc.sh, but it is
+  # signed by Helmr's team, so Login Items lists the runner under Helmr (Launcher/main.c).
+  helmr-launcher:
+    type: tool
+    platform: macOS
+    sources: [Launcher]
+    settings:
+      base:
+        PRODUCT_NAME: helmr-launcher
+        PRODUCT_BUNDLE_IDENTIFIER: app.helmr.Helmr.launcher
+        ARCHS: arm64
+        ENABLE_HARDENED_RUNTIME: YES
+        CODE_SIGN_STYLE: Automatic
+        SKIP_INSTALL: YES
+        # Gives the signature the bundle identifier above rather than the file name.
+        GENERATE_INFOPLIST_FILE: YES
+        CREATE_INFOPLIST_SECTION_IN_BINARY: YES
+      configs:
         Release:
           CODE_SIGN_STYLE: Manual
           CODE_SIGN_IDENTITY: "Developer ID Application"

@@ -264,8 +264,8 @@ public actor Supervisor {
         defer { turn.release() }
         tickAttention = nil
 
-        if (try? service.repairSessionCreate(config)) == true {
-            events.append(.sessionCreateRemoved)
+        if let repairs = try? service.repairPlist(config), !repairs.isEmpty {
+            if repairs.contains(.sessionCreate) { events.append(.sessionCreateRemoved) }
             reloadOwed = true
         }
 
@@ -417,7 +417,7 @@ public actor Supervisor {
         if abandoned { try await service.uninstall(config) }
     }
 
-    /// Finishes the reload owed after removing `SessionCreate`. It stays owed until it succeeds,
+    /// Finishes the reload owed after repairing the plist (`ServiceControlling.repairPlist`). It stays owed until it succeeds,
     /// unless the plist on disk now runs in another folder: that agent is not Helmr's to reload.
     private func reloadForRepairedPlist() async {
         if LaunchAgentPlist.foreignFolder(at: paths.plistURL(config), runnerRoot: paths.runnerRoot(config)) != nil {

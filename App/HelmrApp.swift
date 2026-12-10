@@ -105,7 +105,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // One transport for the app's life, so every client shares its ETag cache.
         let transport = GitHubTransport(token: { await credentials.token() },
                                         invalidateToken: { await credentials.invalidate() })
-        let service = LaunchAgentService(paths: paths, commands: commands)
+        // Runners start through the app's signed launcher, so Login Items lists them under Helmr.
+        let service = LaunchAgentService(paths: paths, commands: commands,
+                                         launcher: RunnerLauncher.locate(bundle: Bundle.main.bundleURL))
         let registrar = Registrar(paths: paths, commands: commands)
         let history = HistoryStore(fileURL: paths.historyFile)
         // One image builder for the app's life: setup and the fleet's isolated runners share it,

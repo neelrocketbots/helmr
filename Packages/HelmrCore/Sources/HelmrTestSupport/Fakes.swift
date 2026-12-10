@@ -141,10 +141,10 @@ final class FakeService: ServiceControlling, @unchecked Sendable {
     func status(_ config: RunnerConfig) async -> ServiceStatus { current }
     /// The supervisor asks this once per tick that runs, so it counts ticks.
     var repairChecks = 0
-    func repairSessionCreate(_ config: RunnerConfig) throws -> Bool {
+    func repairPlist(_ config: RunnerConfig) throws -> PlistRepairs {
         repairChecks += 1
         defer { sessionCreatePresent = false }
-        return sessionCreatePresent
+        return sessionCreatePresent ? .sessionCreate : []
     }
     /// Throws in a cancelled task, as the real one can while it waits for launchd.
     func uninstall(_ config: RunnerConfig) async throws {

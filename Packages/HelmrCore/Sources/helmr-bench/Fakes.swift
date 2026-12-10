@@ -149,7 +149,7 @@ final class BenchService: ServiceControlling, @unchecked Sendable {
     private var changes: [String] = []
     private let pid = Int(getpid())
 
-    /// When each supervisor tick ran. The supervisor asks `repairSessionCreate` once per tick.
+    /// When each supervisor tick ran. The supervisor asks `repairPlist` once per tick.
     var tickTimes: [UInt64] { lock.withLock { ticks } }
     /// Anything that would have changed the service. A healthy runner needs none.
     var unexpectedCalls: [String] { lock.withLock { changes } }
@@ -161,9 +161,9 @@ final class BenchService: ServiceControlling, @unchecked Sendable {
     func load(_ config: RunnerConfig) async throws { note("load") }
     func unload(_ config: RunnerConfig) async throws { note("unload") }
     func status(_ config: RunnerConfig) async -> ServiceStatus { ServiceStatus(loaded: true, pid: pid) }
-    func repairSessionCreate(_ config: RunnerConfig) throws -> Bool {
+    func repairPlist(_ config: RunnerConfig) throws -> PlistRepairs {
         lock.withLock { ticks.append(Probe.awakeNanos()) }
-        return false
+        return []
     }
     func uninstall(_ config: RunnerConfig) async throws { note("uninstall") }
 }

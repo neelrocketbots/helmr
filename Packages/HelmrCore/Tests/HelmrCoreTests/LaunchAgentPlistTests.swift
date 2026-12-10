@@ -30,6 +30,14 @@ private func dictionary(_ data: Data) throws -> [String: Any] {
     #expect(plist["AssociatedBundleIdentifiers"] as? [String] == ["app.helmr.Helmr"])
 }
 
+@Test func plistStartsTheLauncherWhenThereIsOne() throws {
+    let launcher = URL(fileURLWithPath: "/Applications/Helmr.app/Contents/MacOS/helmr-launcher")
+    let plist = try dictionary(LaunchAgentPlist.data(config: config, paths: paths, launcher: launcher))
+    #expect(plist["ProgramArguments"] as? [String] == [launcher.path])
+    // runsvc.sh still runs in the runner's folder: the launcher starts ./runsvc.sh.
+    #expect(plist["WorkingDirectory"] as? String == "/Users/someone/.helmr/acme-widget")
+}
+
 @Test func findsAndStripsSessionCreate() throws {
     var plist = try dictionary(LaunchAgentPlist.data(config: config, paths: paths))
     plist["SessionCreate"] = true

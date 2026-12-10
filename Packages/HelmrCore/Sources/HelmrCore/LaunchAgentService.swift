@@ -33,11 +33,38 @@ public protocol ServiceControlling: Sendable {
     func load(_ config: RunnerConfig) async throws
     func unload(_ config: RunnerConfig) async throws
     func status(_ config: RunnerConfig) async -> ServiceStatus
-    /// Removes `SessionCreate` from the plist on disk. Returns true when it was there. Throws
-    /// `ServiceError.notHelmrs`, touching nothing, when the plist runs in another folder.
-    func repairSessionCreate(_ config: RunnerConfig) throws -> Bool
+    /// Removes `SessionCreate` from the plist on disk, and points it at the program `install`
+    /// would write (`PlistRepairs.program`). Returns what it changed; the agent then needs a
+    /// reload. Throws `ServiceError.notHelmrs`, touching nothing, when the plist runs in another
+    /// folder.
+    func repairPlist(_ config: RunnerConfig) throws -> PlistRepairs
     /// Unloads the agent and deletes its plist.
     func uninstall(_ config: RunnerConfig) async throws
+}
+
+/// What `ServiceControlling.repairPlist` changed in a runner's plist.
+public struct PlistRepairs: OptionSet, Sendable {
+    public let rawValue: Int
+    public init(rawValue: Int) { self.rawValue = rawValue }
+    /// `SessionCreate` was removed.
+    public static let sessionCreate = PlistRepairs(rawValue: 1 << 0)
+    /// The agent now starts the program `install` writes: Helmr's launcher, or runsvc.sh when
+    /// the launcher it named is gone.
+    public static let program = PlistRepairs(rawValue: 1 << 1)
+}
+
+/// Finds Helmr's signed launcher, `Contents/MacOS/helmr-launcher` (Launcher/main.c).
+public enum RunnerLauncher {
+    /// The launcher in `bundle`, only when the app is in /Applications or ~/Applications: launch
+    /// agents outlive the app, so they must not name a copy that is translocated, on a disk image,
+    /// or a development build that may be deleted. nil there, or when the launcher is missing.
+    public static func locate(bundle: URL, home: URL = FileManager.default.homeDirectoryForCurrentUser) -> URL? {
+        let folder = bundle.standardizedFileURL.deletingLastPathComponent().path
+        let allowed = ["/Applications", home.appendingPathComponent("Applications").standardizedFileURL.path]
+        guard allowed.contains(folder) else { return nil }
+        let launcher = bundle.appendingPathComponent("Contents/MacOS/helmr-launcher")
+        return FileManager.default.isExecutableFile(atPath: launcher.path) ? launcher : nil
+    }
 }
 
 public struct LaunchAgentService: ServiceControlling {
@@ -45,11 +72,14 @@ public struct LaunchAgentService: ServiceControlling {
     private let paths: HelmrPaths
     private let commands: any CommandRunning
     private let uid: uid_t
+    /// Helmr's signed launcher (`RunnerLauncher`); nil starts runsvc.sh directly.
+    private let launcher: URL?
 
-    public init(paths: HelmrPaths, commands: any CommandRunning, uid: uid_t = getuid()) {
+    public init(paths: HelmrPaths, commands: any CommandRunning, uid: uid_t = getuid(), launcher: URL? = nil) {
         self.paths = paths
         self.commands = commands
         self.uid = uid
+        self.launcher = launcher
     }
 
     private func target(_ config: RunnerConfig) -> String { "gui/\(uid)/\(config.serviceLabel)" }
@@ -63,7 +93,7 @@ public struct LaunchAgentService: ServiceControlling {
         try FileManager.default.createDirectory(
             at: plistURL.deletingLastPathComponent(), withIntermediateDirectories: true)
         try FileManager.default.createDirectory(at: paths.logDir(config), withIntermediateDirectories: true)
-        try LaunchAgentPlist.data(config: config, paths: paths).write(to: plistURL, options: .atomic)
+        try LaunchAgentPlist.data(config: config, paths: paths, launcher: launcher).write(to: plistURL, options: .atomic)
     }
 
     public func isInstalled(_ config: RunnerConfig) -> Bool {
@@ -107,17 +137,30 @@ public struct LaunchAgentService: ServiceControlling {
         return Self.parsePrint(result.stdout)
     }
 
-    public func repairSessionCreate(_ config: RunnerConfig) throws -> Bool {
+    /// Without a launcher (a development build, or an app outside Applications), a plist naming
+    /// another launcher is left alone while that launcher exists: it is most likely the installed
+    /// Helmr's, which would only point it back.
+    public func repairPlist(_ config: RunnerConfig) throws -> PlistRepairs {
         let plistURL = paths.plistURL(config)
         // The same check as `uninstall`: never rewrite a launch agent that is not Helmr's.
         if let folder = LaunchAgentPlist.foreignFolder(at: plistURL, runnerRoot: paths.runnerRoot(config)) {
             throw ServiceError.notHelmrs(folder)
         }
-        guard let data = try? Data(contentsOf: plistURL), LaunchAgentPlist.hasSessionCreate(data) else {
-            return false
+        guard var data = try? Data(contentsOf: plistURL) else { return [] }
+        var repairs: PlistRepairs = []
+        if LaunchAgentPlist.hasSessionCreate(data) {
+            data = try LaunchAgentPlist.removingSessionCreate(data)
+            repairs.insert(.sessionCreate)
         }
-        try LaunchAgentPlist.removingSessionCreate(data).write(to: plistURL, options: .atomic)
-        return true
+        let wanted = LaunchAgentPlist.programArguments(config: config, paths: paths, launcher: launcher)
+        let current = LaunchAgentPlist.programArguments(of: data)
+        if current != wanted,
+           launcher != nil || !FileManager.default.isExecutableFile(atPath: current?.first ?? "") {
+            data = try LaunchAgentPlist.settingProgram(data, to: wanted)
+            repairs.insert(.program)
+        }
+        if !repairs.isEmpty { try data.write(to: plistURL, options: .atomic) }
+        return repairs
     }
 
     /// Refuses, touching nothing, only when the plist on disk names another folder. A damaged
