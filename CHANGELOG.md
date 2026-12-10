@@ -5,7 +5,6 @@
 
 ### Bug Fixes
 
-* list runner launch agents under Helmr in Login Items ([e6f100a](https://github.com/neelrocketbots/helmr/commit/e6f100aff004ea7be49098ab635bf6e3316c9c6a))
 * list runner launch agents under Helmr in Login Items ([feadec6](https://github.com/neelrocketbots/helmr/commit/feadec65ea82926aa257fa4729110e3e12d5dd72))
 
 ## [0.9.0](https://github.com/neelrocketbots/helmr/compare/v0.8.0...v0.9.0) (2026-12-10)
