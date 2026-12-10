@@ -180,14 +180,38 @@ public struct DockerEngine: ContainerEngine {
         guard await isRunning() else { throw EngineError.notRunning("it did not start within two minutes") }
     }
 
-    /// The engine's virtual machine: every container shares it.
+    /// The engine's virtual machine: every container shares it. nil when the engine does not say.
     public func capacity() async -> (cpus: Int, memoryGB: Int)? {
+        if kind == .kiri { return await kiriCapacity() }
         guard let result = try? await checked(["info", "--format", "{{.NCPU}} {{.MemTotal}}"], timeout: 15) else {
             return nil
         }
         let parts = result.stdout.split(whereSeparator: \.isWhitespace)
         guard parts.count == 2, let cpus = Int(parts[0]), let bytes = Double(parts[1]) else { return nil }
-        return (cpus, Int((bytes / 1_073_741_824).rounded()))
+        return Self.capacity(cpus: cpus, bytes: bytes)
+    }
+
+    /// Kiri's `docker info` says MemTotal 0 (its VM's memory balloons); its own status has the
+    /// VM's size, and asking does not wake a sleeping VM.
+    private func kiriCapacity() async -> (cpus: Int, memoryGB: Int)? {
+        struct Status: Decodable {
+            let cpus: Int
+            let memoryBytes: Double
+        }
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        guard let kiri,
+              let result = try? await commands.run(kiri, ["engine", "status", "--json"], environment: [:], cwd: nil, timeout: 15),
+              result.exitCode == 0,
+              let status = try? decoder.decode(Status.self, from: Data(result.stdout.utf8))
+        else { return nil }
+        return Self.capacity(cpus: status.cpus, bytes: status.memoryBytes)
+    }
+
+    /// No memory reported means it is unknown, not that containers get none.
+    private static func capacity(cpus: Int, bytes: Double) -> (cpus: Int, memoryGB: Int)? {
+        guard cpus > 0, bytes > 0 else { return nil }
+        return (cpus, max(1, Int((bytes / 1_073_741_824).rounded())))
     }
 
     public func imageExists(_ tag: String) async throws -> Bool {

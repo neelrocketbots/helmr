@@ -160,6 +160,25 @@ private func engine(_ kind: EngineKind = .colima, context: String = "colima", co
     #expect(commands.calls.first?.arguments == ["--context", "colima", "info", "--format", "{{.NCPU}} {{.MemTotal}}"])
 }
 
+/// Kiri 0.3.2's `docker info` says MemTotal 0; its own status has the VM's real size.
+@Test func kirisCapacityComesFromKiriNotDockerInfo() async {
+    let commands = FakeCommands()
+    commands.respond = { call in
+        call.executable == kiriPath.path
+            ? CommandResult(exitCode: 0, stdout: #"{"state":"asleep","stopped":false,"cpus":2,"memory_bytes":8589934592}"#)
+            : CommandResult(exitCode: 0, stdout: "2 0\n")
+    }
+    let capacity = await engine(.kiri, context: "kiri", commands: commands).capacity()
+    #expect(capacity?.cpus == 2 && capacity?.memoryGB == 8)
+    #expect(commands.calls.map(\.arguments) == [["engine", "status", "--json"]])
+}
+
+@Test func anEngineReportingNoMemoryHasNoKnownCapacity() async {
+    let commands = FakeCommands()
+    commands.result = CommandResult(exitCode: 0, stdout: "2 0\n")
+    #expect(await engine(commands: commands).capacity() == nil)
+}
+
 @Test func theDockerCLIIsFoundWhereEachEngineInstallsIt() {
     let desktop = "/Applications/Docker.app/Contents/Resources/bin/docker"
     #expect(DockerCLI.locate(isExecutable: { $0 == desktop })?.path == desktop)
