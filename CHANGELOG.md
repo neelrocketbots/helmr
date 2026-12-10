@@ -5,7 +5,6 @@
 
 ### Features
 
-* support Kiri as an isolated runner engine ([5c13721](https://github.com/neelrocketbots/helmr/commit/5c1372138ac2f0b1765d5ce37064df9543c1fd42))
 * support Kiri as an isolated runner engine ([f68175c](https://github.com/neelrocketbots/helmr/commit/f68175c6b3bc5392ee77471eec4a83f556e89aa9))
 
 
