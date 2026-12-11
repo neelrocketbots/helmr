@@ -319,7 +319,7 @@ public actor Supervisor {
         if reloadOwed, !abandoned, !state.isBusy, !blockedPublic {
             await reloadForRepairedPlist()
         }
-        await cleanWorkFolderIfDue(state: state, at: current)
+        await cleanWorkFolderIfDue(state: state, log: log, at: current)
 
         var kind: AttentionKind?
         if case .needsAttention = state { kind = tickAttention ?? attentionKind ?? .repairFailed }
@@ -459,8 +459,9 @@ public actor Supervisor {
     /// agent is unloaded for the move, so a job must not be under way. The folder is renamed,
     /// not deleted, so the runner is back within a moment; the old folder is deleted in the
     /// background.
-    private func cleanWorkFolderIfDue(state: RunnerState, at current: Date) async {
-        guard !abandoned, !state.isBusy, !blockedPublic, lastStatus.pid != nil,
+    private func cleanWorkFolderIfDue(state: RunnerState, log: LogSnapshot, at current: Date) async {
+        // GitHub's busy flag lags a job's start, so the runner's own log must show no job either.
+        guard !abandoned, state == .online, log.currentJob == nil, !blockedPublic, lastStatus.pid != nil,
               let limit = workFolderLimit(), current >= (nextWorkCheck ?? .distantPast) else { return }
         nextWorkCheck = current.addingTimeInterval(WorkFolder.checkInterval)
         let work = paths.workDir(config)
@@ -469,7 +470,13 @@ public actor Supervisor {
         guard size > limit else { return }
         do { try await service.unload(config) } catch { return }
         let moved = try? WorkFolder.moveAside(work)
-        try? await loadHonoringIntent()
+        // If the load fails, the next tick loads again, as after a plist repair.
+        reloadOwed = true
+        unloadedForReload = true
+        if (try? await loadHonoringIntent()) != nil, !abandoned {
+            reloadOwed = false
+            unloadedForReload = false
+        }
         guard let moved else { return }
         events.append(.workFolderCleaned(bytes: size))
         Task.detached(priority: .background) { try? FileManager.default.removeItem(at: moved) }

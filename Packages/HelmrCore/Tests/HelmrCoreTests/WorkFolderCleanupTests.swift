@@ -149,3 +149,34 @@ private struct Rig {
     #expect(!FileManager.default.fileExists(atPath: leftover.path))
     #expect(FileManager.default.fileExists(atPath: rig.work.path))
 }
+
+@Test func neverCleansWhileTheLogShowsAJob() async throws {
+    let rig = try Rig()
+    defer { try? FileManager.default.removeItem(at: rig.home) }
+    rig.box.size = 12_000_000_000
+    rig.github.runnerResult = .success(RemoteRunner(id: 9, name: "Mac-widget", isOnline: true, busy: false))
+    let supervisor = Supervisor(config: rig.config, paths: rig.paths, github: rig.github, service: rig.service,
+                                registrar: rig.registrar, userStopped: false, watchQueue: false,
+                                readLog: { _ in LogSnapshot(currentJob: "build") },
+                                workFolderLimit: { [box = rig.box] in box.limit },
+                                measureWork: { [box = rig.box] _ in box.measured += 1; return box.size },
+                                now: { [clock = rig.clock] in clock.date })
+    _ = await supervisor.tick()
+    #expect(rig.box.measured == 0)
+    #expect(!rig.service.calls.contains("unload"))
+}
+
+@Test func retriesTheLoadWhenItFailsAfterACleanup() async throws {
+    let rig = try Rig()
+    defer { try? FileManager.default.removeItem(at: rig.home) }
+    rig.box.size = 12_000_000_000
+    rig.service.loadError = ServiceError.launchctl("Bootstrap failed: 5: Input/output error")
+    let supervisor = rig.supervisor()
+    _ = await supervisor.tick()
+    #expect(rig.service.calls == ["unload", "load"])
+    rig.service.loadError = nil
+    rig.clock.advance(5)
+    _ = await supervisor.tick()
+    #expect(rig.service.calls.filter { $0 == "load" }.count == 2)
+    #expect(rig.service.current.loaded)
+}
