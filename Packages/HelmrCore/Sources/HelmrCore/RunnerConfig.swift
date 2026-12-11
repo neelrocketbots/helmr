@@ -137,6 +137,10 @@ public struct HelmrPaths: Sendable {
     public func runnerRoot(_ config: RunnerConfig) -> URL {
         helmrDir.appendingPathComponent(config.slug)
     }
+    /// The runner's `_work` folder, where jobs check out and build.
+    public func workDir(_ config: RunnerConfig) -> URL {
+        runnerRoot(config).appendingPathComponent("_work")
+    }
     public func diagDir(_ config: RunnerConfig) -> URL {
         runnerRoot(config).appendingPathComponent("_diag")
     }
