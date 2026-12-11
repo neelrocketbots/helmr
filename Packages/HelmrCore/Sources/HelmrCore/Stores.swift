@@ -280,6 +280,21 @@ public struct SettingsStore {
         nonmutating set { defaults.set(newValue, forKey: "notify") }
     }
 
+    /// The size, in GB, past which a host runner's `_work` folder is emptied between jobs.
+    /// 0 is Off. Unset means 20.
+    public var workFolderLimitGB: Int {
+        get { defaults.object(forKey: "workFolderLimitGB") as? Int ?? 20 }
+        nonmutating set { defaults.set(newValue, forKey: "workFolderLimitGB") }
+    }
+
+    /// The limit in bytes (a GB is 1,000,000,000 bytes, as Finder counts), nil when Off.
+    public var workFolderLimitBytes: Int64? {
+        let gb = workFolderLimitGB
+        return gb > 0 ? Int64(gb) * 1_000_000_000 : nil
+    }
+
+    public static let workFolderLimitChoices = [0, 5, 10, 20, 50]
+
     /// Helmr turned "open at login" on by itself, after the first runner was added. It does
     /// that once only, so a user who turns it off later is never overruled.
     public var loginItemRegistered: Bool {

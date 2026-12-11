@@ -171,6 +171,7 @@ An isolated runner's line adds `Linux`: `runs-on: [self-hosted, Linux, your-repo
 | Launch agents, for runners on this Mac | `~/Library/LaunchAgents/actions.runner.<owner>-<repo>.<name>.plist` |
 | What those launch agents start | `Helmr.app/Contents/MacOS/helmr-launcher`, which starts the runner's `runsvc.sh`. Signed with Helmr, so Login Items lists the runners under Helmr. Used when Helmr is in `/Applications` or `~/Applications`; elsewhere they start `runsvc.sh` directly. |
 | Service logs | `~/Library/Logs/actions.runner.<owner>-<repo>.<name>/` |
+| A runner's `_work` folder | Inside the runner's folder. When a runner's `_work` folder passes the size set in Settings (20 GB unless you change it), Helmr empties it between jobs. |
 | History | `~/Library/Application Support/Helmr/history.json` |
 | A pasted token | Your login keychain. Never in a file or in settings. |
 

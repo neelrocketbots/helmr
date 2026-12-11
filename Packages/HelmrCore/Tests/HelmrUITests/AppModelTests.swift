@@ -200,6 +200,14 @@ import HelmrCore
     #expect(rig.settings.notify == false)
 }
 
+@MainActor @Test func theWorkFolderLimitIsStoredWhenChanged() {
+    let rig = ModelRig()
+    let model = rig.model()
+    #expect(model.workFolderLimitGB == 20)
+    model.workFolderLimitGB = 50
+    #expect(rig.settings.workFolderLimitGB == 50)
+}
+
 @MainActor @Test func keepAwakeHoldsWhileAJobRuns() async {
     let rig = ModelRig()
     let model = rig.model()

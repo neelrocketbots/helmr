@@ -23,6 +23,20 @@ private let gadget = RunnerConfig(owner: "acme", repo: "gadget", runnerName: "Ma
     #expect(store.keepAwake == false && store.allowOnBattery == false && store.detailsOpen == false)
 }
 
+@Test func workFolderLimitDefaultsToTwentyGigabytesAndCanBeTurnedOff() throws {
+    let (defaults, scratch) = freshDefaults()
+    defer { scratch.discard() }
+    let store = SettingsStore(defaults: defaults)
+    #expect(store.workFolderLimitGB == 20)
+    #expect(store.workFolderLimitBytes == 20_000_000_000)
+    store.workFolderLimitGB = 0
+    #expect(SettingsStore(defaults: defaults).workFolderLimitGB == 0)
+    #expect(store.workFolderLimitBytes == nil)
+    store.workFolderLimitGB = 50
+    #expect(store.workFolderLimitBytes == 50_000_000_000)
+    #expect(SettingsStore.workFolderLimitChoices == [0, 5, 10, 20, 50])
+}
+
 @Test func runnersAreAddedReplacedPausedAndRemoved() throws {
     let (defaults, scratch) = freshDefaults()
     defer { scratch.discard() }

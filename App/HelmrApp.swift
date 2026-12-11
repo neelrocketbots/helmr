@@ -119,7 +119,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             makeGitHub: { GitHubClient(owner: $0.owner, repo: $0.repo, transport: transport) },
             makeEngine: { engines.engine(for: $0) }, images: images,
             // Read afresh at each sweep: setup saves a runner before its first container starts.
-            isStoredRunner: { SettingsStore().storesRunner(labelled: $0) }))
+            isStoredRunner: { SettingsStore().storesRunner(labelled: $0) },
+            // Read afresh at each check, so a change in Settings counts at once.
+            workFolderLimit: { SettingsStore().workFolderLimitBytes }))
         self.fleet = fleet
         let notifier = UserNotifier()
         // Neither launch check nor gallery may ask for a permission or touch the login item.
