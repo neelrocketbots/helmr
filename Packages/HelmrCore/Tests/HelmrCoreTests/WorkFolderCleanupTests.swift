@@ -166,6 +166,30 @@ private struct Rig {
     #expect(!rig.service.calls.contains("unload"))
 }
 
+private final class LogCalls: @unchecked Sendable { var count = 0 }
+
+@Test func doesNotStopTheRunnerWhenAJobStartsAfterTheMeasure() async throws {
+    let rig = try Rig()
+    defer { try? FileManager.default.removeItem(at: rig.home) }
+    rig.box.size = 12_000_000_000
+    rig.github.runnerResult = .success(RemoteRunner(id: 9, name: "Mac-widget", isOnline: true, busy: false))
+    let calls = LogCalls()
+    let supervisor = Supervisor(config: rig.config, paths: rig.paths, github: rig.github, service: rig.service,
+                                registrar: rig.registrar, userStopped: false, watchQueue: false,
+                                readLog: { _ in
+                                    calls.count += 1
+                                    return calls.count == 1 ? .empty : LogSnapshot(currentJob: "build")
+                                },
+                                workFolderLimit: { [box = rig.box] in box.limit },
+                                measureWork: { [box = rig.box] _ in box.measured += 1; return box.size },
+                                now: { [clock = rig.clock] in clock.date })
+    let snapshot = await supervisor.tick()
+    #expect(rig.box.measured == 1)
+    #expect(!rig.service.calls.contains("unload"))
+    #expect(!snapshot.events.contains(.workFolderCleaned(bytes: 12_000_000_000)))
+    #expect(FileManager.default.fileExists(atPath: rig.work.path))
+}
+
 @Test func retriesTheLoadWhenItFailsAfterACleanup() async throws {
     let rig = try Rig()
     defer { try? FileManager.default.removeItem(at: rig.home) }

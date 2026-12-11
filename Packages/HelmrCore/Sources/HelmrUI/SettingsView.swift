@@ -132,7 +132,7 @@ public struct SettingsView: View {
 
     private var workFolderLimit: some View {
         let title = "Clean up work folders"
-        let caption = "When a runner's work folder passes this size, Helmr empties it between jobs. The next job rebuilds what it needs."
+        let caption = "When a runner’s work folder passes this size, Helmr empties it between jobs. The next job rebuilds what it needs."
         return Picker(selection: $model.workFolderLimitGB) {
             ForEach(SettingsStore.workFolderLimitChoices, id: \.self) { gb in
                 Text(gb == 0 ? "Off" : "\(gb) GB").tag(gb)

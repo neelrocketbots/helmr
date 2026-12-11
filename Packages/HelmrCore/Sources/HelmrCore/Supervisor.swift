@@ -467,7 +467,8 @@ public actor Supervisor {
         let work = paths.workDir(config)
         WorkFolder.deleteLeftovers(beside: work)
         let size = measureWork(work)
-        guard size > limit else { return }
+        // The measure can take seconds; a job may have started since this tick read the log.
+        guard size > limit, readLog(paths.diagDir(config)).currentJob == nil else { return }
         do { try await service.unload(config) } catch { return }
         let moved = try? WorkFolder.moveAside(work)
         // If the load fails, the next tick loads again, as after a plist repair.
