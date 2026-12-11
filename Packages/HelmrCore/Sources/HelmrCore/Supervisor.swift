@@ -10,6 +10,8 @@ public enum SupervisorEvent: Equatable, Sendable {
     /// An isolated runner's container stopped during a job, so GitHub holds the runner's name
     /// until it gives up on that job. Recorded once per registration.
     case containerStoppedDuringJob
+    /// A host runner's work folder passed the size limit, so Helmr emptied it between jobs.
+    case workFolderCleaned(bytes: Int64)
 }
 
 /// What GitHub was told when Helmr removed a runner.
@@ -158,6 +160,8 @@ public actor Supervisor {
     private let service: any ServiceControlling
     private let registrar: any Registering
     private let readLog: @Sendable (URL) -> LogSnapshot
+    private let workFolderLimit: @Sendable () -> Int64?
+    private let measureWork: @Sendable (URL) -> Int64
     private let now: @Sendable () -> Date
 
     /// Paused or removed. A removed runner is never touched again; `removed` is cleared only when
@@ -185,6 +189,8 @@ public actor Supervisor {
     private var reloadOwed = false
     /// The owed reload has unloaded the agent and still has to load it.
     private var unloadedForReload = false
+    /// When the work folder is next measured. nil: at the next idle tick.
+    private var nextWorkCheck: Date?
     private var queuedMatching = 0
     private var events: [SupervisorEvent] = []
     /// A tick, `start()` or `remove()` is running. Only one of them runs at a time.
@@ -204,6 +210,8 @@ public actor Supervisor {
                 service: any ServiceControlling, registrar: any Registering,
                 userStopped: Bool, watchQueue: Bool,
                 readLog: @escaping @Sendable (URL) -> LogSnapshot = RunnerLogReader.snapshot(diagDir:),
+                workFolderLimit: @escaping @Sendable () -> Int64? = { nil },
+                measureWork: @escaping @Sendable (URL) -> Int64 = WorkFolder.size(of:),
                 now: @escaping @Sendable () -> Date = { Date() }) {
         self.config = config
         self.paths = paths
@@ -213,6 +221,8 @@ public actor Supervisor {
         intent = UserIntent(userStopped: userStopped)
         self.watchQueue = watchQueue
         self.readLog = readLog
+        self.workFolderLimit = workFolderLimit
+        self.measureWork = measureWork
         self.now = now
     }
 
@@ -309,6 +319,7 @@ public actor Supervisor {
         if reloadOwed, !abandoned, !state.isBusy, !blockedPublic {
             await reloadForRepairedPlist()
         }
+        await cleanWorkFolderIfDue(state: state, log: log, at: current)
 
         var kind: AttentionKind?
         if case .needsAttention = state { kind = tickAttention ?? attentionKind ?? .repairFailed }
@@ -441,6 +452,35 @@ public actor Supervisor {
         } catch {
             // Still owed: the next tick tries again.
         }
+    }
+
+    /// Empties the runner's `_work` folder when it has grown past the limit. Looks at most once
+    /// every `WorkFolder.checkInterval`, and only while the runner is running and idle: the
+    /// agent is unloaded for the move, so a job must not be under way. The folder is renamed,
+    /// not deleted, so the runner is back within a moment; the old folder is deleted in the
+    /// background.
+    private func cleanWorkFolderIfDue(state: RunnerState, log: LogSnapshot, at current: Date) async {
+        // GitHub's busy flag lags a job's start, so the runner's own log must show no job either.
+        guard !abandoned, state == .online, log.currentJob == nil, !blockedPublic, lastStatus.pid != nil,
+              let limit = workFolderLimit(), current >= (nextWorkCheck ?? .distantPast) else { return }
+        nextWorkCheck = current.addingTimeInterval(WorkFolder.checkInterval)
+        let work = paths.workDir(config)
+        WorkFolder.deleteLeftovers(beside: work)
+        let size = measureWork(work)
+        // The measure can take seconds; a job may have started since this tick read the log.
+        guard size > limit, readLog(paths.diagDir(config)).currentJob == nil else { return }
+        do { try await service.unload(config) } catch { return }
+        let moved = try? WorkFolder.moveAside(work)
+        // If the load fails, the next tick loads again, as after a plist repair.
+        reloadOwed = true
+        unloadedForReload = true
+        if (try? await loadHonoringIntent()) != nil, !abandoned {
+            reloadOwed = false
+            unloadedForReload = false
+        }
+        guard let moved else { return }
+        events.append(.workFolderCleaned(bytes: size))
+        Task.detached(priority: .background) { try? FileManager.default.removeItem(at: moved) }
     }
 
     private func reRegister(at current: Date, log: LogSnapshot) async -> RunnerState {

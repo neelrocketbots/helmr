@@ -129,3 +129,10 @@ private let config = RunnerConfig(owner: "acme", repo: "widget", runnerName: "Ma
     #expect(rows("Failed to connect").contains(DetailRow(label: "Log", value: "Failed to connect")))
     #expect(!rows(nil).contains { $0.label == "Log" })
 }
+
+@Test func aCleanedWorkFolderIsInHistoryButNotAnnounced() {
+    let event = SupervisorEvent.workFolderCleaned(bytes: 5_100_000_000)
+    #expect(EventText.notification(for: RunnerEvent(config: config, event: event), formatTime: { _ in "" }) == nil)
+    #expect(Fleet.historyEntry(for: event, at: now)
+        == HistoryEntry(date: now, kind: .repaired, text: "Cleaned the work folder (5.1 GB)"))
+}

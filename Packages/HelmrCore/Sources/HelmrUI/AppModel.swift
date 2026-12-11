@@ -37,6 +37,7 @@ public final class AppModel {
         }
     }
     public var notify: Bool { didSet { services.settings.notify = notify } }
+    public var workFolderLimitGB: Int { didSet { services.settings.workFolderLimitGB = workFolderLimitGB } }
     public var keepAwake: Bool {
         didSet {
             services.settings.keepAwake = keepAwake
@@ -79,6 +80,7 @@ public final class AppModel {
         detailsOpen = services.settings.detailsOpen
         allowOnBattery = services.settings.allowOnBattery
         notify = services.settings.notify
+        workFolderLimitGB = services.settings.workFolderLimitGB
         keepAwake = services.settings.keepAwake
         openAtLogin = services.loginItem.isEnabled
     }

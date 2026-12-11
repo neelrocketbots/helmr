@@ -73,13 +73,18 @@ public struct FleetEnvironment: Sendable {
     /// Whether a runner label belongs to a runner Helmr stores. An isolated runner's image sweep
     /// deletes the exited containers of runners it does not. By default every label does.
     public var isStoredRunner: @Sendable (String) -> Bool
+    /// How large a host runner's work folder may grow before Helmr empties it between jobs.
+    /// nil means never.
+    public var workFolderLimit: @Sendable () -> Int64?
 
     public init(paths: HelmrPaths, service: any ServiceControlling, registrar: any Registering,
                 history: HistoryStore, makeGitHub: @escaping @Sendable (RunnerConfig) -> any GitHubAPI,
                 now: @escaping @Sendable () -> Date = { Date() }, watchEvents: Bool = true,
                 makeEngine: @escaping @Sendable (IsolatedSettings) -> any ContainerEngine = { EngineDetector().engine(for: $0) },
                 images: ImageBuilds? = nil, containerfile: String? = RunnerImage.bundledContainerfile(),
-                isStoredRunner: @escaping @Sendable (String) -> Bool = { _ in true }) {
+                isStoredRunner: @escaping @Sendable (String) -> Bool = { _ in true },
+                workFolderLimit: @escaping @Sendable () -> Int64? = { nil }) {
+        self.workFolderLimit = workFolderLimit
         self.isStoredRunner = isStoredRunner
         self.makeEngine = makeEngine
         self.images = images ?? ImageBuilds(contextRoot: paths.imageContextDir)
@@ -225,7 +230,8 @@ public actor Fleet {
             supervisor = Supervisor(
                 config: config, paths: environment.paths, github: github, service: environment.service,
                 registrar: environment.registrar, userStopped: paused, watchQueue: watchQueue,
-                readLog: { _ in logBox.value }, now: environment.now)
+                readLog: { _ in logBox.value }, workFolderLimit: environment.workFolderLimit,
+                now: environment.now)
             log = .file(LogTailer(diagDir: environment.paths.diagDir(config)))
         case .isolated(let settings):
             let feed = ConsoleFeed(file: environment.paths.containerLog(config),
@@ -387,6 +393,9 @@ public actor Fleet {
             HistoryEntry(date: date, kind: .problem, text: "Stopped a job that ran past 6 hours")
         case .containerStoppedDuringJob:
             HistoryEntry(date: date, kind: .problem, text: "A container stopped during a job")
+        case .workFolderCleaned(let bytes):
+            HistoryEntry(date: date, kind: .repaired,
+                         text: "Cleaned the work folder (\(String(format: "%.1f GB", Double(bytes) / 1e9)))")
         }
     }
 

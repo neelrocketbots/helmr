@@ -130,6 +130,21 @@ public struct SettingsView: View {
         }
     }
 
+    private var workFolderLimit: some View {
+        let title = "Clean up work folders"
+        let caption = "When a runner’s work folder passes this size, Helmr empties it between jobs. The next job rebuilds what it needs."
+        return Picker(selection: $model.workFolderLimitGB) {
+            ForEach(SettingsStore.workFolderLimitChoices, id: \.self) { gb in
+                Text(gb == 0 ? "Off" : "\(gb) GB").tag(gb)
+            }
+        } label: {
+            Text(title)
+            Text(caption)
+        }
+        .accessibilityLabel(title)
+        .accessibilityHint(caption)
+    }
+
     @ViewBuilder private var general: some View {
         setting("Open Helmr at login", "So your runners are watched after a restart.",
                 isOn: Binding(get: { model.openAtLogin }, set: { model.setOpenAtLogin($0) }))
@@ -141,6 +156,7 @@ public struct SettingsView: View {
         setting("Also on battery", nil, isOn: $model.allowOnBattery)
             .padding(.leading, 16)
             .disabled(!model.keepAwake)
+        workFolderLimit
         if let updates {
             setting("Check for updates automatically", "Once a day. Helmr asks before installing one.",
                     isOn: Binding(get: { updates.automaticallyChecks }, set: { updates.setAutomatic($0) }))
