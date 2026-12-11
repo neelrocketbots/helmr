@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.10.0](https://github.com/neelrocketbots/helmr/compare/v0.9.2...v0.10.0) (2026-12-11)
+
+
+### Features
+
+* choose the work folder size limit in Settings ([cd9205c](https://github.com/neelrocketbots/helmr/commit/cd9205ce1accbbc77e41c7f707f21edb6250cecb))
+* clean a runner's work folder between jobs past a size limit ([80ad5a5](https://github.com/neelrocketbots/helmr/commit/80ad5a51c8df8ec122362932e325c54fb9edaa24))
+
 ## [0.9.2](https://github.com/neelrocketbots/helmr/compare/v0.9.1...v0.9.2) (2026-12-10)
 
 
